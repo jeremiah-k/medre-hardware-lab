@@ -29,7 +29,7 @@
 # =============================================================================
 
 # Build stage: deps baked from the selected checkouts' dependency specs.
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS builder
+FROM python:3.15-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential=12.9 \
@@ -56,7 +56,7 @@ RUN python -m pip install --no-cache-dir --timeout=300 --retries=3 \
     --prefix=/install ./core ./matrix ./meshtastic ./lxmf
 
 # Runtime stage
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM python:3.15-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c
 
 RUN groupadd --gid 1000 medre && \
     useradd --uid 1000 --gid medre --shell /bin/bash --create-home medre
