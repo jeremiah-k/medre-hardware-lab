@@ -277,7 +277,14 @@ fi
 # orchestration guarantee, not a compose-level one.)
 rm -f lab/state/last-bringup.json
 log "Ensuring previous MEDRE owners are DOWN (single-instance rule)"
-docker compose --profile openhop-fault stop medre-openhop-fault >/dev/null
+# The fault rig only ever exists alongside the bridge rig (the fault
+# driver starts its MEDRE with BOTH profiles), and the fault services
+# depend on openhop-repeater-a, which only the bridge/radio profiles
+# enable. Activating the fault profile ALONE asks compose for a model
+# it can never validate, so pair the profiles the way the driver does.
+# Compose stop starts no dependencies and is a no-op on absent
+# containers, so the cleanup semantics are unchanged.
+docker compose --profile openhop-bridge --profile openhop-fault stop medre-openhop-fault >/dev/null
 docker compose --profile openhop-bridge stop medre-openhop-bridge >/dev/null
 docker compose --profile openhop stop medre-openhop >/dev/null
 docker compose --profile medre stop medre-relay >/dev/null
