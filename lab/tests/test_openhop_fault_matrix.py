@@ -1757,3 +1757,20 @@ def test_post_window_deliveries_of_only_late_sends_fail_the_drain_stall():
 def test_the_drain_stall_progress_rule_stays_inert_without_marker_sets():
     """The older verdict shape (no marker sets supplied) is unchanged."""
     assert judge_drain_stall() == []
+
+
+def test_splice_state_dir_is_not_a_read_only_parent():
+    """The splice's script bind lives INSIDE the state-dir mount.
+
+    Docker applies parent mounts first, so a read-only state dir fails
+    the script bind's mountpoint creation with a read-only file system
+    and the splice never starts. The dir must stay writable (the compose
+    fault service mounts it the same way); the script itself stays
+    read-only.
+    """
+    source = MODULE_PATH.read_text()
+    assert "openhop-fault:ro" not in source, (
+        "the splice's state-dir mount is read-only again; it is the "
+        "parent of the script bind and must stay writable"
+    )
+    assert "openhop_fault_proxy.py:ro" in source

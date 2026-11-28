@@ -1008,8 +1008,14 @@ class Matrix:
                 "-v",
                 f"{LAB_ROOT / 'lab/openhop-radio/openhop_fault_proxy.py'}:"
                 "/opt/openhop-fault/openhop_fault_proxy.py:ro",
+                # The state dir stays WRITABLE: it is the parent mount of
+                # the script bind above, and Docker applies parent mounts
+                # first, so a read-only parent fails the child's
+                # mountpoint creation with a read-only file system. The
+                # compose fault service mounts the same dir writable; the
+                # splice itself only ever reads fault.json.
                 "-v",
-                f"{FAULT_STATE_DIR}:/opt/openhop-fault:ro",
+                f"{FAULT_STATE_DIR}:/opt/openhop-fault",
                 "medre-lab/openhop-radio-relay:latest",
                 "python3",
                 "/opt/openhop-fault/openhop_fault_proxy.py",

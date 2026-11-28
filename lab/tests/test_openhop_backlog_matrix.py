@@ -656,3 +656,20 @@ def test_settled_store_boundary_records_a_never_settling_observation(monkeypatch
     assert boundary["settled"] is False
     assert boundary["observations"] == 1
     assert boundary["delivered"] == ["p4c3-0-aa"]
+
+
+def test_splice_state_dir_is_not_a_read_only_parent():
+    """The splice's script bind lives INSIDE the state-dir mount.
+
+    Docker applies parent mounts first, so a read-only state dir fails
+    the script bind's mountpoint creation with a read-only file system
+    and the splice never starts. The dir must stay writable (the compose
+    fault service mounts it the same way); the script itself stays
+    read-only.
+    """
+    source = MODULE_PATH.read_text()
+    assert "openhop-fault:ro" not in source, (
+        "the splice's state-dir mount is read-only again; it is the "
+        "parent of the script bind and must stay writable"
+    )
+    assert "openhop_fault_proxy.py:ro" in source
