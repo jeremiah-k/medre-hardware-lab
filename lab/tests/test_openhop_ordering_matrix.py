@@ -270,6 +270,15 @@ def _stub_rig(monkeypatch, *, store_order: list[str], queue_rows):
     monkeypatch.setattr(ordering.OrderingMatrix, "peer_send", fake_peer_send)
     monkeypatch.setattr(ordering.OrderingMatrix, "repeater_queue", fake_repeater_queue)
     monkeypatch.setattr(
+        ordering.OrderingMatrix,
+        "persist_rejections_in_window",
+        lambda self, start, end: {
+            "persist_rejections": 2,
+            "persist_first_at": start + 1.0,
+            "persist_last_at": end - 1.0,
+        },
+    )
+    monkeypatch.setattr(
         ordering.OrderingMatrix, "markers_from_store", fake_markers_from_store
     )
     monkeypatch.setattr(ordering.OrderingMatrix, "start_medre", fake_start_medre)
@@ -571,3 +580,73 @@ def test_case_o2_records_the_live_count_without_a_lock_or_a_premise(
     assert (
         "whichever store it is in when the drain begins" in record["ordering_promise"]
     )
+
+
+# ---------------------------------------------------------------------------
+# The memory-block premise rests on OBSERVED store operations: the
+# locked store must have rejected the batch's persist attempts, and no
+# row may be inserted after the pre-drain snapshot (the row-id
+# watermark survives row deletion, so a consumed insert still shows).
+# ---------------------------------------------------------------------------
+def test_a_missing_rejection_leaves_the_memory_premise_unexercised():
+    reason = ordering.no_persist_rejection_failure(0, 5)
+    assert reason is not None
+    assert "rejected no companion persist attempt" in reason
+
+
+def test_observed_rejections_satisfy_the_memory_premise():
+    assert ordering.no_persist_rejection_failure(4, 5) is None
+    assert ordering.no_persist_rejection_failure(1, 1) is None
+
+
+def test_a_send_that_never_happened_does_not_demand_rejections():
+    assert ordering.no_persist_rejection_failure(0, 0) is None
+    assert ordering.no_persist_rejection_failure(0, None) is None
+
+
+def test_a_watermark_advance_names_the_late_insert():
+    reason = ordering.late_insert_failure(41, 43)
+    assert reason is not None
+    assert "41" in reason and "43" in reason
+    assert "after the pre-drain snapshot" in reason
+
+
+def test_a_stable_or_regressing_watermark_is_no_late_insert():
+    assert ordering.late_insert_failure(41, 41) is None
+    assert ordering.late_insert_failure(43, 41) is None
+
+
+def test_unreadable_watermarks_do_not_invent_a_late_insert():
+    assert ordering.late_insert_failure(None, 43) is None
+    assert ordering.late_insert_failure(41, None) is None
+    assert ordering.late_insert_failure(None, None) is None
+
+
+def test_case_o1_is_not_run_when_the_locked_store_rejected_nothing(
+    tmp_path, monkeypatch
+):
+    """A clean count with zero observed rejections never ran its premise."""
+    store_order = [marker("o1a", i, f"{i:02x}") for i in range(5)] + [
+        marker("o1b", i, f"{i:02x}") for i in range(5)
+    ]
+
+    def queue_rows(needle, drained):
+        return []
+
+    lock, _ = _stub_rig(monkeypatch, store_order=store_order, queue_rows=queue_rows)
+    monkeypatch.setattr(
+        ordering.OrderingMatrix,
+        "persist_rejections_in_window",
+        lambda self, start, end: {
+            "persist_rejections": 0,
+            "persist_first_at": None,
+            "persist_last_at": None,
+        },
+    )
+    matrix = ordering.OrderingMatrix(tmp_path / "ev-o1-unexercised", "openhop-bridge")
+    matrix.case_o1()
+    path = tmp_path / "ev-o1-unexercised" / "o1-older-persisted-newer-memory.json"
+    record = json.loads(path.read_text())
+    assert record["status"] == "NOT RUN"
+    assert record["pass"] is False
+    assert "the memory-only premise was never exercised" in record["reason"]

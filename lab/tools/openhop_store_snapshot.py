@@ -71,6 +71,16 @@ def repeater_state(args) -> dict:
         )
         out["companion_message_count"] = len(messages)
         out["companion_messages"] = messages
+        # The companion message table's AUTOINCREMENT watermark. Unlike
+        # MAX(id) it survives row deletion, so an INSERT between two
+        # snapshots is visible even when the row it minted was already
+        # delivered and deleted again: the ordering cases use it as the
+        # store-level proof that no persistence landed after a snapshot.
+        seq = rows(
+            conn,
+            "SELECT seq FROM sqlite_sequence WHERE name = 'companion_messages'",
+        )
+        out["companion_message_rowid_watermark"] = int(seq[0]["seq"]) if seq else 0
         out["companion_message_total"] = rows(
             conn, "SELECT COUNT(*) AS n FROM companion_messages"
         )[0]["n"]

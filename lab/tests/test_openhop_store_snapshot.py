@@ -51,3 +51,50 @@ def test_snapshot_preserves_insertion_order_when_event_clocks_disagree(
     args.since = "2025-12-31T18:00:02-06:00"
     result = snapshot.medre_state(args)
     assert [row["event_id"] for row in result["canonical_events"]] == ["older-arrival"]
+
+
+def test_repeater_snapshot_reports_the_rowid_watermark(tmp_path, monkeypatch):
+    """The AUTOINCREMENT watermark survives row deletion, unlike MAX(id)."""
+    path = tmp_path / "repeater.db"
+    monkeypatch.setattr(snapshot, "REPEATER_DB", path)
+    with sqlite3.connect(path) as store:
+        store.executescript("""
+            CREATE TABLE companion_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                companion_hash TEXT, text TEXT, is_channel INTEGER,
+                channel_idx INTEGER, packet_hash TEXT, created_at REAL
+            );
+            CREATE TABLE companion_channels (
+                companion_hash TEXT, channel_idx INTEGER, name TEXT, secret TEXT
+            );
+            INSERT INTO companion_messages (companion_hash, text)
+                VALUES ('h1', 'p4o1a-0-aa'), ('h1', 'p4o1b-0-bb');
+            DELETE FROM companion_messages WHERE id = 2;
+            """)
+    args = SimpleNamespace(needle="", since="", until="")
+    result = snapshot.repeater_state(args)
+    # One row remains (MAX(id) = 1) but the watermark keeps 2: the
+    # deleted insert is still visible to a later snapshot comparison.
+    assert result["companion_message_count"] == 1
+    assert result["companion_message_rowid_watermark"] == 2
+
+
+def test_repeater_snapshot_reports_a_zero_watermark_for_an_empty_store(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "repeater.db"
+    monkeypatch.setattr(snapshot, "REPEATER_DB", path)
+    with sqlite3.connect(path) as store:
+        store.executescript("""
+            CREATE TABLE companion_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                companion_hash TEXT, text TEXT, is_channel INTEGER,
+                channel_idx INTEGER, packet_hash TEXT, created_at REAL
+            );
+            CREATE TABLE companion_channels (
+                companion_hash TEXT, channel_idx INTEGER, name TEXT, secret TEXT
+            );
+            """)
+    args = SimpleNamespace(needle="", since="", until="")
+    result = snapshot.repeater_state(args)
+    assert result["companion_message_rowid_watermark"] == 0

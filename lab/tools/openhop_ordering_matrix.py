@@ -253,6 +253,52 @@ def memory_block_premise_reason(
     return None
 
 
+def no_persist_rejection_failure(rejections: int, accepted: int | None) -> str | None:
+    """Return why an unexercised memory-block premise fails, or None.
+
+    The memory-only premise is not established by the ABSENCE of rows
+    alone: the batch's persist attempts must have actually reached the
+    locked store and been rejected there. The pinned repeater logs one
+    error per rejected write attempt (the initial persist and every
+    bounded retry), so the observed rejection count inside the lock
+    window is the direct operation evidence. A positive accepted send
+    with zero rejections means the premise was never exercised.
+    """
+    if accepted and rejections == 0:
+        return (
+            "the locked store rejected no companion persist attempt inside "
+            "the lock window: the memory-only premise was never exercised"
+        )
+    return None
+
+
+def late_insert_failure(
+    watermark_before_drain: int | None, watermark_after_drain: int | None
+) -> str | None:
+    """Return why a post-snapshot insert fails the tier premise, or None.
+
+    The store's AUTOINCREMENT watermark survives row deletion, so an
+    insert between the pre-drain snapshot and the post-drain read is
+    visible even when the drain already consumed and deleted the row it
+    minted. A watermark advance means a persistence retry landed during
+    the drain: the block was not held in the tier the premise claims,
+    and the snapshots alone could not have shown it.
+    """
+    if (
+        watermark_before_drain is None
+        or watermark_after_drain is None
+        or watermark_after_drain <= watermark_before_drain
+    ):
+        return None
+    return (
+        f"the companion's row-id watermark advanced from "
+        f"{watermark_before_drain} to {watermark_after_drain} during the "
+        "drain: a persistence retry inserted a row after the pre-drain "
+        "snapshot, so the block was not held in the tier the premise "
+        "claims"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Rig plumbing (the backlog matrix's helpers, reused where possible)
 # ---------------------------------------------------------------------------
@@ -328,6 +374,33 @@ class OrderingMatrix:
         count, markers = backlog.count_nonce_rows(rows, only=mine)
         return count, markers
 
+    def rowid_watermark(self, snapshot: dict) -> int | None:
+        """The companion store's insert watermark from one snapshot."""
+        value = snapshot.get("companion_message_rowid_watermark")
+        return int(value) if isinstance(value, int) else None
+
+    def persist_rejections_in_window(
+        self, window_start: float, window_end: float
+    ) -> dict:
+        """The persist attempts the locked store rejected in the window.
+
+        The pinned repeater's sqlite handler logs one error per rejected
+        companion write attempt, so the count inside the observed lock
+        window is the direct evidence that the batch's persistence
+        actually contended with the lock (and that the lock covered the
+        retry budget the premise relies on).
+        """
+        evidence = backlog.lock_window_contention(
+            backlog.container_logs(REPEATER_A, timestamps=True),
+            window_start,
+            window_end,
+        )
+        return {
+            "persist_rejections": evidence["persist_rejections"],
+            "persist_first_at": evidence["persist_first_at"],
+            "persist_last_at": evidence["persist_last_at"],
+        }
+
     def stop_medre(self) -> None:
         backlog.checked_docker("stop", MEDRE_BRIDGE)
 
@@ -389,6 +462,7 @@ class OrderingMatrix:
             # and after that deadline nothing persists the message again.
             # Verify the send left enough lock time for every retry.
             lock_started = time.monotonic()
+            lock_started_wall = time.time()
             lock_proc = backlog.hold_exclusive_lock(MEMORY_LOCK_SECONDS)
             if lock_proc is None:
                 self.not_run(
@@ -400,7 +474,7 @@ class OrderingMatrix:
             new_send = self.peer_send(newer, new_prefix, settle=3.0)
             new_markers_sent = backlog.sent_markers(new_send)
             send_elapsed_s = time.monotonic() - lock_started
-            rows_while_locked, _ = self.repeater_queue(new_prefix)
+            rows_while_locked, snap_while_locked = self.repeater_queue(new_prefix)
             persisted_while_locked, _ = backlog.count_nonce_rows(
                 rows_while_locked, only=new_markers_sent
             )
@@ -418,15 +492,27 @@ class OrderingMatrix:
                     "the send left insufficient lock time to exhaust persist retries",
                 )
                 return
+            # The observed operation evidence: the persist attempts the
+            # locked store rejected inside the lock window, with their
+            # timestamps. This is what ties the memory-only premise to
+            # the store's actual behaviour instead of to arithmetic.
+            lock_released_wall = time.time()
+            rejections = self.persist_rejections_in_window(
+                lock_started_wall, lock_released_wall
+            )
             # The strict merge premise, read BEFORE the drain: with the
             # lock outlasting the retry budget, BOTH counts must be 0 -
             # a row here means some of the NEWER block reached the disk.
-            rows_before_drain, _ = self.repeater_queue(new_prefix)
+            rows_before_drain, snap_before_drain = self.repeater_queue(new_prefix)
             newer_persisted_before_drain, _ = backlog.count_nonce_rows(
                 rows_before_drain, only=new_markers_sent
             )
+            watermark_while_locked = self.rowid_watermark(snap_while_locked)
+            watermark_before_drain = self.rowid_watermark(snap_before_drain)
             premise_failure = merge_premise_reason(
                 persisted_while_locked, newer_persisted_before_drain
+            ) or no_persist_rejection_failure(
+                rejections["persist_rejections"], new_send.get("accepted_count")
             )
             mine = old_markers_sent | new_markers_sent
             drain_started = time.monotonic()
@@ -447,11 +533,13 @@ class OrderingMatrix:
             # Read AFTER the drain has completed, BEFORE the record is
             # written: the NEWER block was in memory before the drain and
             # was delivered, so a row on disk here means a persist retry
-            # landed during the drain.
-            rows_after_drain, _ = self.repeater_queue(new_prefix)
+            # landed during the drain. The row-id watermark also catches
+            # a retry whose row the drain already consumed and deleted.
+            rows_after_drain, snap_after_drain = self.repeater_queue(new_prefix)
             newer_persisted_after_drain, _ = backlog.count_nonce_rows(
                 rows_after_drain, only=new_markers_sent
             )
+            watermark_after_drain = self.rowid_watermark(snap_after_drain)
             failures: list[str] = []
             if not old_send.get("accepted_count") or not new_send.get("accepted_count"):
                 failures.append("the peer did not accept both batches")
@@ -475,6 +563,11 @@ class OrderingMatrix:
                 failures.append(
                     f"{remaining_count} marker(s) remained persisted after the drain"
                 )
+            late_insert = late_insert_failure(
+                watermark_before_drain, watermark_after_drain
+            )
+            if late_insert:
+                failures.append(late_insert)
             if newer_persisted_after_drain:
                 failures.append(
                     f"{newer_persisted_after_drain} NEWER row(s) were persisted "
@@ -510,6 +603,25 @@ class OrderingMatrix:
                     "newer_persisted_while_store_locked": persisted_while_locked,
                     "newer_persisted_before_drain": newer_persisted_before_drain,
                     "newer_persisted_after_drain": newer_persisted_after_drain,
+                    "store_tiers_through_drain": {
+                        "older": "persisted",
+                        "newer": "memory",
+                        "evidence": (
+                            "the OLDER block was fully persisted before the "
+                            "lock (waited-for row count), the NEWER block had "
+                            "zero rows at every pre-drain read and the store's "
+                            "row-id watermark did not advance during the drain, "
+                            "so every NEWER delivery during the drain was "
+                            "served from memory and every OLDER delivery from "
+                            "the persisted queue"
+                        ),
+                    },
+                    "newer_rowid_watermark": {
+                        "while_locked": watermark_while_locked,
+                        "before_drain": watermark_before_drain,
+                        "after_drain": watermark_after_drain,
+                    },
+                    "newer_persist_rejections_while_locked": rejections,
                     "lock_hold_seconds": lock_hold_seconds,
                     "locked_send_seconds": send_elapsed_s,
                     "drain_seconds": drain_seconds,
@@ -519,9 +631,11 @@ class OrderingMatrix:
                         "sync serves the lowest outstanding arrival number "
                         "across the in-memory and the SQLite queue; the NEWER "
                         "block is held in memory by construction (the store "
-                        "lock outlasts the whole persist-retry budget), so "
-                        "the OLDER persisted block must arrive entirely "
-                        "before the NEWER in-memory block"
+                        "lock outlasts the whole persist-retry budget, the "
+                        "locked store rejected the block's persist attempts, "
+                        "and no row was inserted after the pre-drain "
+                        "snapshot), so the OLDER persisted block must arrive "
+                        "entirely before the NEWER in-memory block"
                     ),
                     "older_send": old_send,
                     "newer_send": new_send,
@@ -589,6 +703,7 @@ class OrderingMatrix:
             # and after that deadline nothing persists the message again.
             # Verify the send left enough lock time for every retry.
             lock_started = time.monotonic()
+            lock_started_wall = time.time()
             lock_proc = backlog.hold_exclusive_lock(MEMORY_LOCK_SECONDS)
             if lock_proc is None:
                 self.not_run(
@@ -600,7 +715,7 @@ class OrderingMatrix:
             old_send = self.peer_send(older, old_prefix, settle=5.0)
             old_markers_sent = backlog.sent_markers(old_send)
             send_elapsed_s = time.monotonic() - lock_started
-            rows_while_locked, _ = self.repeater_queue(old_prefix)
+            rows_while_locked, snap_while_locked = self.repeater_queue(old_prefix)
             older_persisted_while_store_locked, _ = backlog.count_nonce_rows(
                 rows_while_locked, only=old_markers_sent
             )
@@ -618,11 +733,19 @@ class OrderingMatrix:
                     "the send left insufficient lock time to exhaust persist retries",
                 )
                 return
+            # The observed operation evidence: the persist attempts the
+            # locked store rejected inside the lock window, with their
+            # timestamps. This is what ties the memory-only premise to
+            # the store's actual behaviour instead of to arithmetic.
+            lock_released_wall = time.time()
+            rejections = self.persist_rejections_in_window(
+                lock_started_wall, lock_released_wall
+            )
             # A retry that somehow outlived the budget would land and be
             # counted within these seconds: after the lift, nothing may
             # persist any part of the OLDER block.
             time.sleep(3)
-            rows_after_unlock, _ = self.repeater_queue(old_prefix)
+            rows_after_unlock, snap_after_unlock = self.repeater_queue(old_prefix)
             older_persisted_after_unlock, _ = backlog.count_nonce_rows(
                 rows_after_unlock, only=old_markers_sent
             )
@@ -632,7 +755,7 @@ class OrderingMatrix:
             # the drain.
             new_send = self.peer_send(newer, new_prefix, settle=5.0)
             new_markers_sent = backlog.sent_markers(new_send)
-            rows_older_before_drain, _ = self.repeater_queue(old_prefix)
+            rows_older_before_drain, snap_before_drain = self.repeater_queue(old_prefix)
             older_persisted_before_drain, _ = backlog.count_nonce_rows(
                 rows_older_before_drain, only=old_markers_sent
             )
@@ -640,12 +763,16 @@ class OrderingMatrix:
             newer_persisted_before_drain, _ = backlog.count_nonce_rows(
                 rows_newer_before_drain, only=new_markers_sent
             )
+            watermark_while_locked = self.rowid_watermark(snap_while_locked)
+            watermark_before_drain = self.rowid_watermark(snap_before_drain)
             premise_failure = memory_block_premise_reason(
                 older_persisted_while_store_locked,
                 older_persisted_after_unlock,
                 older_persisted_before_drain,
                 newer_persisted_before_drain,
                 new_send.get("accepted_count"),
+            ) or no_persist_rejection_failure(
+                rejections["persist_rejections"], old_send.get("accepted_count")
             )
             mine = old_markers_sent | new_markers_sent
             drain_started = time.monotonic()
@@ -667,11 +794,14 @@ class OrderingMatrix:
             # written: the OLDER block was in memory before the drain and
             # was delivered, so a row on disk here means part of the
             # OLDER block reached the store at some point - single-store
-            # order, not the merge the case proves.
-            rows_after_drain, _ = self.repeater_queue(old_prefix)
+            # order, not the merge the case proves. The row-id watermark
+            # also catches a retry whose row the drain already consumed
+            # and deleted.
+            rows_after_drain, snap_after_drain = self.repeater_queue(old_prefix)
             older_persisted_after_drain, _ = backlog.count_nonce_rows(
                 rows_after_drain, only=old_markers_sent
             )
+            watermark_after_drain = self.rowid_watermark(snap_after_drain)
             failures: list[str] = []
             if not old_send.get("accepted_count") or not new_send.get("accepted_count"):
                 failures.append("the peer did not accept both batches")
@@ -695,6 +825,11 @@ class OrderingMatrix:
                 failures.append(
                     f"{remaining_count} marker(s) remained persisted after the drain"
                 )
+            late_insert = late_insert_failure(
+                watermark_before_drain, watermark_after_drain
+            )
+            if late_insert:
+                failures.append(late_insert)
             if older_persisted_after_drain:
                 failures.append(
                     f"{older_persisted_after_drain} OLDER row(s) were on disk "
@@ -737,6 +872,26 @@ class OrderingMatrix:
                     "older_persisted_before_drain": older_persisted_before_drain,
                     "newer_persisted_before_drain": newer_persisted_before_drain,
                     "older_persisted_after_drain": older_persisted_after_drain,
+                    "store_tiers_through_drain": {
+                        "older": "memory",
+                        "newer": "persisted",
+                        "evidence": (
+                            "the OLDER block had zero rows at every pre-drain "
+                            "read and the store's row-id watermark did not "
+                            "advance during the drain, so every OLDER delivery "
+                            "during the drain was served from memory; the "
+                            "NEWER block was fully persisted before the drain "
+                            "(row count equals the accepted send), so every "
+                            "NEWER delivery came from the persisted queue"
+                        ),
+                    },
+                    "older_rowid_watermark": {
+                        "while_locked": watermark_while_locked,
+                        "after_unlock": self.rowid_watermark(snap_after_unlock),
+                        "before_drain": watermark_before_drain,
+                        "after_drain": watermark_after_drain,
+                    },
+                    "older_persist_rejections_while_locked": rejections,
                     "lock_hold_seconds": lock_hold_seconds,
                     "locked_send_seconds": send_elapsed_s,
                     "drain_seconds": drain_seconds,
@@ -746,9 +901,11 @@ class OrderingMatrix:
                         "sync serves the lowest outstanding arrival number "
                         "across the in-memory and the SQLite queue; the OLDER "
                         "block is held in memory by construction (the store "
-                        "lock outlasts the whole persist-retry budget), so "
-                        "the OLDER in-memory block must arrive entirely "
-                        "before the NEWER persisted block"
+                        "lock outlasts the whole persist-retry budget, the "
+                        "locked store rejected the block's persist attempts, "
+                        "and no row was inserted after the pre-drain "
+                        "snapshot), so the OLDER in-memory block must arrive "
+                        "entirely before the NEWER persisted block"
                     ),
                     "older_send": old_send,
                     "newer_send": new_send,
