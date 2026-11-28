@@ -1652,3 +1652,108 @@ def test_selective_drop_reads_final_client_store_after_docker_stop(
     assert [command[1] for command in commands] == ["stop", "inspect", "run"]
     assert "exact-client:ro" in commands[-1]
     assert "sha256:actual-image" in commands[-1]
+
+
+# ---------------------------------------------------------------------------
+# The close-window splice evidence: the discard of the established
+# connection's in-flight request and of the reconnect handshakes is
+# proven from the splice's own events, not inferred from client logs.
+# ---------------------------------------------------------------------------
+def proxy_line(at: str, event: str, connection: int) -> str:
+    return f'{at} {{"event": "{event}", "connection": {connection}}}'
+
+
+def test_close_window_evidence_names_the_established_connection_close():
+    log = "\n".join(
+        [
+            proxy_line("2026-11-28T09:00:02.000000000Z", "connection_close", 1),
+            proxy_line("2026-11-28T09:00:05.000000000Z", "closed_by_fault_window", 1),
+            proxy_line("2026-11-28T09:00:12.000000000Z", "closed_by_fault_window", 2),
+            proxy_line("2026-11-28T09:00:20.000000000Z", "closed_by_fault_window", 3),
+        ]
+    )
+    armed = fault_matrix.wall_timestamp("2026-11-28T09:00:04+00:00")
+    window_end = fault_matrix.wall_timestamp("2026-11-28T09:00:34+00:00")
+    evidence = fault_matrix.close_window_evidence(log, armed, window_end)
+    assert evidence["established_connection"] == 1
+    assert evidence["in_flight_close_on_established"] is not None
+    assert evidence["in_flight_close_on_established"]["connection"] == 1
+    assert [
+        event["connection"] for event in evidence["discarded_handshake_closes"]
+    ] == [
+        2,
+        3,
+    ]
+
+
+def test_close_window_evidence_ignores_events_outside_the_window():
+    log = "\n".join(
+        [
+            proxy_line("2026-11-28T08:59:00.000000000Z", "closed_by_fault_window", 1),
+            proxy_line("2026-11-28T09:01:00.000000000Z", "closed_by_fault_window", 2),
+        ]
+    )
+    armed = fault_matrix.wall_timestamp("2026-11-28T09:00:04+00:00")
+    window_end = fault_matrix.wall_timestamp("2026-11-28T09:00:34+00:00")
+    evidence = fault_matrix.close_window_evidence(log, armed, window_end)
+    assert evidence["in_flight_close_on_established"] is None
+    assert evidence["discarded_handshake_closes"] == []
+
+
+def test_close_window_evidence_with_no_events_at_all_is_inert():
+    armed = fault_matrix.wall_timestamp("2026-11-28T09:00:04+00:00")
+    window_end = fault_matrix.wall_timestamp("2026-11-28T09:00:34+00:00")
+    evidence = fault_matrix.close_window_evidence("", armed, window_end)
+    assert evidence["established_connection"] is None
+    assert evidence["in_flight_close_on_established"] is None
+    assert evidence["discarded_handshake_closes"] == []
+
+
+def test_last_scoped_stamp_returns_the_newest_matching_line():
+    log = "\n".join(
+        [
+            "2026-11-28T09:00:03.000000000Z fetch window elapsed after 2.0s",
+            "2026-11-28T09:00:09.000000000Z fetch window elapsed after 2.0s",
+            "2026-11-28T09:00:01.000000000Z fetch window elapsed after 2.0s",
+            "2026-11-28T09:00:10.000000000Z unrelated line",
+        ]
+    )
+    after = fault_matrix.wall_timestamp("2026-11-28T09:00:00+00:00")
+    stamp = fault_matrix.last_scoped_stamp(log, "fetch window elapsed", after)
+    assert stamp == after + 9.0
+
+
+def test_last_scoped_stamp_ignores_lines_before_the_bound():
+    log = "2026-11-28T08:59:59.000000000Z fetch window elapsed after 2.0s"
+    after = fault_matrix.wall_timestamp("2026-11-28T09:00:00+00:00")
+    assert fault_matrix.last_scoped_stamp(log, "fetch window elapsed", after) is None
+
+
+# ---------------------------------------------------------------------------
+# The drain-stall verdict also requires the BACKLOG to make the
+# post-window progress: a run whose post-window deliveries are all
+# late sends proves nothing about the interrupted drain.
+# ---------------------------------------------------------------------------
+def test_a_post_window_delivery_of_a_pre_window_marker_proves_the_resume():
+    queued = {"p4qsd-0-aa", "p4qsd-1-bb"}
+    delivered_after = {"p4qsd-1-bb", "p4qsd-5-ee"}
+    failures = judge_drain_stall(
+        queued_before_window_end_markers=queued,
+        delivered_after_window_markers=delivered_after,
+    )
+    assert not any("interrupted" in failure for failure in failures)
+
+
+def test_post_window_deliveries_of_only_late_sends_fail_the_drain_stall():
+    failures = judge_drain_stall(
+        queued_before_window_end_markers={"p4qsd-0-aa"},
+        delivered_after_window_markers={"p4qsd-59-zz"},
+    )
+    assert any(
+        "not prove the interrupted drain resumed" in failure for failure in failures
+    )
+
+
+def test_the_drain_stall_progress_rule_stays_inert_without_marker_sets():
+    """The older verdict shape (no marker sets supplied) is unchanged."""
+    assert judge_drain_stall() == []

@@ -385,6 +385,86 @@ def splice_link_events(proxy_log: str) -> list[dict]:
     return sorted(events, key=lambda e: e["at"])
 
 
+def splice_close_events(proxy_log: str) -> list[dict]:
+    """Return the splice's ``closed_by_fault_window`` events with stamps.
+
+    The close-window fault logs one JSON line per connection it breaks:
+    ``{"event": "closed_by_fault_window", "connection": N}``. The close
+    fires on the first client chunk a connection puts in flight - the
+    parked pump's next request on the established connection, and the
+    HANDSHAKE on every connection a reconnect opens inside the window -
+    so these events are the splice's own record of which link identity
+    had its in-flight request or reconnect handshake discarded.
+    Timestamps come from ``docker logs -t``.
+    """
+    events: list[dict] = []
+    for line in proxy_log.splitlines():
+        start = line.find("{")
+        if start < 0:
+            continue
+        stamp = line_time(line)
+        if stamp is None:
+            continue
+        try:
+            payload = json.loads(line[start:])
+        except ValueError:
+            continue
+        if payload.get("event") == "closed_by_fault_window" and isinstance(
+            payload.get("connection"), int
+        ):
+            events.append({"at": stamp, "connection": payload["connection"]})
+    return sorted(events, key=lambda e: e["at"])
+
+
+def close_window_evidence(proxy_log: str, armed_at: float, window_end: float) -> dict:
+    """Attribute the close-window events to the connections they broke.
+
+    The connection established BEFORE the arm is the lowest connection id
+    the splice served (the splice numbers connections in arrival order and
+    starts at 1 for each case's own splice). A close on that connection
+    inside the window is the case's premise: the parked pump's in-flight
+    request was discarded. A close on any LATER connection inside the
+    window is a reconnect handshake the splice discarded - the evidence
+    that the adapter's attempts during the window were actually broken on
+    the wire instead of only being logged by the client.
+    """
+    events = splice_close_events(proxy_log)
+    established = min((event["connection"] for event in events), default=None)
+    in_flight_close = None
+    discarded: list[dict] = []
+    for event in events:
+        if not armed_at <= event["at"] <= window_end:
+            continue
+        if event["connection"] == established:
+            if in_flight_close is None:
+                in_flight_close = event
+        elif established is not None and event["connection"] > established:
+            discarded.append(event)
+    return {
+        "established_connection": established,
+        "in_flight_close_on_established": in_flight_close,
+        "discarded_handshake_closes": discarded,
+        "close_events": events,
+    }
+
+
+def last_scoped_stamp(log: str, needle: str, after: float) -> float | None:
+    """Return the newest docker stamp of a matching line seen after a bound.
+
+    ``log`` is a ``docker logs --timestamps`` capture; a line matches when
+    it carries ``needle`` and its stamp is not older than ``after``. The
+    result is the ACTUAL observed instant the client logged the event, so
+    a premise ("an established fetch window elapsed") is recorded with
+    its own timestamp instead of only being asserted.
+    """
+    stamps = [
+        stamp
+        for line in log.splitlines()
+        if needle in line and (stamp := line_time(line)) is not None and stamp >= after
+    ]
+    return max(stamps) if stamps else None
+
+
 def selective_drop_proof_report(link_events: list[dict]) -> dict:
     """Prove, per connection, the link both answered a probe and lost a frame.
 
@@ -1093,6 +1173,8 @@ def drain_stall_failures(
     retired_during_window: bool,
     reconnected_after_window: bool,
     resume_seconds_after_window: float | None,
+    queued_before_window_end_markers: set[str] | None = None,
+    delivered_after_window_markers: set[str] | None = None,
 ) -> list[str]:
     """Judge a reply-stall window armed during a backlog drain.
 
@@ -1109,6 +1191,12 @@ def drain_stall_failures(
     * every other accepted message is delivered once: the drain resumes
       and accounts for all of them, so nothing is still queued at the
       companion afterwards;
+    * the post-window progress is the BACKLOG coming across: at least
+      one marker whose send initiation happened before the window's end
+      must be delivered after it (when the case supplies both marker
+      sets). A run whose post-window deliveries are all messages sent
+      after the window ended would not prove the interrupted drain
+      resumed at all;
     * no reconnect succeeds while the window holds (the handshake reply
       is swallowed like any other frame);
     * recovery follows the spec's two branches: a silence the connection
@@ -1125,6 +1213,16 @@ def drain_stall_failures(
     failures: list[str] = []
     if duplicate_wakes:
         failures.append(f"{duplicate_wakes} duplicate wake(s) reached MEDRE's store")
+    if (
+        queued_before_window_end_markers is not None
+        and delivered_after_window_markers is not None
+        and not queued_before_window_end_markers & delivered_after_window_markers
+    ):
+        failures.append(
+            "no message queued before the window's end was delivered after "
+            "it: the post-window deliveries do not prove the interrupted "
+            "drain resumed"
+        )
     if consumed > 1:
         failures.append(
             f"{consumed} message(s) were consumed into the stall, more than "
@@ -1361,6 +1459,56 @@ class FaultMatrix:
             return empty_reply_after(timestamped_logs(PROXY), since)
 
         return self.observe("delivery-and-empty-queue", complete, timeout)
+
+    def settle_fault_accounting(
+        self, prefix: str, markers: set[str], deadline_s: float | None = None
+    ) -> bool:
+        """Wait until the delivered and preserved counts stop moving.
+
+        The bounded fault cases account for every accepted message as
+        delivered (MEDRE's store) or preserved (the companion's queue)
+        WITHOUT requiring full delivery, so a transfer still in flight
+        when the counts are read would hide one marker from both stores.
+        The reads repeat until one count pair is stable across two
+        consecutive observations, bounded by two probe intervals by
+        default. Returns whether the counts settled.
+        """
+        if deadline_s is None:
+            deadline_s = 2 * PROBE_INTERVAL_S
+
+        def counts() -> tuple[int, int]:
+            delivered = len(
+                {
+                    marker
+                    for event in state_in(MEDRE_FAULT, "medre", prefix)[
+                        "canonical_events"
+                    ]
+                    if (marker := nonce_marker(json.dumps(event, sort_keys=True)))
+                    in markers
+                }
+            )
+            rows = (
+                state_in(REPEATER_A, "repeater", prefix).get("companion_messages") or []
+            )
+            preserved = len(
+                {
+                    marker
+                    for row in rows
+                    if (marker := nonce_marker(row.get("text") or "")) in markers
+                }
+            )
+            return delivered, preserved
+
+        previous = None
+        deadline = time.monotonic() + deadline_s
+        while True:
+            current = counts()
+            if current == previous:
+                return True
+            previous = current
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(2.0)
 
     def freeze_fault_medre(self, prefix: str) -> tuple[float, str, list[dict]]:
         """Stop the client and keep its volume available for a final read."""
@@ -1654,6 +1802,8 @@ class FaultMatrix:
                 if key != DROP_MESSAGE_FRAMES_KEY
             }
         delay_armed_at = None
+        fetch_window_elapsed_at: float | None = None
+        drain_completed = True
         fault_path = LAB_ROOT / "lab/state/openhop-fault/fault.json"
         delay_on_established_link = verdict == "mild" and not expect_recovery
         try:
@@ -1715,6 +1865,21 @@ class FaultMatrix:
                     return
                 accepted = int(send.get("accepted_count") or 0)
                 mine = sent_markers(send)
+                # The drain's empty-reply gate compares against the batch's
+                # last send INITIATION, not its completion stamp: the
+                # companion can serve the last message and reply empty
+                # before the peer's own send call has stamped finished_at,
+                # and a completion-stamped gate would reject a finished
+                # drain whose only empty reply precedes the stamp.
+                last_initiation = max(
+                    (
+                        stamp
+                        for entry in send["sends"]
+                        if (stamp := wall_timestamp(entry.get("started_at")))
+                        is not None
+                    ),
+                    default=None,
+                )
                 last_send = max(
                     wall_timestamp(entry["finished_at"]) for entry in send["sends"]
                 )
@@ -1739,17 +1904,33 @@ class FaultMatrix:
                             "no fetch window elapsed on the established delayed link",
                         )
                         return
+                    fetch_window_elapsed_at = last_scoped_stamp(
+                        timestamped_logs(MEDRE_FAULT),
+                        "fetch window elapsed",
+                        delay_armed_at,
+                    )
                 if not self.wait_for_drain(
                     prefix,
                     mine,
-                    since=last_send,
+                    since=last_initiation if last_initiation is not None else last_send,
                     expected=accepted,
                     timeout=drain_bound_s,
                 ):
-                    self.not_run(
-                        name, "the delayed link did not finish the traffic batch"
-                    )
-                    return
+                    if expect_recovery:
+                        self.not_run(
+                            name, "the delayed link did not finish the traffic batch"
+                        )
+                        return
+                    # The bounded fault's documented outcome does not
+                    # require full delivery: an established fetch window
+                    # elapsed, and the accounting that survives is
+                    # delivery-or-preservation. Let the two stores settle
+                    # so a transfer still in flight cannot skew the
+                    # counts, then judge them as measured.
+                    self.settle_fault_accounting(prefix, mine)
+                    drain_completed = False
+                else:
+                    drain_completed = True
             else:
                 # (a) ORDER, bounded only: the link is armed but NO client
                 # is attached, so the peer queues the whole batch at
@@ -2015,12 +2196,22 @@ class FaultMatrix:
                     reconnect_attempts=churn["reconnect_attempts"],
                     expect_recovery=expect_recovery,
                 )
-                verdict_rule = (
-                    "healthy-link verdict: no duplicate wakes; every accepted "
-                    "message delivered or still preserved at the companion; "
-                    "zero retirements for idle fetch windows; the mild-fault "
-                    "cases must deliver everything without churn"
-                )
+                if expect_recovery:
+                    verdict_rule = (
+                        "healthy-link verdict: no duplicate wakes; every accepted "
+                        "message delivered or still preserved at the companion; "
+                        "zero retirements for idle fetch windows; the mild-fault "
+                        "cases must deliver everything without churn"
+                    )
+                else:
+                    verdict_rule = (
+                        "bounded fault verdict (an established fetch window "
+                        "elapsed on the delayed link): no duplicate wakes; "
+                        "delivery or preservation accounts for every accepted "
+                        "message; no idle-window retirement; full delivery is "
+                        "not a prerequisite when the replies exceed the fetch "
+                        "timeout"
+                    )
             lost_wakes = (
                 len(persisted_markers - set(indices))
                 if verdict == "bounded"
@@ -2041,6 +2232,8 @@ class FaultMatrix:
                     "failures": failures,
                     "fault": fault,
                     "delay_armed_after_initial_drain": delay_armed_at,
+                    "fetch_window_elapsed_at": fetch_window_elapsed_at,
+                    "drain_completed": drain_completed,
                     "passthrough_control": self.selective_drop_passthrough,
                     "verdict_rule": verdict_rule,
                     "requested_messages": count,
@@ -2197,8 +2390,24 @@ class FaultMatrix:
             if time.time() < window_end:
                 time.sleep(window_end - time.time())
             write_fault(state_dir / "fault.json", {})
+            fault_cleared_at = time.time()
+            # The boundary the recovery checks measure from: a fixed
+            # window ends at its OWN deadline (the splice re-reads the
+            # file per chunk and stops faulting the moment it has
+            # passed), but a CONSTRUCTED window's guard deadline is far
+            # in the future, so the splice keeps faulting until the
+            # driver replaces the file - the effective clear is the
+            # replacement instant, not the planned figure. The planned
+            # deadline stays in the record for information.
+            clear_boundary = (
+                max(window_end, fault_cleared_at) if constructed_window else window_end
+            )
+            if constructed_window:
+                measured_window_s = clear_boundary - armed_at
             mine = sent_markers(send)
-            if not self.wait_for_drain(prefix, mine, since=window_end, expected=count):
+            if not self.wait_for_drain(
+                prefix, mine, since=clear_boundary, expected=count
+            ):
                 self.not_run(
                     name, "did not observe recovery and an empty companion queue"
                 )
@@ -2230,8 +2439,8 @@ class FaultMatrix:
 
             # Attempts between the arm and the window's end: the log is
             # ordered, so split the reconnect attempts by their
-            # timestamps against the DEADLINE, which is when the splice
-            # stopped faulting.
+            # timestamps against the EFFECTIVE clear - the moment the
+            # splice actually stopped faulting.
             attempts_while_armed = 0
             successes_while_armed = 0
             success_after = None
@@ -2239,15 +2448,15 @@ class FaultMatrix:
                 stamp = line_time(line)
                 if stamp is None:
                     continue
-                if RECONNECT.search(line) and armed_at <= stamp <= window_end:
+                if RECONNECT.search(line) and armed_at <= stamp <= clear_boundary:
                     attempts_while_armed += 1
                 if "reconnected successfully" in line and stamp >= armed_at:
-                    if stamp <= window_end:
+                    if stamp <= clear_boundary:
                         successes_while_armed += 1
                     elif success_after is None:
                         success_after = stamp
             reconnect_seconds = (
-                success_after - window_end if success_after is not None else None
+                success_after - clear_boundary if success_after is not None else None
             )
             accepted = int(send.get("accepted_count") or 0)
             failures = window_stall_failures(
@@ -2275,6 +2484,20 @@ class FaultMatrix:
                         ),
                         "predicted_window_s": (
                             window_seconds if constructed_window else None
+                        ),
+                        "fault_cleared_at": time.strftime(
+                            "%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(fault_cleared_at)
+                        ),
+                        "planned_window_end_at": time.strftime(
+                            "%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(window_end)
+                        ),
+                        "clear_boundary_note": (
+                            "recovery and drain checks measure from the "
+                            "effective clear: the deadline for a fixed "
+                            "window, the file-replacement instant for a "
+                            "constructed window whose far guard deadline "
+                            "the splice keeps honouring until the driver "
+                            "replaces the file"
                         ),
                         "persistent_across_connections": True,
                         "note": window_note,
@@ -2514,6 +2737,26 @@ class FaultMatrix:
                 and (stamp := wall_timestamp(event.get("created_at"))) is not None
                 and stamp >= window_end
             ]
+            # The backlog-progress sets: markers whose send initiation
+            # happened before the window's end were queued while the
+            # stall held (the interrupted drain's backlog); a delivery
+            # after the window's end of one of THOSE markers is the drain
+            # resuming, while a post-window delivery of a marker sent
+            # after the window could be a late send instead.
+            queued_before_window_end = {
+                marker
+                for entry in send["sends"]
+                if (initiated := wall_timestamp(entry.get("started_at"))) is not None
+                and initiated <= window_end
+                and (marker := nonce_marker(entry.get("nonce") or "")) is not None
+            }
+            delivered_after_window = {
+                marker
+                for event in events
+                if (marker := nonce_marker(json.dumps(event, sort_keys=True))) in mine
+                and (stamp := wall_timestamp(event.get("created_at"))) is not None
+                and stamp >= window_end
+            }
             resume_seconds = (
                 min(deliveries_after_window) - window_end
                 if deliveries_after_window
@@ -2541,6 +2784,8 @@ class FaultMatrix:
                 retired_during_window=retired_during_window,
                 reconnected_after_window=reconnected_after_window,
                 resume_seconds_after_window=resume_seconds,
+                queued_before_window_end_markers=queued_before_window_end,
+                delivered_after_window_markers=delivered_after_window,
             )
             if delivered_before_arm >= accepted:
                 failures.append("the backlog was exhausted when the stall was armed")
@@ -2595,6 +2840,19 @@ class FaultMatrix:
                     "reconnect_successes_while_armed": successes_while_armed,
                     "retired_during_window": retired_during_window,
                     "resume_seconds_after_window": resume_seconds,
+                    "backlog_progress": {
+                        "queued_before_window_end": len(queued_before_window_end),
+                        "delivered_after_window": len(delivered_after_window),
+                        "resumed_backlog_markers": len(
+                            queued_before_window_end & delivered_after_window
+                        ),
+                        "note": (
+                            "a resumed backlog marker is one whose send "
+                            "initiation happened before the window's end and "
+                            "whose delivery was recorded after it: the "
+                            "interrupted drain's own progress, not a late send"
+                        ),
+                    },
                     "arrivals_at_medre": len(arrivals),
                     "distinct_at_medre": distinct,
                     "duplicate_wakes": duplicates,
@@ -2694,17 +2952,38 @@ class FaultMatrix:
                 self.not_run(name, "the peer did not accept the complete traffic batch")
                 return
             accepted = int(send.get("accepted_count") or 0)
+            # The empty-reply gate uses the batch's last send INITIATION:
+            # the companion can serve the last message and reply empty
+            # before the peer's own send call stamps finished_at, and a
+            # completion-stamped gate would reject a finished drain whose
+            # only empty reply precedes that stamp.
+            last_initiation = max(
+                (
+                    stamp
+                    for entry in send["sends"]
+                    if (stamp := wall_timestamp(entry.get("started_at"))) is not None
+                ),
+                default=None,
+            )
             last_send = max(
                 wall_timestamp(entry["finished_at"]) or window_end
                 for entry in send["sends"]
             )
-            if not self.wait_for_drain(prefix, mine, since=last_send, expected=count):
+            if not self.wait_for_drain(
+                prefix,
+                mine,
+                since=last_initiation if last_initiation is not None else last_send,
+                expected=count,
+            ):
                 self.not_run(
                     name, "the replacement connection did not drain the traffic batch"
                 )
                 return
             log = timestamped_logs(MEDRE_FAULT)
             churn = count_reconnects(log)
+            close_evidence = close_window_evidence(
+                timestamped_logs(PROXY), armed_at, window_end
+            )
             events = (
                 state_in(MEDRE_FAULT, "medre", prefix).get("canonical_events") or []
             )
@@ -2753,6 +3032,25 @@ class FaultMatrix:
                 reconnected_after_window=success_after is not None,
                 reconnect_seconds_after_window=reconnect_seconds,
             )
+            # The splice's own record of the window: the close on the
+            # established connection is the premise (an in-flight request
+            # was discarded), and a close on a later connection is the
+            # discarded reconnect HANDSHAKE - without it, a logged
+            # attempt that never reached the link would satisfy the
+            # attempts count with no broken wire to recover from.
+            if close_evidence["in_flight_close_on_established"] is None:
+                failures.append(
+                    "the splice closed no in-flight request on the "
+                    "established connection inside the close window"
+                )
+            if (
+                attempts_while_faulted
+                and not close_evidence["discarded_handshake_closes"]
+            ):
+                failures.append(
+                    "a reconnect attempt was recorded but the splice "
+                    "discarded no reconnect handshake inside the window"
+                )
             self.capture_case_logs(name)
             self.write(
                 name,
@@ -2773,7 +3071,10 @@ class FaultMatrix:
                     "verdict_rule": (
                         "reconnect verdict: reconnect attempts continue on "
                         "backoff and none succeeds while the close window "
-                        "holds; after the window ends the adapter must show "
+                        "holds - the splice's own close events are the "
+                        "evidence the in-flight request and the reconnect "
+                        "handshakes were discarded on the wire; after the "
+                        "window ends the adapter must show "
                         "its own reconnect evidence - a reconnected-"
                         "successfully line, which only follows a disconnect-"
                         "reconnect - within the measured 45 s bound, and "
@@ -2786,6 +3087,21 @@ class FaultMatrix:
                         "%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(armed_at)
                     ),
                     "window_seconds": window_seconds,
+                    "close_window_evidence": {
+                        "established_connection": close_evidence[
+                            "established_connection"
+                        ],
+                        "in_flight_close_on_established": (
+                            close_evidence["in_flight_close_on_established"]
+                        ),
+                        "discarded_handshake_closes": len(
+                            close_evidence["discarded_handshake_closes"]
+                        ),
+                        "discarded_handshake_connections": [
+                            event["connection"]
+                            for event in close_evidence["discarded_handshake_closes"]
+                        ],
+                    },
                     "reconnect_churn": churn,
                     "reconnect_attempts_while_faulted": attempts_while_faulted,
                     "reconnect_successes_while_faulted": successes_while_faulted,
