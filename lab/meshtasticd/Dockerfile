@@ -18,7 +18,7 @@
 # renovate.json); compose references this build via medre-lab/meshtasticd-lab.
 # =============================================================================
 # Pinned upstream base (Renovate tracks this FROM digest): daily 2.8.3.b78db83.
-FROM meshtastic/meshtasticd@sha256:68694cd2b704a1f4ed3bc6739e8edb7b519ce5798ac2dbab1a6352f90a632e3f
+FROM meshtastic/meshtasticd@sha256:23e92b1331a3a471eaef0c63cbca4365ca40b3111a9781cfdbe5a5114e5773d4
 
 RUN mkdir -p /data /var/lib/meshtasticd && chown -R 1000:1000 /data /var/lib/meshtasticd
 
