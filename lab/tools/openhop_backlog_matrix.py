@@ -377,6 +377,126 @@ def wall_timestamp(value: object) -> float | None:
     return stamp.timestamp() if stamp.tzinfo is not None else None
 
 
+# Docker stamps every ``docker logs --timestamps`` line with the host's
+# UTC time; the lock-window evidence reads that prefix so the contended
+# operations are attributed with ACTUAL OBSERVED timestamps.
+DOCKER_LOG_TIME = re.compile(r"^(\d{4}-\d{2}-\d{2}T[^ ]+) ")
+
+
+def docker_line_time(line: str) -> float | None:
+    """Return the line's docker -t timestamp as epoch seconds, or None."""
+    match = DOCKER_LOG_TIME.match(line.strip())
+    if not match:
+        return None
+    try:
+        return datetime.fromisoformat(match.group(1).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+# The two log lines that directly name a companion store operation the
+# locked store rejected. The PERSIST path logs one error per rejected
+# write attempt (the initial persist and every bounded retry; the pinned
+# repeater's sqlite_handler logs it at ERROR). The client SYNC path logs
+# the unreadable-store warning once per lock episode (the pinned
+# repeater's frame server logs it at WARNING with the store exception).
+PERSIST_REJECT_LINE = "Failed to push companion message"
+SYNC_UNREADABLE_LINE = "persisted queue unreadable"
+
+
+def lock_window_contention(log: str, window_start: float, window_end: float) -> dict:
+    """Extract the store operations the locked store actually rejected.
+
+    ``log`` is a ``docker logs --timestamps`` capture of the repeater
+    container. A line counts when its docker stamp falls INSIDE the
+    observed lock window (the wall-clock instants the lock was acquired
+    and released) and it carries one of the two contention lines above.
+    Returns the persist and sync counts, the first and last stamps of
+    each, and up to five sample lines, so the evidence records the
+    operations that contended rather than inferring them.
+    """
+    persist: list[float] = []
+    sync: list[float] = []
+    persist_lines: list[str] = []
+    sync_lines: list[str] = []
+    for line in log.splitlines():
+        stamp = docker_line_time(line)
+        if stamp is None or not window_start <= stamp <= window_end:
+            continue
+        if PERSIST_REJECT_LINE in line:
+            persist.append(stamp)
+            if len(persist_lines) < 5:
+                persist_lines.append(line)
+        elif SYNC_UNREADABLE_LINE in line:
+            sync.append(stamp)
+            if len(sync_lines) < 5:
+                sync_lines.append(line)
+
+    def bounds(stamps: list[float]) -> tuple[float | None, float | None]:
+        return (stamps[0], stamps[-1]) if stamps else (None, None)
+
+    persist_first, persist_last = bounds(persist)
+    sync_first, sync_last = bounds(sync)
+    return {
+        "persist_rejections": len(persist),
+        "persist_first_at": persist_first,
+        "persist_last_at": persist_last,
+        "persist_sample_lines": persist_lines,
+        "sync_unreadable_warnings": len(sync),
+        "sync_first_at": sync_first,
+        "sync_last_at": sync_last,
+        "sync_sample_lines": sync_lines,
+    }
+
+
+def settled_store_boundary(
+    deliver_read, persist_read, markers: set[str], *, deadline_s: float = 120.0
+) -> dict:
+    """Read both stores at a COMMON settled boundary.
+
+    The repeater's queue and MEDRE's store are read repeatedly until one
+    observation pair satisfies the settled contract on two consecutive
+    reads: every marker this run sent is either delivered (MEDRE holds
+    it) or preserved (the repeater still queues it), and no marker is in
+    both - an in-flight transfer would put one marker on both sides.
+    ``deliver_read`` returns the delivered marker list (MEDRE order) and
+    ``persist_read`` the preserved marker list (repeater row order) for
+    one observation. Returns the final lists, the delivered/preserved
+    sets, whether the boundary settled, how many observations it took,
+    and the wall-clock instant of the accepted boundary read.
+    """
+    delivered: list[str] = []
+    preserved: list[str] = []
+    observations = 0
+    settled = False
+    previous_consistent = False
+    deadline = time.monotonic() + deadline_s
+    while True:
+        delivered = list(deliver_read())
+        preserved = list(persist_read())
+        observations += 1
+        delivered_set = set(delivered)
+        preserved_set = set(preserved)
+        consistent = (
+            delivered_set | preserved_set == markers
+            and not delivered_set & preserved_set
+        )
+        if consistent and previous_consistent:
+            settled = True
+            break
+        previous_consistent = consistent
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(2.0)
+    return {
+        "delivered": delivered,
+        "preserved": preserved,
+        "settled": settled,
+        "observations": observations,
+        "boundary_at": time.time(),
+    }
+
+
 def stamp_to_iso(stamp: float | None) -> str | None:
     """Render an epoch stamp as the evidence ISO form, or None."""
     if stamp is None:
@@ -1317,6 +1437,7 @@ class Matrix:
             # inside the repeater container: the persist path and the
             # client's sync path then contend for the same database.
             lock_started = time.monotonic()
+            lock_started_wall = time.time()
             lock_proc = hold_exclusive_lock(45, release_on_close=True)
             if lock_proc is None:
                 self.not_run(name, "the repeater's SQLite store could not be locked")
@@ -1337,12 +1458,6 @@ class Matrix:
                 if marker is not None and marker in mine
             ]
             observed_while_locked = lock_proc.poll() is None and bool(markers)
-            repeater_log = container_logs(REPEATER_A)
-            lock_errors = [
-                line
-                for line in repeater_log.splitlines()
-                if "locked" in line.lower() or "database is locked" in line.lower()
-            ][-5:]
             assert lock_proc.stdin is not None
             lock_proc.stdin.close()
             try:
@@ -1352,19 +1467,57 @@ class Matrix:
                 lock_proc.wait()
                 raise
             lock_proc = None
+            lock_released_wall = time.time()
             lock_hold_seconds = time.monotonic() - lock_started
-            rows, _ = self.repeater_queue(REPEATER_A, prefix)
-            persisted_count, persisted = count_nonce_rows(rows, only=mine)
-            events = self.medre_events(prefix, only=mine)
-            markers = [
-                marker
-                for event in events
-                if (marker := nonce_marker(json.dumps(event, sort_keys=True))) in mine
-            ]
+            # The operations that actually contended, from the repeater's
+            # own log inside the observed lock window: a persist the
+            # locked store rejected, and a client sync whose persisted-
+            # queue read failed. Without these the case could pass with
+            # its premise false (a lock the store never noticed).
+            repeater_log = container_logs(REPEATER_A, timestamps=True)
+            contention = lock_window_contention(
+                repeater_log, lock_started_wall, lock_released_wall
+            )
+            lock_errors = [
+                line
+                for line in repeater_log.splitlines()
+                if "locked" in line.lower() or "database is locked" in line.lower()
+            ][-5:]
+            # Both stores at a COMMON settled boundary: reads repeat until
+            # one observation pair covers the batch with no marker on both
+            # sides on two consecutive reads, so a transfer in flight
+            # between the two reads cannot classify a normal delivery as
+            # a duplicate. The final observation keeps the existing
+            # accounting when the boundary never settles.
+            boundary = settled_store_boundary(
+                lambda: [
+                    marker
+                    for event in self.medre_events(prefix, only=mine)
+                    if (marker := nonce_marker(json.dumps(event, sort_keys=True)))
+                    in mine
+                ],
+                lambda: count_nonce_rows(
+                    self.repeater_queue(REPEATER_A, prefix)[0], only=mine
+                )[1],
+                mine,
+            )
+            markers = boundary["delivered"]
+            persisted = boundary["preserved"]
+            persisted_count = len(persisted)
             report = ordering_report(markers)
             failures: list[str] = []
             if not observed_while_locked:
                 failures.append("no delivery was observed while the lock was held")
+            if not contention["persist_rejections"]:
+                failures.append(
+                    "no companion persist operation was rejected by the "
+                    "locked store inside the lock window"
+                )
+            if not contention["sync_unreadable_warnings"]:
+                failures.append(
+                    "no client sync operation reached the locked store "
+                    "inside the lock window"
+                )
             if set(markers) | set(persisted) != mine:
                 failures.append(
                     "delivered and preserved messages do not cover the accepted batch"
@@ -1408,12 +1561,32 @@ class Matrix:
                     "ordering_note": "Indices show the recorded arrival order.",
                     "persisted_after_unlock": persisted_count,
                     "lock_hold_seconds": lock_hold_seconds,
+                    "lock_window": {
+                        "started_at": lock_started_wall,
+                        "released_at": lock_released_wall,
+                    },
+                    "store_contention": contention,
+                    "store_boundary": {
+                        "settled": boundary["settled"],
+                        "observations": boundary["observations"],
+                        "boundary_at": boundary["boundary_at"],
+                        "boundary_note": (
+                            "both stores were re-read until two consecutive "
+                            "observations covered the batch with no marker on "
+                            "both sides, so no transfer was in flight at the "
+                            "accounting boundary"
+                        ),
+                    },
                     "repeater_lock_error_lines": lock_errors,
                     "probe": send,
                     "note": (
                         "The repeater's SQLite store was held under an EXCLUSIVE "
                         "lock for 45 s while the message arrived and the client "
-                        "synced; the counts above are what survived that contention."
+                        "synced; the counts above are what survived that "
+                        "contention. The contention evidence names the persist "
+                        "attempts the locked store rejected and the syncs whose "
+                        "persisted-queue read failed, with their observed "
+                        "timestamps."
                     ),
                 },
             )

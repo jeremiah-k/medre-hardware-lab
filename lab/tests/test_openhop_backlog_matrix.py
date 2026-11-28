@@ -546,3 +546,113 @@ def test_client_replacement_requires_the_new_client_to_observe_one_packet():
     assert matrix.replacement_failures(first, {**second, "arrival_count": 0}, send, 1)
     assert matrix.replacement_failures({**first, "arrival_count": 1}, second, send, 1)
     assert matrix.replacement_failures(first, second, send, 0)
+
+
+# ---------------------------------------------------------------------------
+# The c3 contention evidence: the locked-store operations are recorded
+# with their observed timestamps, and the two stores are read at a
+# COMMON settled boundary.
+# ---------------------------------------------------------------------------
+def stamped(at: str, line: str) -> str:
+    return f"{at} {line}"
+
+
+def test_lock_window_contention_counts_rejected_persist_and_sync_reads():
+    log = "\n".join(
+        [
+            stamped(
+                "2026-11-28T09:00:05.123456789Z",
+                "2026-11-28 09:00:05 - repeater.data_acquisition.sqlite_handler "
+                "- ERROR - Failed to push companion message: database is locked",
+            ),
+            stamped(
+                "2026-11-28T09:00:06.000000000Z",
+                "2026-11-28 09:00:06 - CompanionFrameServer - WARNING - "
+                "Companion abc: persisted queue unreadable; serving in-memory "
+                "messages first and delivery order across the stores is not "
+                "guaranteed",
+            ),
+            stamped(
+                "2026-11-28T09:00:07.000000000Z",
+                "2026-11-28 09:00:07 - repeater.data_acquisition.sqlite_handler "
+                "- ERROR - Failed to push companion message: attempt to write "
+                "a readonly database",
+            ),
+            # Outside the observed window: must not count.
+            stamped(
+                "2026-11-28T08:59:00.000000000Z",
+                "2026-11-28 08:59:00 - repeater - ERROR - Failed to push "
+                "companion message: database is locked",
+            ),
+            stamped(
+                "2026-11-28T09:01:00.000000000Z",
+                "2026-11-28 09:01:00 - CompanionFrameServer - WARNING - "
+                "Companion abc: persisted queue unreadable",
+            ),
+        ]
+    )
+    start = matrix.wall_timestamp("2026-11-28T09:00:00+00:00")
+    end = matrix.wall_timestamp("2026-11-28T09:00:30+00:00")
+    evidence = matrix.lock_window_contention(log, start, end)
+    assert evidence["persist_rejections"] == 2
+    assert evidence["sync_unreadable_warnings"] == 1
+    assert evidence["persist_first_at"] == pytest.approx(start + 5.123456789, abs=1e-6)
+    assert evidence["persist_last_at"] == start + 7.0
+    assert evidence["sync_first_at"] == start + 6.0
+    assert len(evidence["persist_sample_lines"]) == 2
+    assert len(evidence["sync_sample_lines"]) == 1
+
+
+def test_lock_window_contention_reports_empty_window_as_zero():
+    log = stamped(
+        "2026-11-28T09:00:05.000000000Z",
+        "2026-11-28 09:00:05 - repeater - INFO - unrelated line",
+    )
+    start = matrix.wall_timestamp("2026-11-28T09:00:00+00:00")
+    end = matrix.wall_timestamp("2026-11-28T09:00:30+00:00")
+    evidence = matrix.lock_window_contention(log, start, end)
+    assert evidence["persist_rejections"] == 0
+    assert evidence["sync_unreadable_warnings"] == 0
+    assert evidence["persist_first_at"] is None
+    assert evidence["sync_last_at"] is None
+
+
+def test_settled_store_boundary_waits_out_a_transfer_in_flight(monkeypatch):
+    """A marker moving between the stores must not be counted twice."""
+    monkeypatch.setattr(matrix.time, "sleep", lambda _seconds: None)
+    markers = {"p4c3-0-aa", "p4c3-1-bb"}
+    delivered_first = ["p4c3-0-aa"]
+    preserved_first = ["p4c3-0-aa", "p4c3-1-bb"]  # in flight: both sides
+    delivered_final = ["p4c3-0-aa", "p4c3-1-bb"]
+    preserved_final: list[str] = []
+    deliver_reads = iter(
+        [delivered_first, delivered_first, delivered_final, delivered_final]
+    )
+    persist_reads = iter(
+        [preserved_first, preserved_first, preserved_final, preserved_final]
+    )
+    boundary = matrix.settled_store_boundary(
+        lambda: next(deliver_reads),
+        lambda: next(persist_reads),
+        markers,
+        deadline_s=30.0,
+    )
+    assert boundary["settled"] is True
+    assert boundary["observations"] == 4
+    assert sorted(boundary["delivered"]) == ["p4c3-0-aa", "p4c3-1-bb"]
+    assert boundary["preserved"] == []
+
+
+def test_settled_store_boundary_records_a_never_settling_observation(monkeypatch):
+    """A lost marker keeps the boundary open instead of inventing one."""
+    monkeypatch.setattr(matrix.time, "sleep", lambda _seconds: None)
+    markers = {"p4c3-0-aa", "p4c3-1-bb"}
+    boundary = matrix.settled_store_boundary(
+        lambda: ["p4c3-0-aa"],
+        lambda: [],
+        markers,
+        deadline_s=0.0,
+    )
+    assert boundary["settled"] is False
+    assert boundary["observations"] == 1
+    assert boundary["delivered"] == ["p4c3-0-aa"]
