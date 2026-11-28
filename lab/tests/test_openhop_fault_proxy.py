@@ -389,6 +389,21 @@ def test_a_dropped_frame_without_a_marker_logs_marker_null(tmp_path, capsys):
     assert all(event["marker"] is None for event in dropped_events)
 
 
+def test_the_marker_extraction_covers_per_run_case_suffixes():
+    """The lab drivers lengthen the case tag with a per-run hex suffix.
+
+    c5 and the drain-stall case use prefixes like p4c5<8hex>, so the
+    case part reaches 10 characters; a bound sized for the bare tags
+    recorded marker null on every withheld or dropped frame and failed
+    the exact-marker verdicts.
+    """
+    payload = b"\x08" + b"MEDRE-RADIO-b: p4c55fc1f058-0-15df195a"
+    assert proxy._marker_in(payload) == "p4c55fc1f058-0-15df195a"
+    records = proxy.trace_forward_records(7, frame(payload))
+    assert records[0]["marker"] == "p4c55fc1f058-0-15df195a"
+    assert proxy._marker_in(b"\x08 no marker here") is None
+
+
 def test_the_drop_event_marker_uses_the_same_extraction_as_the_trace():
     """One extraction rule: the trace record and the drop event of the
     same frame must name the same marker."""

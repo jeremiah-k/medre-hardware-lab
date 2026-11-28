@@ -343,7 +343,12 @@ def trace_enabled() -> bool:
 def _marker_in(payload: bytes) -> str | None:
     import re
 
-    match = re.search(rb"p4[a-z0-9]{1,4}-\d+-[0-9a-f]{6,12}", payload)
+    # The case part carries the lab drivers' per-run suffixes: c5 and the
+    # drain-stall case append 8 hex chars to the case tag (p4c5<8hex>),
+    # so the bound must cover that full 10-char form - a shorter bound
+    # makes every withheld or dropped frame record marker null and the
+    # exact-marker verdicts fail.
+    match = re.search(rb"p4[a-z0-9]{1,16}-\d+-[0-9a-f]{6,12}", payload)
     return match.group(0).decode("ascii", "replace") if match else None
 
 
