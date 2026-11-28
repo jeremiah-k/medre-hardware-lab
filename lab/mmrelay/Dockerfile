@@ -16,7 +16,7 @@
 # =============================================================================
 
 # Build stage: identical dependency install to the upstream Dockerfile.
-FROM python:3.15-slim-bookworm@sha256:96599df822d0e1c6bb700014a05c7f3c8cabc6e0f7ff3c4f9f69cee033b4b5d9 AS builder
+FROM python:3.15-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential=12.9 \
@@ -90,7 +90,7 @@ u=json.load(open(glob.glob('/install/lib/python*/site-packages/medre_adapter_mat
 print('baked medre-adapter-matrix from', u.get('url'), 'commit', (u.get('vcs_info') or {}).get('commit_id'))"
 
 # Runtime stage
-FROM python:3.15-slim-bookworm@sha256:96599df822d0e1c6bb700014a05c7f3c8cabc6e0f7ff3c4f9f69cee033b4b5d9
+FROM python:3.15-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c
 
 RUN groupadd --gid 1000 mmrelay && \
     useradd --uid 1000 --gid mmrelay --shell /bin/bash --create-home mmrelay
