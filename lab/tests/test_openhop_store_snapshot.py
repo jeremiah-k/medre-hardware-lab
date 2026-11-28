@@ -98,3 +98,67 @@ def test_repeater_snapshot_reports_a_zero_watermark_for_an_empty_store(
     args = SimpleNamespace(needle="", since="", until="")
     result = snapshot.repeater_state(args)
     assert result["companion_message_rowid_watermark"] == 0
+
+
+def test_db_override_reads_wal_committed_rows_from_a_copy(tmp_path, monkeypatch):
+    """A frozen store can carry a hot WAL: read the COPY, not the mount.
+
+    The live failure: a client killed mid-write leaves the store with a
+    shared-memory state a read-only connection cannot recover through
+    the :ro mount, so the frozen-store reader copies the store's bytes
+    (main file, WAL and shared-memory file) to a writable location and
+    points --db at the copy. This test commits rows into a hot WAL,
+    copies the byte triple the way the reader does, and asserts the
+    --db copy recovers every committed row.
+    """
+    frozen = tmp_path / "frozen"
+    frozen.mkdir()
+    path = frozen / "medre.sqlite"
+    store = sqlite3.connect(path)
+    store.execute("PRAGMA journal_mode=WAL")
+    store.execute(
+        "CREATE TABLE canonical_events (event_id TEXT PRIMARY KEY, event_kind TEXT,"
+        " source_adapter TEXT, source_channel_id TEXT, source_transport_id TEXT,"
+        " source_native_adapter TEXT, source_native_channel_id TEXT,"
+        " source_native_message_id TEXT, payload TEXT, metadata TEXT, created_at TEXT)"
+    )
+    store.executescript(
+        "CREATE TABLE native_message_refs ("
+        "event_id TEXT, adapter TEXT, native_channel_id TEXT,"
+        " native_message_id TEXT, direction TEXT, created_at TEXT);"
+        "CREATE TABLE delivery_receipts ("
+        "receipt_id TEXT, event_id TEXT, route_id TEXT, target_adapter TEXT,"
+        " target_channel TEXT, status TEXT, receipt_kind TEXT,"
+        " adapter_message_id TEXT, capability_level TEXT,"
+        " delivery_strategy TEXT, created_at TEXT);"
+        "INSERT INTO canonical_events (event_id) VALUES ('first');"
+    )
+    store.commit()
+    store.execute("PRAGMA wal_checkpoint(FULL)")
+    store.close()
+    writer = sqlite3.connect(path)
+    writer.execute("INSERT INTO canonical_events (event_id) VALUES ('second')")
+    writer.commit()
+    assert (frozen / "medre.sqlite-wal").exists()
+    # The copy-out path: the byte triple in a writable location recovers
+    # the hot WAL and every committed row, whatever state the kill left
+    # the shared-memory file in.
+    copy_dir = tmp_path / "copy"
+    copy_dir.mkdir()
+    import shutil
+
+    for suffix in ("", "-wal", "-shm"):
+        source = Path(f"{path}{suffix}")
+        if source.exists():
+            copied = copy_dir / source.name
+            shutil.copy(source, copied)
+            copied.chmod(0o644)
+    writer.close()
+    monkeypatch.setattr(snapshot, "MEDRE_DB", copy_dir / "medre.sqlite")
+    args = SimpleNamespace(
+        needle="", since="", until="", db=str(copy_dir / "medre.sqlite")
+    )
+    result = snapshot.medre_state(args)
+    ids = [row["event_id"] for row in result["canonical_events"]]
+    assert "first" in ids
+    assert "second" in ids

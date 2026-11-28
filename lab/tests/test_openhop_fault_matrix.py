@@ -1774,3 +1774,21 @@ def test_splice_state_dir_is_not_a_read_only_parent():
         "parent of the script bind and must stay writable"
     )
     assert "openhop_fault_proxy.py:ro" in source
+
+
+def test_the_frozen_store_reader_copies_before_reading():
+    """The frozen-store read must not mutate the stopped client's store.
+
+    The volume stays mounted read-only, and because a stopped client can
+    leave a hot WAL that SQLite cannot recover through a read-only
+    mount, the reader copies the store's bytes out inside its own
+    container and snapshots the copy.
+    """
+    source = MODULE_PATH.read_text()
+    assert "cp /data/state/medre.sqlite*" in source
+    assert "--db /tmp/frozen-store/medre.sqlite" in source
+    assert '"--volumes-from",\n                f"{container[\'Id\']}:ro"' in source
+    assert (
+        '"--entrypoint",\n                "python3",\n                container["Image"],\n                "/opt/lab-store-snapshot.py",'
+        not in source
+    )

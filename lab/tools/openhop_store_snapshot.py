@@ -49,6 +49,7 @@ def open_ro(db: Path) -> sqlite3.Connection:
 
 
 def repeater_state(args) -> dict:
+    db = Path(args.db) if getattr(args, "db", "") else REPEATER_DB
     out: dict = {"mode": "repeater", "label": "protocol-simulated"}
     if REPEATER_IDENTITY.exists():
         out["identity_key_sha256"] = hashlib.sha256(
@@ -56,11 +57,11 @@ def repeater_state(args) -> dict:
         ).hexdigest()
     else:
         out["identity_key_sha256"] = None
-    if not REPEATER_DB.exists():
-        out["error"] = f"{REPEATER_DB} not found"
+    if not db.exists():
+        out["error"] = f"{db} not found"
         return out
 
-    conn = open_ro(REPEATER_DB)
+    conn = open_ro(db)
     try:
         messages = rows(
             conn,
@@ -95,12 +96,13 @@ def repeater_state(args) -> dict:
 
 
 def medre_state(args) -> dict:
+    db = Path(args.db) if getattr(args, "db", "") else MEDRE_DB
     out: dict = {"mode": "medre", "label": "protocol-simulated"}
-    if not MEDRE_DB.exists():
-        out["error"] = f"{MEDRE_DB} not found"
+    if not db.exists():
+        out["error"] = f"{db} not found"
         return out
 
-    conn = open_ro(MEDRE_DB)
+    conn = open_ro(db)
     try:
         # The pinned MEDRE schema uses an ordinary SQLite rowid table
         # and leaves its rowid unset on insert. Use the observed insertion
@@ -162,6 +164,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--needle", default="")
     parser.add_argument("--since", default="")
     parser.add_argument("--until", default="")
+    parser.add_argument(
+        "--db",
+        default="",
+        help="read this database file instead of the mode's default path; "
+        "the frozen-store reader copies the stopped store's bytes (main "
+        "file, WAL and shared-memory file) to a writable location and "
+        "points this flag at the copy, because SQLite cannot recover a "
+        "hot WAL through a read-only mount",
+    )
     args = parser.parse_args(argv)
 
     try:

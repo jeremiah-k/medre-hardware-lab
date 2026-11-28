@@ -1531,6 +1531,18 @@ class FaultMatrix:
         if state["Running"] is not False or frozen_at is None or frozen_at <= 0:
             raise RuntimeError("Docker did not attest that the fault client stopped")
         logs = timestamped_logs(container["Id"])
+        # The volume stays READ-ONLY: this read must not mutate the
+        # frozen store. A stopped client can leave a hot WAL, and SQLite
+        # cannot recover one through a read-only mount, so the reader
+        # first copies the store's bytes (main file, WAL and shared-
+        # memory file) to a writable location inside its own container
+        # and snapshots THE COPY.
+        read_script = (
+            "mkdir -p /tmp/frozen-store && "
+            "cp /data/state/medre.sqlite* /tmp/frozen-store/ && "
+            "python3 /opt/lab-store-snapshot.py --mode medre "
+            "--db /tmp/frozen-store/medre.sqlite --needle " + prefix
+        )
         rc, output, _ = run(
             [
                 "docker",
@@ -1545,13 +1557,10 @@ class FaultMatrix:
                 "-v",
                 f"{STATE_TOOL}:/opt/lab-store-snapshot.py:ro",
                 "--entrypoint",
-                "python3",
+                "sh",
                 container["Image"],
-                "/opt/lab-store-snapshot.py",
-                "--mode",
-                "medre",
-                "--needle",
-                prefix,
+                "-c",
+                read_script,
             ],
             timeout=45,
         )
