@@ -565,9 +565,7 @@ def contention_premise_failure(
     return None
 
 
-def lock_child_failure(
-    alive_at_accept: bool, exit_status: int | None
-) -> str | None:
+def lock_child_failure(alive_at_accept: bool, exit_status: int | None) -> str | None:
     """Return why the lock holder defeats the contention proof, or None.
 
     The lock holder process must still have been alive when the
@@ -732,9 +730,7 @@ class OrderingMatrix:
             # the drain cannot reach a message the store never persisted
             # and the client never served, so the record names it.
             remaining = sorted(set(markers) - delivered)
-            evidence = build_drain_evidence(
-                exit_path, markers, delivered, remaining
-            )
+            evidence = build_drain_evidence(exit_path, markers, delivered, remaining)
         except Exception as exc:
             evidence["drain_error"] = f"{type(exc).__name__}: {exc}"
         return evidence

@@ -748,8 +748,7 @@ def removal_decision(
             "outcome": REMOVAL_REFUSED,
             "allowed": False,
             "reason": (
-                f"the container {expected_name!r} is not the one this run "
-                "created"
+                f"the container {expected_name!r} is not the one this run " "created"
             ),
         }
     return {"outcome": REMOVAL_REMOVED, "allowed": True, "reason": None}
@@ -1285,9 +1284,7 @@ class RepeaterRowReader:
         if not self._prepared:
             copy_snapshot_reader(self.container)
             self._prepared = True
-        snapshot = state_in(
-            self.container, "repeater", needle, prepared=True
-        )
+        snapshot = state_in(self.container, "repeater", needle, prepared=True)
         return snapshot.get("companion_messages") or []
 
 
@@ -1488,15 +1485,11 @@ class Matrix:
             require_run_marker=require_owned,
         )
         if not decision["allowed"]:
-            raise RuntimeError(
-                f"refusing to remove {name}: {decision['reason']}"
-            )
+            raise RuntimeError(f"refusing to remove {name}: {decision['reason']}")
         if decision["outcome"] == REMOVAL_ABSENT:
             return REMOVAL_ABSENT
         rc, _out, err = run(["docker", "rm", "-f", name], timeout=180)
-        outcome = removal_result(
-            existed=True, remove_rc=rc, remove_stderr=err
-        )
+        outcome = removal_result(existed=True, remove_rc=rc, remove_stderr=err)
         if outcome == REMOVAL_FAILED:
             raise RuntimeError(f"could not remove {name} (exit {rc}): {err.strip()}")
         self.owned_containers.pop(name, None)
@@ -2263,9 +2256,7 @@ class Matrix:
                     "a marker was delivered twice or remained queued after delivery"
                 )
             elif set(markers) & set(persisted):
-                failures.append(
-                    "a marker remained queued after delivery"
-                )
+                failures.append("a marker remained queued after delivery")
             if not send.get("accepted_count"):
                 failures.append(
                     "the peer sent no accepted message while the store was locked"
