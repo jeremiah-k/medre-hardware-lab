@@ -7,7 +7,7 @@
 # Dependency install is baked from the selected checkouts' own dependency
 # specs (medre core -> matrix adapter -> meshtastic adapter -> lxmf adapter),
 # so mindroom-nio[e2e] (vodozemac), the mtjk Meshtastic SDK, and the pinned
-# LXMF/RNS stack (lxmf==1.2.1, rns==1.5.7) are present. The package CODE is
+# LXMF/RNS stack (from the lxmf adapter's dependency spec) are present. The package CODE is
 # NOT the running surface: the git worktrees are mounted read-only at
 # /src/{core,matrix,meshtastic,lxmf} and PYTHONPATH shadows the baked install
 # (pkgutil.extend_path namespace merging across the src roots; core's src must
@@ -17,10 +17,10 @@
 # console script.
 #
 # Build requires the extra build contexts (see compose.yaml x-medre-build):
-#   medre-core-src        medre core worktree at 93f43311
-#   medre-matrix-src      medre-adapter-matrix worktree at 75d961d8 (PR #42 head)
-#   medre-meshtastic-src  medre-adapter-meshtastic worktree at 928b9185 (PR #34 head)
-#   medre-lxmf-src        medre-adapter-lxmf worktree (r15q-lxmf) at de04e71d,
+#   medre-core-src        medre core worktree at the locked revision
+#   medre-matrix-src      medre-adapter-matrix worktree at the locked revision
+#   medre-meshtastic-src  medre-adapter-meshtastic worktree at the locked revision
+#   medre-lxmf-src        medre-adapter-lxmf worktree at the locked revision,
 #                         mounted/consumed READ-ONLY; provides the optional
 #                         lxmf transport used by the `normal` profile only
 #
@@ -40,10 +40,10 @@ WORKDIR /build
 
 RUN pip install --no-cache-dir --upgrade pip==26.2.1 setuptools==80.9.0 wheel==0.45.1
 
-# All four distributions in ONE pip transaction: the adapters'
-# `medre>=0.1.0,<0.2.0` requirement is satisfied by the local core build in
-# the same resolve (medre is not published to PyPI); lxmf==1.2.1 and
-# rns==1.5.7 come from PyPI via the lxmf adapter's dependency spec.
+# All four distributions in ONE pip transaction: the adapters' medre range
+# is satisfied by the local core build in the same resolve, so the baked
+# set stays the locked revisions; the LXMF/RNS pins come from PyPI via the
+# lxmf adapter's dependency spec.
 COPY --from=medre-core-src pyproject.toml README.md ./core/
 COPY --from=medre-core-src src/ ./core/src/
 COPY --from=medre-matrix-src pyproject.toml README.md ./matrix/

@@ -3,7 +3,7 @@
 
 The probe holds TWO independent client roles in one container:
 
-* **MC peer** — the pinned upstream MeshCore SDK (``meshcore==2.3.15``)
+* **MC peer** — the pinned upstream MeshCore SDK (at the checkout's pinned revision)
   connected to companion **B** (``openhop-repeater-b:5000``). It is the ONLY
   client of companion B. It sends the direction-1 nonce and receives the
   direction-2 arrival.

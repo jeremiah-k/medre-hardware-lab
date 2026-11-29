@@ -3,8 +3,9 @@
 **Status:** Phase 2 implemented and verified. This profile qualifies the
 MEDRE ⇄ openHop **protocol** link in Docker with **no radio hardware**.
 
-It is **opt-in**: the default lab rig, its five source pins, and its
-`base` / `medre` / `normal` profiles are unchanged.
+It is **opt-in**: the default lab rig and its `base` / `medre` / `normal`
+profiles keep their topology and suite; the lock records one shared pin
+set for both profiles, moved together by the grouped medre family update.
 
 ---
 
@@ -24,11 +25,16 @@ instance owns that node at a time.
 
 ### Why a second MEDRE image
 
-The default rig pins **medre 0.1.0** (`fd2927d`), which cannot satisfy
-`medre-adapter-meshcore 0.2.0`'s `medre>=0.2.0,<0.3.0` requirement. The
-openHop profile therefore carries its **own** pins and its **own** image
-anchor (`lab/medre-openhop/Dockerfile`); the default
-`lab/medre/Dockerfile` is untouched.
+The companion runtime bakes a deliberately minimal adapter set — core,
+meshcore, meshtastic — because it qualifies the MEDRE ⇄ openHop companion
+link and the MeshC sim endpoint, not Matrix rooms. The default anchor
+(`lab/medre/Dockerfile`) bakes core with the matrix, meshtastic and lxmf
+adapters instead, so the openHop profile carries its **own** image anchor
+(`lab/medre-openhop/Dockerfile`). The medre and meshtastic source pins
+are shared with the default rig — both profiles' entries move together
+with the grouped medre family update — while the openHop core and
+repeater pins are qualification pins that move only with a
+requalification round.
 
 ### Pins (`sources.lock.json`)
 
@@ -167,7 +173,7 @@ The scenario is deliberately **not** in `ALL_SCENARIOS` and **SKIPs**
 | Leg                          | Evidence                                                                                                                                                                                                                                      |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Container startup            | Both containers reach their healthchecks.                                                                                                                                                                                                     |
-| Protocol handshake           | A dedicated probe (pinned upstream SDK `meshcore==2.3.15`) does APP_START → SELF_INFO → channel read, then a clean disconnect.                                                                                                                |
+| Protocol handshake           | A dedicated probe (the build's pinned upstream SDK) does APP_START → SELF_INFO → channel read, then a clean disconnect.                                                                                                                       |
 | MEDRE adapter connection     | MEDRE's own logs report `MeshCoreSession openhop-companion started (mode=tcp, connected=True)`, and its startup banner carries the companion's identity (`device name MEDRE-OPENHOP-QUAL · pubkey aabfaf3f960a`) — i.e. MEDRE read SELF_INFO. |
 | Reconnect                    | The repeater is restarted underneath the running MEDRE; MEDRE's adapter logs `reconnected successfully` (the reconnect lines are scoped to the post-restart log window).                                                                      |
 | Identity and default channel | The probe compares the public key and channel-0 name across restart. The backlog matrix separately checks persisted queue survival.                                                                                                           |
@@ -282,7 +288,7 @@ Phase 3 needs a lab-owned modem-protocol relay at that boundary.
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `lab/openhop/Dockerfile`                  | Lab-owned openHop image recipe (installs the pinned local `openhop_core`, then `openhop_repeater`). |
 | `lab/openhop/bake_pin.py`                 | Stamps the baked provenance (source context + commit + installed version) into the image.           |
-| `lab/medre-openhop/Dockerfile`            | The second MEDRE image (0.2.3 + meshcore 0.2.0 + meshtastic 0.2.1; no matrix/lxmf).                 |
+| `lab/medre-openhop/Dockerfile`            | The second MEDRE image (core + meshcore + meshtastic at the locked revisions; no matrix/lxmf).      |
 | `lab/openhop/lifecycle_check.sh`          | The bounded lifecycle check.                                                                        |
 | `lab/tools/openhop_probe.py`              | The bounded MeshCore protocol probe (pinned SDK).                                                   |
 | `lab/config/openhop-repeater.yaml`        | Repeater config template (no secrets).                                                              |

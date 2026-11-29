@@ -105,8 +105,8 @@ x-openhop-repeater-build: &openhop-repeater-build
   image: medre-lab/openhop-repeater:latest
 
 # x-medre-openhop-build: the SECOND MEDRE image (lab/medre-openhop/
-# Dockerfile): medre 0.2.3 + meshcore adapter 0.2.0 + meshtastic adapter
-# 0.2.1. No matrix and no lxmf adapter (the openHop profile does not use
+# Dockerfile): medre + meshcore adapter + meshtastic adapter at the locked
+# revisions. No matrix and no lxmf adapter (the openHop profile does not use
 # Matrix rooms).
 x-medre-openhop-build: &medre-openhop-build
   build:
@@ -804,8 +804,8 @@ services:
   #                          pointed at the relay. Mode `monitor`.
   #   openhop-repeater-b     the peer repeater (same, own identity, own
   #                          volume, own companion).
-  #   openhop-radio-probe    one-shot proof container (pinned meshcore
-  #                          2.3.15 SDK) that sends a channel-0 nonce at B
+  #   openhop-radio-probe    one-shot proof container (the checkout-pinned
+  #                          MeshCore SDK) that sends a channel-0 nonce at B
   #                          and expects exactly one CHANNEL_MSG_RECV at A.
   #
   # HARD RULES (owner-set):

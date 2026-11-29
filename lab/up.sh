@@ -535,7 +535,7 @@ if ((WITH_OPENHOP)); then
 	python3 lab/version_record.py set openhop_profile <<EOF
   source_pins: see the openhop_sources section (the SAME checkouts this rig builds and runs from)
   image_openhop: medre-lab/openhop-repeater:latest (lab/openhop/Dockerfile; local checkouts installed in order: openhop_core, then openhop_repeater)
-  image_medre: medre-lab/medre-openhop-dev:latest (lab/medre-openhop/Dockerfile; medre 0.2.3 + meshcore 0.2.0 + meshtastic 0.2.1)
+  image_medre: medre-lab/medre-openhop-dev:latest (lab/medre-openhop/Dockerfile; medre + meshcore + meshtastic at the locked revisions)
   topology: openhop-repeater (radio_type null, companion TCP 5000 on the private medre-lab-openhop network, never published) + medre-openhop
   radio: NONE (hardware-free qualifier; NullRadio raises on send, so no delivery is possible)
 EOF

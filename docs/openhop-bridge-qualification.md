@@ -52,7 +52,7 @@ Five services plus one one-shot proof container:
 | `meshtasticd-c-medre`  | The MeshC sim node MEDRE's meshtastic adapter talks to (TCP 4403). MEDRE is its only API client.                                                                                                     |
 | `meshtasticd-c-peer`   | The MeshC sim node the independent observer/injects on (TCP 4403). The proof container is its only API client.                                                                                       |
 | `medre-openhop-bridge` | The MEDRE runtime: `meshcore` adapter → `openhop-repeater-a:5000` (channel 0), `meshtastic` adapter → `meshtasticd-c-medre:4403` (channel 0), and the **bidirectional** route `openhop-a ↔ radio-c`. |
-| `openhop-bridge-probe` | One-shot proof container: the virtual MeshCore peer (pinned SDK `meshcore==2.3.15`) on companion B, plus the independent MeshC observer/injector on `meshtasticd-c-peer`.                            |
+| `openhop-bridge-probe` | One-shot proof container: the virtual MeshCore peer (the build's pinned upstream SDK) on companion B, plus the independent MeshC observer/injector on `meshtasticd-c-peer`.                          |
 
 ```text
   virtual MC peer (SDK) --TCP 5000--> openhop-repeater-b --+

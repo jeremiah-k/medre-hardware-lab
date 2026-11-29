@@ -23,7 +23,7 @@
 #
 # The proof runs inside the lab network (no host ports): it is a one-shot
 # container of the medre-openhop image, which carries the PINNED upstream
-# MeshCore SDK (meshcore==2.3.15).
+# MeshCore SDK (the meshcore adapter checkout's own pin).
 #
 # Usage: lab/openhop-radio/packet_proof.sh [--evidence-dir DIR]
 # Exit:  0 = PASS, 1 = FAIL.

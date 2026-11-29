@@ -18,7 +18,7 @@ Three services on one private compose network:
 | `openhop-radio-relay` | `medre-lab/openhop-radio-relay:latest` (lab-owned recipe) | The lab's **virtual radio**: an asyncio TCP service speaking the openHop **Modem** protocol. It holds exactly two client slots (the two repeaters' radios). |
 | `openhop-repeater-a`  | `medre-lab/openhop-repeater:latest` (lab-owned recipe)    | openHop repeater, `radio_type: modem_tcp` → the relay, `mode: monitor`. Serves the MeshCore companion protocol over TCP 5000.                               |
 | `openhop-repeater-b`  | same image, own config and volume                         | The peer repeater. Own identity, own companion, own SQLite store.                                                                                           |
-| `openhop-radio-probe` | `medre-lab/medre-openhop-dev:latest`                      | One-shot proof container carrying the pinned `meshcore==2.3.15` SDK.                                                                                        |
+| `openhop-radio-probe` | `medre-lab/medre-openhop-dev:latest`                      | One-shot proof container carrying the build's pinned upstream MeshCore SDK.                                                                                 |
 
 ```text
   subscriber (SDK) ──TCP 5000── repeater A ──┐
@@ -122,7 +122,7 @@ path.
 ## 3. What the proof establishes
 
 `lab/openhop-radio/packet_proof.sh` runs
-`lab/tools/openhop_radio_probe.py` (pinned `meshcore==2.3.15`) and asserts:
+`lab/tools/openhop_radio_probe.py` (riding the build's pinned MeshCore SDK) and asserts:
 
 | Leg              | Assertion                                                                                                               |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------- |

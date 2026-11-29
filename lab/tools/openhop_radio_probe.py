@@ -5,7 +5,7 @@ This probe proves that a REAL MeshCore group-text packet produced by one
 openHop repeater reaches the OTHER repeater over the lab's virtual radio
 medium, and that it does NOT echo back.
 
-It uses the PINNED upstream SDK (``meshcore==2.3.15``, the same
+It uses the PINNED upstream SDK (at the checkout's pinned revision; the same
 distribution MEDRE's medre-adapter-meshcore depends on) and the MeshCore
 companion frame protocol, exactly like the Phase 2 protocol probe.
 

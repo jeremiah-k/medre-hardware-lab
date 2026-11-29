@@ -322,7 +322,7 @@ RELAY_IMAGE_ID="$(docker inspect --format '{{.Image}}' medre-lab-openhop-radio-r
 python3 lab/version_record.py set openhop_bridge <<EOF
   source_pins: see the openhop_sources section (the SAME checkouts this rig builds and runs from)
   image_openhop: medre-lab/openhop-repeater:latest (${OPENHOP_IMAGE_ID}; lab/openhop/Dockerfile; local checkouts installed in order: openhop_core, then openhop_repeater)
-  image_medre: medre-lab/medre-openhop-dev:latest (${MEDRE_IMAGE_ID}; lab/medre-openhop/Dockerfile; medre 0.2.3 + meshcore 0.2.0 + meshtastic 0.2.1)
+  image_medre: medre-lab/medre-openhop-dev:latest (${MEDRE_IMAGE_ID}; lab/medre-openhop/Dockerfile; medre + meshcore + meshtastic at the locked revisions)
   image_relay: medre-lab/openhop-radio-relay:latest (${RELAY_IMAGE_ID}; lab/openhop-radio/Dockerfile; lab-owned asyncio service speaking the openHop Modem protocol)
   build_args: OPENHOP_CORE_REF=${OPENHOP_CORE_REF} OPENHOP_REPEATER_REF=${OPENHOP_REPEATER_REF} (the exact HEAD SHAs of the checkouts named in openhop_sources)
   topology: MEDRE (meshcore -> openhop-repeater-a:5000, meshtastic -> meshtasticd-c-medre:4403) on the openhop-radio + mesh-c networks (no host-published MeshC API ports)
