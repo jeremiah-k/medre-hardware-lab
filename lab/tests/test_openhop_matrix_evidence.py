@@ -306,18 +306,30 @@ def test_the_contention_must_be_this_runs_own_rejected_write():
         "2026-01-01T00:00:05Z repeater - ERROR - Failed to push companion "
         "message: database is locked"
     ]
-    attribution = ordering.rejection_attribution(lines, {"p4o3-0-aaaaaaaa"})
+    mine = {"p4o3-0-aaaaaaaa"}
+    attribution = ordering.rejection_attribution(lines, mine, set())
     assert attribution["rejections"] == 1
-    assert attribution["attributed_rejections"] == 0
+    assert attribution["marker_attributed_markers"] == []
+    assert attribution["attributed"] is False
     assert ordering.contention_premise_failure(attribution, 4)
     # A rejection that carries this run's marker IS the contention.
     with_marker = [
         "2026-01-01T00:00:05Z repeater - ERROR - Failed to push companion "
         "message p4o3-0-aaaaaaaa: database is locked"
     ]
-    attributed = ordering.rejection_attribution(with_marker, {"p4o3-0-aaaaaaaa"})
-    assert attributed["attributed_rejections"] == 1
+    attributed = ordering.rejection_attribution(with_marker, mine, mine)
+    assert attributed["marker_attributed_markers"] == ["p4o3-0-aaaaaaaa"]
+    assert attributed["attributed"] is True
     assert ordering.contention_premise_failure(attributed, 4) is None
+    # A rejection of ANOTHER run's write does not attribute this run's.
+    foreign = [
+        "2026-01-01T00:00:05Z repeater - ERROR - Failed to push companion "
+        "message p4other-0-1234abcd: database is locked"
+    ]
+    mixed = ordering.rejection_attribution(foreign, mine, mine)
+    assert mixed["foreign_markers"] == ["p4other-0-1234abcd"]
+    assert mixed["scope_attributed"] is False
+    assert mixed["attributed"] is False
 
 
 def test_a_lock_that_ended_early_contends_with_nothing():
