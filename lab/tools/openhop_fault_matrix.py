@@ -3049,6 +3049,14 @@ class FaultMatrix:
                 measured_window_s = window_seconds
             if time.time() < window_end:
                 time.sleep(window_end - time.time())
+            # The replacement instant is sampled BEFORE the file is
+            # written.  The fault stops applying when the splice reads
+            # the replaced file, and a clock read taken after the write
+            # can sit on the far side of that event: the frame the
+            # splice forwarded in the moment the file changed would be
+            # missed, and a valid reconnect would land on the wrong side
+            # of the boundary.
+            replaced_at = time.time()
             write_fault(state_dir / "fault.json", {})
             fault_cleared_at = time.time()
             # The boundary the recovery checks measure from: a fixed
@@ -3066,12 +3074,12 @@ class FaultMatrix:
             # the wire.  A sampled wall-clock instant can sit on either
             # side of that event, so a valid reconnect would land on the
             # wrong side of the boundary.
-            observed_clear = self.observe_fault_clear(fault_cleared_at)
+            observed_clear = self.observe_fault_clear(replaced_at)
             clear_boundary = (
                 observed_clear
                 if observed_clear is not None
                 else (
-                    max(window_end, fault_cleared_at)
+                    max(window_end, replaced_at)
                     if constructed_window
                     else window_end
                 )
@@ -3136,7 +3144,7 @@ class FaultMatrix:
                 if RECONNECT.search(line) and armed_at <= stamp <= clear_boundary:
                     attempts_while_armed += 1
                 if "reconnected successfully" in line and stamp >= armed_at:
-                    if stamp <= clear_boundary:
+                    if stamp < clear_boundary:
                         successes_while_armed += 1
                     elif success_after is None:
                         success_after = stamp
