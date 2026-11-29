@@ -420,23 +420,42 @@ it:
 - **The close window** is attributed to the connection that was
   **parked before the fault was armed**, identified from the splice's
   own connection records — never inferred from the close events
-  afterwards.
+  afterwards. A case that cannot identify that connection refuses to
+  judge.
 - **The final accounting** requires the companion to be **provably
   quiet**: the splice must have observed the connection close **and**
   the final empty reply that completes the pop. A marker a recorded
   drop event names is an **observed loss**; a marker nothing explains
   stays **unknown** and fails the case.
 - **The interrupted drain's backlog** is what the companion
-  demonstrably **held** (its queue rows), not what the peer started
-  sending; the recovery is measured from the **first delivery** of one
-  of those markers.
+  demonstrably **held** (its queue rows, sampled while the stall
+  holds), not what the peer started sending; the recovery is measured
+  from the **first delivery** of one of those markers.
 - **A retry** counts only when the **splice itself** discarded the
-  handshake; a client-side attempt line is not wire evidence.
+  handshake; a client-side attempt line is not wire evidence, and the
+  blackhole stays armed until that evidence arrives.
+- **The recovery after a blackhole** is attributed to **one
+  connection** — the one the splice recorded carrying the traffic
+  forward after the fault was cleared. A recovery nobody can name is
+  not a proven recovery.
+- **A measured timeout** after a valid workload is a **failure** with
+  the logs and stores it captured, not a case that "never ran", and
+  the capture completes **before** the verdict row is written, so no
+  verdict row can exist without its evidence.
+- **The fault's clear** is the splice's **own record** of it — the
+  first frame it forwarded after the replacement — not a sampled
+  wall-clock instant that can sit on either side of the event.
+- **The queue reads empty** only when the empty reply answers the
+  **latest** fetch: an older NO_MORE_MSGS that arrives after a newer
+  GET_MSG says nothing about the newer fetch.
 - **A refused ordering case** **drains** the traffic it accepted before
   it returns, so the leftovers cannot be counted by the next case.
 - **The store contention** must be **this run's own rejected write**,
   and the SQLite lock holder must have been alive when the workload
   was accepted.
+- **The bridge proof's verdict** and the **probe's own exit status**
+  come from one implementation of the rules, so the two cannot report
+  different outcomes for the same run.
 
 These are contracts on the **evidence**, pinned by offline tests
 against captured fixtures. They are **not** a live qualification: the

@@ -19,6 +19,7 @@ pinned here against a fixture capture:
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -27,6 +28,7 @@ from openhop_observe import (  # noqa: E402
     bridge_adapters_ready,
     empty_reply_after,
     log_time,
+    private_evidence_dir,
     withheld_markers,
 )
 
@@ -189,3 +191,34 @@ def test_a_marker_on_the_opened_connection_is_withheld():
         armed_at=log_time(opened),
         killed_at=log_time(held),
     ) == ["p4c5-0-abcdef"]
+
+
+# ---------------------------------------------------------------------------
+# The evidence directory is private
+# ---------------------------------------------------------------------------
+
+
+def test_the_evidence_directory_is_owner_only(tmp_path):
+    """The evidence lives outside Git: another user must not read it."""
+    directory = tmp_path / "evidence"
+    mode = private_evidence_dir(directory)
+    assert mode == 0o700
+    assert directory.stat().st_mode & 0o777 == 0o700
+
+
+def test_an_existing_directory_is_tightened(tmp_path):
+    """A directory that already existed keeps its old mode otherwise."""
+    directory = tmp_path / "evidence"
+    directory.mkdir(mode=0o755)
+    directory.chmod(0o755)
+    assert private_evidence_dir(directory) == 0o700
+    assert directory.stat().st_mode & 0o777 == 0o700
+
+
+def test_the_umask_is_restored_after_the_creation(tmp_path):
+    """The caller's umask must survive the helper."""
+    before = os.umask(0o022)
+    os.umask(before)
+    private_evidence_dir(tmp_path / "evidence")
+    assert os.umask(0o022) == before
+    os.umask(before)

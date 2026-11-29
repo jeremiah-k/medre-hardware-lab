@@ -154,6 +154,7 @@ from openhop_fault_settings import write_fault  # noqa: E402
 from openhop_observe import (  # noqa: E402
     command_budget,
     empty_reply_after,
+    private_evidence_dir,
     reconnect_after,
     scoped_log_line,
     wait_until,
@@ -1718,12 +1719,9 @@ def drain_stall_failures(
 class FaultMatrix:
     def __init__(self, evidence_dir: Path) -> None:
         self.dir = evidence_dir
-        self.dir.mkdir(parents=True, exist_ok=True)
         # The evidence holds this run's measurements and lives outside Git
-        # by repo policy: it must not be readable by another user.  The
-        # mode is set on the directory itself, because the umask only
-        # covers files created AFTER it is set.
-        self.dir.chmod(0o700)
+        # by repo policy: it must not be readable by another user.
+        self.evidence_dir_mode = private_evidence_dir(self.dir)
         self.results: list[dict] = []
         self.observations: list[dict] = []
         # Pass-through control for the selective-drop case: when set, the

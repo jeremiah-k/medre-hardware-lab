@@ -83,6 +83,7 @@ if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 import openhop_backlog_matrix as backlog  # noqa: E402
 import openhop_case_summary as case_summary  # noqa: E402
+from openhop_observe import private_evidence_dir  # noqa: E402
 
 LAB_ROOT = Path(__file__).resolve().parents[2]
 
@@ -595,12 +596,9 @@ def lock_child_failure(alive_at_accept: bool, exit_status: int | None) -> str | 
 class OrderingMatrix:
     def __init__(self, evidence_dir: Path, profile: str) -> None:
         self.dir = evidence_dir
-        self.dir.mkdir(parents=True, exist_ok=True)
         # The evidence holds this run's measurements and lives outside Git
-        # by repo policy: it must not be readable by another user.  The
-        # mode is set on the directory itself, because the umask only
-        # covers files created AFTER it is set.
-        self.dir.chmod(0o700)
+        # by repo policy: it must not be readable by another user.
+        self.evidence_dir_mode = private_evidence_dir(self.dir)
         self.profile = profile
         self.results: list[dict] = []
 
