@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Provision private openHop identity files and render the committed templates."""
+
 from __future__ import annotations
 
 import argparse
@@ -42,18 +43,38 @@ def credentials(path: Path, prefixes: tuple[str, ...]) -> dict[str, str]:
     }
     if not path.exists():
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        values = {key: secrets.token_hex(32) if pattern == r"[0-9a-f]{64}" else secrets.token_urlsafe(24) for key, pattern in expected.items()}
-        private_write(path, "".join(f"{key}={value}\n" for key, value in values.items()), new_only=True)
+        values = {
+            key: (
+                secrets.token_hex(32)
+                if pattern == r"[0-9a-f]{64}"
+                else secrets.token_urlsafe(24)
+            )
+            for key, pattern in expected.items()
+        }
+        private_write(
+            path,
+            "".join(f"{key}={value}\n" for key, value in values.items()),
+            new_only=True,
+        )
     if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
         raise ValueError(f"{path}: expected a private regular identity file")
     values = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         key, sep, value = line.partition("=")
-        if not sep or key in values or key not in expected or not re.fullmatch(expected[key], value):
-            raise ValueError(f"{path}: malformed existing identity file; preserve it and repair explicitly")
+        if (
+            not sep
+            or key in values
+            or key not in expected
+            or not re.fullmatch(expected[key], value)
+        ):
+            raise ValueError(
+                f"{path}: malformed existing identity file; preserve it and repair explicitly"
+            )
         values[key] = value
     if set(values) != set(expected):
-        raise ValueError(f"{path}: incomplete existing identity file; preserve it and repair explicitly")
+        raise ValueError(
+            f"{path}: incomplete existing identity file; preserve it and repair explicitly"
+        )
     return values
 
 
@@ -64,17 +85,38 @@ def provision(root: Path, mode: str) -> None:
     templates = root / "lab/config"
     if mode == "openhop":
         values = credentials(state / "openhop/secrets.env", ("OPENHOP_",))
-        mappings = [("openhop-repeater.yaml", "openhop-repeater.yaml", {f"__{key}__": value for key, value in values.items()}), ("medre-openhop.yaml", "medre-openhop.yaml", {})]
+        mappings = [
+            (
+                "openhop-repeater.yaml",
+                "openhop-repeater.yaml",
+                {f"__{key}__": value for key, value in values.items()},
+            ),
+            ("medre-openhop.yaml", "medre-openhop.yaml", {}),
+        ]
     else:
-        values = credentials(state / "openhop-radio/secrets.env", ("RADIO_A_", "RADIO_B_"))
+        values = credentials(
+            state / "openhop-radio/secrets.env", ("RADIO_A_", "RADIO_B_")
+        )
         mappings = []
         for instance in ("a", "b"):
             prefix = f"RADIO_{instance.upper()}_"
-            replacements = {f"__RADIO_{key.removeprefix(prefix)}__": value for key, value in values.items() if key.startswith(prefix)}
+            replacements = {
+                f"__RADIO_{key.removeprefix(prefix)}__": value
+                for key, value in values.items()
+                if key.startswith(prefix)
+            }
             replacements["__RADIO_INSTANCE__"] = instance
-            mappings.append(("openhop-radio-repeater.yaml", f"openhop-radio-repeater-{instance}.yaml", replacements))
+            mappings.append(
+                (
+                    "openhop-radio-repeater.yaml",
+                    f"openhop-radio-repeater-{instance}.yaml",
+                    replacements,
+                )
+            )
         if mode == "openhop-bridge":
-            mappings.append(("medre-openhop-bridge.yaml", "medre-openhop-bridge.yaml", {}))
+            mappings.append(
+                ("medre-openhop-bridge.yaml", "medre-openhop-bridge.yaml", {})
+            )
     for template, output, replacements in mappings:
         text = (templates / template).read_text(encoding="utf-8")
         for placeholder, value in replacements.items():

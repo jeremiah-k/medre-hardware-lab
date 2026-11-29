@@ -25,8 +25,8 @@ current lock, and the lock may equal any saved preset's pins.
 
 from __future__ import annotations
 
-import hashlib
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -174,7 +174,9 @@ def read_preset(root: Path, name: str) -> dict:
 
 def _read_preset_file(root: Path, path: Path) -> dict:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=rig.unique_json_object)
+        data = json.loads(
+            path.read_text(encoding="utf-8"), object_pairs_hook=rig.unique_json_object
+        )
     except ValueError as exc:
         raise ValueError(f"{path}: invalid JSON ({exc})") from exc
     return validate_preset(root, data, path.stem)
@@ -331,7 +333,9 @@ def load_preset(root: Path, name: str, *, up: bool = False, force: bool = False)
         return _load_preset(root, name, up=up, force=force)
 
 
-def _load_preset(root: Path, name: str, *, up: bool = False, force: bool = False) -> int:
+def _load_preset(
+    root: Path, name: str, *, up: bool = False, force: bool = False
+) -> int:
     """Switch the rig to a preset's recorded configuration.
 
     The pins come from the preset; everything else regenerates from them.

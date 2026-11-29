@@ -442,7 +442,9 @@ class MessageFrameDropper:
     def active(self) -> bool:
         return bool(read_dynamic_fault(self.path).get(DROP_MESSAGE_FRAMES_KEY))
 
-    def feed(self, data: bytes, connection: int, *, discard: str | None = None) -> bytes:
+    def feed(
+        self, data: bytes, connection: int, *, discard: str | None = None
+    ) -> bytes:
         """Parse frames out of ``data`` and return what must be forwarded."""
         self.buf += data
         if discard is not None:
@@ -585,7 +587,12 @@ async def handle(
                 seen += 1
                 if close_after_n > 0 and seen >= close_after_n:
                     STATS["closed_by_fault"] += 1
-                    print(json.dumps({"event": "closed_by_fault", "connection": connection}), flush=True)
+                    print(
+                        json.dumps(
+                            {"event": "closed_by_fault", "connection": connection}
+                        ),
+                        flush=True,
+                    )
                     break
 
                 def discard_reason() -> str | None:
@@ -597,7 +604,9 @@ async def handle(
                     if stall.withholds_replies():
                         STATS["request_stall_chunks_withheld"] += 1
                         return "request"
-                    if blackhole.drops("stall_server_to_client", connection, "stalled_server_to_client"):
+                    if blackhole.drops(
+                        "stall_server_to_client", connection, "stalled_server_to_client"
+                    ):
                         return "blackhole"
                     return None
 
@@ -607,10 +616,15 @@ async def handle(
                     discard = discard or "scripted"
                 if stall_after_n > 0 and seen >= stall_after_n:
                     STATS["stalled"] += 1
-                    print(json.dumps({"event": "stalled", "connection": connection}), flush=True)
+                    print(
+                        json.dumps({"event": "stalled", "connection": connection}),
+                        flush=True,
+                    )
                     discard = discard or "scripted"
                 # Delay complete input processing, not a partially classified frame.
-                live_delay_ms = read_dynamic_fault(fault_file).get("live_delay_ms", delay_ms)
+                live_delay_ms = read_dynamic_fault(fault_file).get(
+                    "live_delay_ms", delay_ms
+                )
                 if discard is None and type(live_delay_ms) is int and live_delay_ms > 0:
                     STATS["delayed_ms_total"] += live_delay_ms
                     await asyncio.sleep(live_delay_ms / 1000)
@@ -716,7 +730,10 @@ async def main() -> None:
                 with open(args.stats_file, "w", encoding="utf-8") as handle:
                     json.dump(payload, handle)
             except OSError as exc:
-                print(json.dumps({"event": "stats_write_failed", "error": str(exc)}), flush=True)
+                print(
+                    json.dumps({"event": "stats_write_failed", "error": str(exc)}),
+                    flush=True,
+                )
 
     asyncio.create_task(report())
     stall = RequestStall(args.fault_file)
@@ -728,11 +745,22 @@ async def main() -> None:
             await writer.wait_closed()
             return
         async with slot:
-            await handle(reader, writer, args.upstream_host, args.upstream_port,
-                         args.delay_ms, args.drop_after_n, args.close_after_n,
-                         args.stall_after_n, args.fault_file, stall)
+            await handle(
+                reader,
+                writer,
+                args.upstream_host,
+                args.upstream_port,
+                args.delay_ms,
+                args.drop_after_n,
+                args.close_after_n,
+                args.stall_after_n,
+                args.fault_file,
+                stall,
+            )
 
-    server = await asyncio.start_server(single_client, args.listen_host, args.listen_port)
+    server = await asyncio.start_server(
+        single_client, args.listen_host, args.listen_port
+    )
     print(
         json.dumps(
             {

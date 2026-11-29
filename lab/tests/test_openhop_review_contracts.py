@@ -1,4 +1,5 @@
 """Negative controls for command ownership and evidence boundaries."""
+
 from __future__ import annotations
 
 import asyncio
@@ -12,7 +13,10 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import openhop_config_render as render  # noqa: E402
 import openhop_peer_probe as peer  # noqa: E402
-from openhop_bridge_store_select import select_nonce_events, store_failures  # noqa: E402
+from openhop_bridge_store_select import (  # noqa: E402
+    select_nonce_events,
+    store_failures,
+)
 
 
 def test_identity_file_is_private_and_reused(tmp_path):
@@ -29,14 +33,28 @@ def test_identity_file_is_private_and_reused(tmp_path):
 def test_one_event_cannot_own_both_outbox_deliveries():
     directions = {"nonce-a": ("a", "r1", "b"), "nonce-b": ("b", "r2", "a")}
     events = [
-        {"event_id": "a", "source_adapter": "a", "source_native_message_id": "1", "payload": "nonce-a"},
-        {"event_id": "b", "source_adapter": "b", "source_native_message_id": "2", "payload": "nonce-b"},
+        {
+            "event_id": "a",
+            "source_adapter": "a",
+            "source_native_message_id": "1",
+            "payload": "nonce-a",
+        },
+        {
+            "event_id": "b",
+            "source_adapter": "b",
+            "source_native_message_id": "2",
+            "payload": "nonce-b",
+        },
     ]
     deliveries = [
         {"event_id": "a", "route_id": "r1", "target_adapter": "b", "status": "sent"},
         {"event_id": "b", "route_id": "r2", "target_adapter": "a", "status": "sent"},
     ]
-    state = {"canonical_events": events, "delivery_receipts": deliveries, "delivery_outbox": deliveries}
+    state = {
+        "canonical_events": events,
+        "delivery_receipts": deliveries,
+        "delivery_outbox": deliveries,
+    }
     assert not store_failures(select_nonce_events(state, directions), directions)
     state["delivery_outbox"] = [deliveries[0], {**deliveries[1], "event_id": "a"}]
     failures = store_failures(select_nonce_events(state, directions), directions)

@@ -650,7 +650,11 @@ def wake_batch_arrived_whole(batch: dict, delivered_markers: set[str]) -> bool:
 
 
 def exact_batch_queued(rows: list[dict], mine: set[str]) -> bool:
-    matches = [marker for row in rows if (marker := nonce_marker(row.get("text") or "")) in mine]
+    matches = [
+        marker
+        for row in rows
+        if (marker := nonce_marker(row.get("text") or "")) in mine
+    ]
     return bool(mine) and len(matches) == len(mine) and set(matches) == mine
 
 
@@ -1948,7 +1952,10 @@ class FaultMatrix:
                     # so a transfer still in flight cannot skew the
                     # counts, then judge them as measured.
                     if not self.settle_fault_accounting(prefix, mine):
-                        self.not_run(name, "store accounting did not settle within the observation budget")
+                        self.not_run(
+                            name,
+                            "store accounting did not settle within the observation budget",
+                        )
                         return
                     drain_completed = False
                 else:
@@ -1976,7 +1983,13 @@ class FaultMatrix:
                 # the clean-queue drain).
                 mine = sent_markers(send)
                 batch_queued = self.wait_for(
-                    lambda: exact_batch_queued(state_in(REPEATER_A, "repeater", prefix).get("companion_messages") or [], mine),
+                    lambda: exact_batch_queued(
+                        state_in(REPEATER_A, "repeater", prefix).get(
+                            "companion_messages"
+                        )
+                        or [],
+                        mine,
+                    ),
                     180,
                     interval=2.0,
                 )
@@ -2211,8 +2224,12 @@ class FaultMatrix:
                     reconnect_attempts=churn["reconnect_attempts"],
                     expect_recovery=expect_recovery,
                 )
-                if set(indices) | set(persisted_indices) != mine or set(indices) & set(persisted_indices):
-                    failures.append("delivered and preserved markers are not a disjoint cover of the accepted batch")
+                if set(indices) | set(persisted_indices) != mine or set(indices) & set(
+                    persisted_indices
+                ):
+                    failures.append(
+                        "delivered and preserved markers are not a disjoint cover of the accepted batch"
+                    )
                 if len(persisted_indices) != len(set(persisted_indices)):
                     failures.append("duplicate preserved markers")
                 if expect_recovery:

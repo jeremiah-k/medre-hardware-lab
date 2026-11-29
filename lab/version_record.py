@@ -27,11 +27,11 @@ comment header and anything before the first key) is preserved.
 
 from __future__ import annotations
 
-import re
 import os
-import tempfile
+import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 DEFAULT_FILE = Path("lab/VERSION")
@@ -97,7 +97,10 @@ def set_section(path: Path, section: str, body: list[str]) -> None:
         raise ValueError(f"invalid section name {section!r}")
     preamble, blocks = read(path)
     blocks = [(key, lines) for key, lines in blocks if key != section]
-    normalized = [line if not line.strip() or line.startswith((" ", "\t")) else INDENT + line for line in body]
+    normalized = [
+        line if not line.strip() or line.startswith((" ", "\t")) else INDENT + line
+        for line in body
+    ]
     blocks.append((section, [f"{section}:"] + normalized))
     write(path, preamble, blocks)
 

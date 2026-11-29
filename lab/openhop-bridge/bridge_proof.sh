@@ -320,7 +320,8 @@ PY
 log "Phase 2: MEDRE's own mapping store (canonical events, native ids, receipts)"
 MEDRE_STATE="${EVIDENCE_DIR}/medre-state.json"
 docker cp lab/tools/openhop_bridge_medre_state.py "${MEDRE_CONTAINER}:/tmp/openhop_bridge_medre_state.py" >/dev/null
-mapfile -t PROOF_NONCES < <(python3 - "${PROOF_JSON}" <<'PYNONCES'
+mapfile -t PROOF_NONCES < <(
+	python3 - "${PROOF_JSON}" <<'PYNONCES'
 import json, sys
 proof = json.load(open(sys.argv[1]))
 for key in ("direction_mc_to_mesh", "direction_mesh_to_mc"):

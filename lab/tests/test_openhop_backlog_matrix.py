@@ -93,7 +93,9 @@ def test_two_cases_in_one_run_do_not_collide():
 
 
 def test_ordering_is_judged_within_a_case():
-    report = matrix.ordering_report(["p4c2b-0-a", "p4c2b-1-a", "p4c2l-0-b", "p4c2b-2-a"])
+    report = matrix.ordering_report(
+        ["p4c2b-0-a", "p4c2b-1-a", "p4c2l-0-b", "p4c2b-2-a"]
+    )
     assert report["out_of_order_arrivals"] == 0
     assert report["duplicate_arrivals"] == 0
 

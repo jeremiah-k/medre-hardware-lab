@@ -89,8 +89,11 @@ def test_withheld_marker_on_closed_link_is_not_outstanding_at_kill():
     opened = '2026-01-01T00:00:01Z {"event":"request_stall_opened","connection":1}'
     held = '2026-01-01T00:00:02Z {"event":"request_stall_frame_withheld","connection":1,"packet_type":"0x08","marker":"p4c5-0-abcdef"}'
     closed = '2026-01-01T00:00:03Z {"event":"connection_close","connection":1}'
-    assert withheld_markers(
-        "\n".join((opened, held, closed)),
-        armed_at=log_time(opened),
-        killed_at=log_time(closed),
-    ) == []
+    assert (
+        withheld_markers(
+            "\n".join((opened, held, closed)),
+            armed_at=log_time(opened),
+            killed_at=log_time(closed),
+        )
+        == []
+    )

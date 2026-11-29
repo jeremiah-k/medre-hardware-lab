@@ -51,7 +51,8 @@ def main() -> int:
         # Match the same row-wide canonical representation as the host
         # selector; do not emit unrelated historical payloads or metadata.
         events = [
-            row for row in events
+            row
+            for row in events
             if any(nonce in json.dumps(row, sort_keys=True) for nonce in args.nonce)
         ]
         ids = (json.dumps([row["event_id"] for row in events]),)

@@ -424,7 +424,12 @@ def lock_window_contention(log: str, window_start: float, window_end: float) -> 
         if stamp is None or not window_start <= stamp <= window_end:
             continue
         if PERSIST_REJECT_LINE in line and any(
-            reason in line.lower() for reason in ("database is locked", "database table is locked", "database is busy")
+            reason in line.lower()
+            for reason in (
+                "database is locked",
+                "database table is locked",
+                "database is busy",
+            )
         ):
             persist.append(stamp)
             if len(persist_lines) < 5:
@@ -472,6 +477,7 @@ def settled_store_boundary(
     observations = 0
     settled = False
     previous_consistent = None
+
     def observed() -> bool:
         nonlocal delivered, preserved, observations, previous_consistent
         delivered = list(deliver_read())
@@ -479,7 +485,10 @@ def settled_store_boundary(
         observations += 1
         delivered_set, preserved_set = set(delivered), set(preserved)
         partition = (delivered, preserved)
-        consistent = delivered_set | preserved_set == markers and not delivered_set & preserved_set
+        consistent = (
+            delivered_set | preserved_set == markers
+            and not delivered_set & preserved_set
+        )
         same = consistent and partition == previous_consistent
         previous_consistent = partition if consistent else None
         return same
@@ -1517,7 +1526,9 @@ class Matrix:
                     "locked store inside the lock window"
                 )
             if not boundary["settled"]:
-                failures.append("the two stores did not reach a settled accounting boundary")
+                failures.append(
+                    "the two stores did not reach a settled accounting boundary"
+                )
             if len(persisted) != len(set(persisted)):
                 failures.append("duplicate markers remained in the companion queue")
             if set(markers) | set(persisted) != mine:

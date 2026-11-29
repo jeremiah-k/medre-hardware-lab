@@ -236,7 +236,9 @@ def _stub_rig(monkeypatch, *, store_order: list[str], queue_rows):
 
     def fake_repeater_queue(self, needle):
         rows = queue_rows(needle, state["drained"])
-        return [{"text": row} for row in rows], {"companion_message_rowid_watermark": 41}
+        return [{"text": row} for row in rows], {
+            "companion_message_rowid_watermark": 41
+        }
 
     def fake_markers_from_store(self, needle, only=None):
         return [row for row in store_order if only is None or row in only]

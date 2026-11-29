@@ -178,8 +178,13 @@ def verify_selection(
         raise ValueError(f"source selection differs: {difference}")
     selection.assert_live_checkouts(lab_root, revision)
     built = build_summary(
-        evidence_dir, profile=recorded["profile"],
-        label="compose-scenarios" if recorded["profile"] == "scenarios" else "protocol-simulated",
+        evidence_dir,
+        profile=recorded["profile"],
+        label=(
+            "compose-scenarios"
+            if recorded["profile"] == "scenarios"
+            else "protocol-simulated"
+        ),
     )
     cases = built["cases"]
     if not cases:

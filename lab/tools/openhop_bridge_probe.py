@@ -172,8 +172,6 @@ class MeshCObserver:
             pass
 
 
-
-
 async def run_bridge(args) -> dict:
     import meshcore
 
@@ -328,8 +326,11 @@ async def run_bridge(args) -> dict:
         d2["finished_at"] = utcnow()
         # Exactly ONE arrival of the bridged text, with no duplicate.
         d2["pass"] = (
-            first_arrived and not drain.failed and len(distinct2) == 1
-            and expected_text in distinct2 and len(hits2) == 1
+            first_arrived
+            and not drain.failed
+            and len(distinct2) == 1
+            and expected_text in distinct2
+            and len(hits2) == 1
             and len(d2["mc_peer_arrivals"]) == 1
             and hits2[0].get("channel_idx") == args.channel
         )
@@ -353,7 +354,9 @@ async def run_bridge(args) -> dict:
 
     d1 = evidence.get("direction_mc_to_mesh") or {}
     d2 = evidence.get("direction_mesh_to_mc") or {}
-    evidence["pass"] = not drain.failed and bool(d1.get("pass")) and bool(d2.get("pass"))
+    evidence["pass"] = (
+        not drain.failed and bool(d1.get("pass")) and bool(d2.get("pass"))
+    )
     evidence["reason"] = (
         "both bridge directions delivered the exact nonce once each, with no "
         "duplicate or echo"
@@ -399,8 +402,15 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     args = parser.parse_args(argv)
-    if not math.isfinite(args.window) or args.window <= 0 or not math.isfinite(args.settle) or args.settle < 0:
-        parser.error("window must be finite and positive; settle finite and nonnegative")
+    if (
+        not math.isfinite(args.window)
+        or args.window <= 0
+        or not math.isfinite(args.settle)
+        or args.settle < 0
+    ):
+        parser.error(
+            "window must be finite and positive; settle finite and nonnegative"
+        )
     result = asyncio.run(run_bridge(args))
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result.get("pass") else 1

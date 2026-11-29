@@ -766,8 +766,8 @@ class OrderingMatrix:
                 rows_older_before_drain, only=old_markers_sent
             )
             rows_newer_before_drain = rows_older_before_drain
-            newer_persisted_before_drain, newer_markers_before_drain = backlog.count_nonce_rows(
-                rows_newer_before_drain, only=new_markers_sent
+            newer_persisted_before_drain, newer_markers_before_drain = (
+                backlog.count_nonce_rows(rows_newer_before_drain, only=new_markers_sent)
             )
             watermark_while_locked = self.rowid_watermark(snap_while_locked)
             watermark_before_drain = self.rowid_watermark(snap_before_drain)
@@ -781,7 +781,10 @@ class OrderingMatrix:
                 rejections["persist_rejections"], old_send.get("accepted_count")
             )
             if set(newer_markers_before_drain) != new_markers_sent:
-                premise_failure = premise_failure or "the exact newer marker set was not persisted before drain"
+                premise_failure = (
+                    premise_failure
+                    or "the exact newer marker set was not persisted before drain"
+                )
             mine = old_markers_sent | new_markers_sent
             drain_started = time.monotonic()
             self.start_medre()
@@ -1015,7 +1018,10 @@ class OrderingMatrix:
                 failures.append(
                     "the peer did not accept the backlog and the live message"
                 )
-            if persisted_after_restart != len(back_markers_sent) or set(restart_markers) != back_markers_sent:
+            if (
+                persisted_after_restart != len(back_markers_sent)
+                or set(restart_markers) != back_markers_sent
+            ):
                 failures.append(
                     f"the persisted backlog changed across the restart: "
                     f"{persisted_after_restart} of {len(back_markers_sent)} "
@@ -1132,7 +1138,9 @@ class OrderingMatrix:
                     "the peer sent no accepted message while the store was locked"
                 )
             if persisted_while_locked:
-                failures.append("the workload was persisted during the claimed write lock")
+                failures.append(
+                    "the workload was persisted during the claimed write lock"
+                )
             if served_while_locked == 0:
                 failures.append(
                     "nothing was served from memory while the store was locked"

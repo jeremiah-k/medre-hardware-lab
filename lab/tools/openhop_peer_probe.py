@@ -94,7 +94,9 @@ class MCDrain:
         ):
             self._subscriptions.append(client.subscribe(event_type, on_event))
         self._subscriptions.append(
-            client.subscribe(meshcore.EventType.MESSAGES_WAITING, lambda _event: self._wake.set())
+            client.subscribe(
+                meshcore.EventType.MESSAGES_WAITING, lambda _event: self._wake.set()
+            )
         )
         self._subscriptions.append(
             client.subscribe(meshcore.EventType.DISCONNECTED, on_disconnect)
@@ -369,8 +371,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--settle", type=float, default=DEFAULT_SETTLE_SECONDS)
     args = parser.parse_args(argv)
 
-    if args.count < 1 or not math.isfinite(args.window) or args.window <= 0 or not math.isfinite(args.settle) or args.settle < 0:
-        parser.error("count and window must be positive; settle must be finite and nonnegative")
+    if (
+        args.count < 1
+        or not math.isfinite(args.window)
+        or args.window <= 0
+        or not math.isfinite(args.settle)
+        or args.settle < 0
+    ):
+        parser.error(
+            "count and window must be positive; settle must be finite and nonnegative"
+        )
     if args.mode == "listen" and not args.needle:
         parser.error("--mode listen requires --needle")
 

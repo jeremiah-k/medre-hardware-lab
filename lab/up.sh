@@ -202,9 +202,9 @@ if ((SKIP_BUILD)); then
 		images=(medre-lab/meshtasticd-lab:latest medre-lab/openhop-repeater:latest medre-lab/medre-openhop-dev:latest)
 	else
 		images=(medre-lab/synapse-lab:latest medre-lab/meshtasticd-lab:latest medre-lab/mmrelay-dev:latest medre-lab/lab-tools:latest)
-        if ((WITH_MEDRE || WITH_NORMAL)); then
-            images+=(medre-lab/medre-dev:latest)
-        fi
+		if ((WITH_MEDRE || WITH_NORMAL)); then
+			images+=(medre-lab/medre-dev:latest)
+		fi
 	fi
 	for image in "${images[@]}"; do
 		docker image inspect "${image}" >/dev/null 2>&1 ||

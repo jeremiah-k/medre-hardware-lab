@@ -52,7 +52,7 @@ CURRENT_LOCK_SHA256="$(python3 -c 'import hashlib; from pathlib import Path; pri
 : "${LAB_SOURCE_MANIFEST_OPENHOP:?Run medre-lab docker prepare first}"
 
 for dir in "${OPENHOP_CORE_SRC}" "${OPENHOP_REPEATER_SRC}" "${MEDRE_OPENHOP_SRC}" "${MEDRE_MESHCORE_SRC}" "${MEDRE_MESHTASTIC_OPENHOP_SRC}"; do
-    [[ -d ${dir} ]] || die "source checkout ${dir} is missing"
+	[[ -d ${dir} ]] || die "source checkout ${dir} is missing"
 done
 
 OPENHOP_CORE_REF_HEAD="$(git -C "${OPENHOP_CORE_SRC}" rev-parse HEAD)"
@@ -87,9 +87,9 @@ python3 lab/openhop_image_pins.py --repeater medre-lab/openhop-repeater:latest \
 # --- Generated configs ------------------------------------------------------
 # Refuse to contend with any existing single-client owner.
 for holder in medre-lab-medre-openhop-bridge medre-lab-medre-openhop-fault medre-lab-medre-openhop medre-lab-medre-normal medre-lab-mesh-c-medre medre-lab-mesh-c-peer; do
-    if [[ $(docker inspect -f '{{.State.Running}}' "${holder}" 2>/dev/null || true) == true ]]; then
-        die "${holder} is running; bring the existing rig down first"
-    fi
+	if [[ $(docker inspect -f '{{.State.Running}}' "${holder}" 2>/dev/null || true) == true ]]; then
+		die "${holder} is running; bring the existing rig down first"
+	fi
 done
 rm -f lab/state/last-bringup.json
 log "Generating the bridge configs into lab/state/config/"
@@ -186,7 +186,10 @@ bridge=medre-lab-medre-openhop-bridge
 ready=0
 deadline=$((SECONDS + 240))
 while ((SECONDS < deadline)); do
-	started_at="$(timeout 5s docker inspect -f '{{.State.StartedAt}}' "${bridge}")" || { sleep 1; continue; }
+	started_at="$(timeout 5s docker inspect -f '{{.State.StartedAt}}' "${bridge}")" || {
+		sleep 1
+		continue
+	}
 	if startup="$(timeout 5s docker logs --since "${started_at}" "${bridge}" 2>&1)" &&
 		PYTHONPATH=lab/tools python3 -c 'import sys; from openhop_observe import bridge_adapters_ready; sys.exit(not bridge_adapters_ready(sys.stdin.read()))' <<<"${startup}" &&
 		[[ "$(timeout 5s docker inspect -f '{{.State.Running}} {{.State.StartedAt}}' "${bridge}")" == "true ${started_at}" ]]; then
