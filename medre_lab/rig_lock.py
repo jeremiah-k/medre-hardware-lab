@@ -68,10 +68,7 @@ def lock_path(project: str | None = None) -> Path:
     temporary directory, the project name and the uid are the only inputs.
     """
     name = safe_project(project or project_name())
-    return (
-        Path(tempfile.gettempdir())
-        / f"{LOCK_PREFIX}{name}-{os.getuid()}.lock"
-    )
+    return Path(tempfile.gettempdir()) / f"{LOCK_PREFIX}{name}-{os.getuid()}.lock"
 
 
 def wait_seconds() -> float:

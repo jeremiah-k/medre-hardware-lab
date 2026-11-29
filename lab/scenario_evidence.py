@@ -122,7 +122,9 @@ def write_scenario_stamp(evidence_dir: Path, lab_root: Path) -> Path:
             (Path(lab_root) / "lab" / "run-scenarios.sh").read_bytes()
         ).hexdigest(),
     }
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    path.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
     path.chmod(0o600)
     return path
 
@@ -185,9 +187,7 @@ def record_case(evidence_dir: Path, name: str, verdict: str, log: str) -> Path |
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", name):
         raise ValueError("invalid scenario name")
     if name in RESERVED_CASE_NAMES:
-        raise ValueError(
-            f"the scenario name {name!r} is reserved for an evidence file"
-        )
+        raise ValueError(f"the scenario name {name!r} is reserved for an evidence file")
     if verdict in ("SKIP", "DEFERRED"):
         return None
     if verdict not in ("PASS", "FAIL"):
@@ -213,7 +213,9 @@ def record_case(evidence_dir: Path, name: str, verdict: str, log: str) -> Path |
     return path
 
 
-def complete(evidence_dir: Path, passed: list[str], lab_root: Path | None = None) -> Path:
+def complete(
+    evidence_dir: Path, passed: list[str], lab_root: Path | None = None
+) -> Path:
     """Seal the executed pass set only after the runner finishes successfully."""
     if lab_root is not None:
         verify_scenario_stamp(evidence_dir, lab_root)

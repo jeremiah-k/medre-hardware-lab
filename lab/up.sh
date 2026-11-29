@@ -59,7 +59,6 @@ rig_lock_acquire() {
 }
 rig_lock_acquire || exit 1
 
-
 DO_RESET=0
 SKIP_BUILD=0
 SKIP_SMOKE=0
@@ -396,7 +395,7 @@ wait_healthy_container() {
 		unhealthy)
 			return 2
 			;;
-		missing|absent)
+		missing | absent)
 			return 3
 			;;
 		esac

@@ -166,6 +166,6 @@ def test_the_committed_templates_carry_no_credential_values():
             if "=" not in field:
                 continue
             value = field.split("=", 1)[1].strip().strip('"').strip("'")
-            assert value.startswith("__") or value == "", (
-                f"{template.name} carries a credential value: {line.strip()}"
-            )
+            assert (
+                value.startswith("__") or value == ""
+            ), f"{template.name} carries a credential value: {line.strip()}"

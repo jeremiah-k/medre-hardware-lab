@@ -91,10 +91,7 @@ def rig_lock_path() -> Path:
         "_",
         os.environ.get("COMPOSE_PROJECT_NAME") or "medre-lab",
     )
-    return (
-        Path(tempfile.gettempdir())
-        / f"medre-lab-rig-{project}-{os.getuid()}.lock"
-    )
+    return Path(tempfile.gettempdir()) / f"medre-lab-rig-{project}-{os.getuid()}.lock"
 
 
 @contextmanager
@@ -301,7 +298,8 @@ def qualify(evidence: Path, *, skip_build: bool, lock_path: Path | None = None) 
                             cleanup_status = run_command(DOWN, sys.stderr)
                         except OSError as cleanup_error:
                             print(
-                                f"cleanup could not run: {cleanup_error}", file=sys.stderr
+                                f"cleanup could not run: {cleanup_error}",
+                                file=sys.stderr,
                             )
                             cleanup_status = 1
                     if cleanup_status:

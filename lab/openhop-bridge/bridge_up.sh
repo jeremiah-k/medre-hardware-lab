@@ -69,7 +69,6 @@ rig_lock_acquire() {
 }
 rig_lock_acquire || exit 1
 
-
 SKIP_BUILD=0
 if [[ ${1:-} == "--skip-build" ]]; then
 	SKIP_BUILD=1

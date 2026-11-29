@@ -51,7 +51,6 @@ rig_lock_acquire() {
 }
 rig_lock_acquire || exit 1
 
-
 docker compose down --volumes --remove-orphans
 
 rm -rf lab/state/config lab/state/runtime.json lab/state/scenario.env

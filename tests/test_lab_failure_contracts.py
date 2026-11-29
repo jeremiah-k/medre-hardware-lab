@@ -93,7 +93,9 @@ def test_a_sender_launch_that_times_out_still_removes_its_container(monkeypatch)
     monkeypatch.setattr(sender_module.subprocess, "run", docker)
     sender = sender_module.PeerSender()
     with pytest.raises(subprocess.TimeoutExpired):
-        sender.start(sender_module.peer_send_command("openhop-bridge", 1, "p", 1.0, "h"))
+        sender.start(
+            sender_module.peer_send_command("openhop-bridge", 1, "p", 1.0, "h")
+        )
     assert ["docker", "rm", "-f", sender.name] in observed
     assert sender.started is False
 

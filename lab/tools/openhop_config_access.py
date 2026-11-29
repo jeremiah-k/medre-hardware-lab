@@ -189,8 +189,7 @@ def grant(path: Path, uid: int = REPEATER_UID) -> None:
         ) from exc
     except OSError as exc:
         raise AccessRefused(
-            f"the ACL tool could not be run for {path}: {exc}; "
-            f"{refusal(path, uid)}"
+            f"the ACL tool could not be run for {path}: {exc}; " f"{refusal(path, uid)}"
         ) from exc
     if result.returncode:
         detail = result.stderr.strip()

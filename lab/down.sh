@@ -64,7 +64,6 @@ rig_lock_acquire() {
 }
 rig_lock_acquire || exit 1
 
-
 # Compose project name (`name:` in compose.yaml); container_name: values and
 # project networks (named "medre-lab-*" plus the default "medre-lab_default")
 # all share this prefix. Volumes share it too but are deliberately untouched.

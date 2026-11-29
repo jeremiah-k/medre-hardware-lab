@@ -284,7 +284,11 @@ def compatible_suite(root: Path, topology: str) -> list[str]:
     selected = []
     for name in names:
         family = next(
-            (belongs_to for marker, belongs_to in SCENARIO_FAMILY.items() if name.startswith(marker)),
+            (
+                belongs_to
+                for marker, belongs_to in SCENARIO_FAMILY.items()
+                if name.startswith(marker)
+            ),
             None,
         )
         if family is not None and family != topology:

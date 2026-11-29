@@ -74,7 +74,9 @@ def test_a_changed_scenario_invalidates_the_stamp(tmp_path):
     lab = tmp_path / "lab"
     (lab / "scenarios").mkdir(parents=True)
     (lab / "lab").mkdir()
-    (lab / "lab" / "run-scenarios.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    (lab / "lab" / "run-scenarios.sh").write_text(
+        "#!/usr/bin/env bash\n", encoding="utf-8"
+    )
     scenario = lab / "scenarios" / "scenario-demo.sh"
     scenario.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     directory = tmp_path / "evidence"

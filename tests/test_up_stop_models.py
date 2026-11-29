@@ -217,7 +217,9 @@ def test_every_array_stop_loads_a_model_compose_can_validate():
 def test_the_conditional_stops_run_under_their_own_profile():
     """A stop gated on a profile runs under that profile, not under another."""
     stops = array_stop_lines()
-    medre_relay = [profiles for profiles, services in stops if "medre-relay" in services]
+    medre_relay = [
+        profiles for profiles, services in stops if "medre-relay" in services
+    ]
     assert medre_relay, "the medre-relay stop went unseen"
     assert all("medre" in profiles for profiles in medre_relay)
     normal = [profiles for profiles, services in stops if "medre-normal" in services]

@@ -34,9 +34,7 @@ RIG_ENTRY_POINTS = (
     "lab/run-scenarios.sh",
 )
 
-LOCK_FUNCTION = re.compile(
-    r"^rig_lock_path\(\) \{\n.*?^\}\n", re.DOTALL | re.MULTILINE
-)
+LOCK_FUNCTION = re.compile(r"^rig_lock_path\(\) \{\n.*?^\}\n", re.DOTALL | re.MULTILINE)
 
 
 def lock_block(script: str) -> str:
@@ -221,9 +219,9 @@ def test_the_qualification_driver_holds_the_authority_for_the_whole_run(
     )
     assert driver.qualify(tmp_path / "run", skip_build=True) == 0
     assert seen, "the driver ran no stage"
-    assert all(held == "1" for _, held in seen), (
-        "a stage ran without the project-wide authority"
-    )
+    assert all(
+        held == "1" for _, held in seen
+    ), "a stage ran without the project-wide authority"
     assert str(driver.rig_lock_path()) == str(rig_lock.lock_path())
 
 
