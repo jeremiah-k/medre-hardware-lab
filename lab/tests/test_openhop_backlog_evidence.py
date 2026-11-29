@@ -790,3 +790,62 @@ def test_a_live_marker_with_no_parseable_start_stays_subject_to_the_stamp_rule(
     assert any(
         "no A-side arrival evidence" in failure for failure in payload["failures"]
     )
+
+
+def test_a_replaced_client_that_reported_its_eviction_passes():
+    """The replaced client is EXPECTED to end early: its probe exits
+    nonzero and its generic pass flag is False by design, so the case
+    judges the eviction facts - disconnect inside the window, nothing
+    received, zero duplicates - not the pass flag."""
+    needle = "p4c4abcdef-0-123456"
+    send = {"pass": True, "nonces": [needle]}
+    second = {
+        "pass": True,
+        "arrival_count": 1,
+        "disconnected_before_window_end": False,
+        "arrivals": [{"text": f"MEDRE-RADIO-a: {needle}"}],
+    }
+    first = {
+        "exit_status": 1,
+        "disconnected_before_window_end": True,
+        "arrival_count": 0,
+        "duplicate_client_events": 0,
+    }
+    assert matrix.replacement_failures(first, second, send, 1) == []
+
+
+def test_a_silent_replaced_client_fails_the_case():
+    """A replaced client that produced no observation proves nothing."""
+    needle = "p4c4abcdef-0-123456"
+    send = {"pass": True, "nonces": [needle]}
+    second = {
+        "pass": True,
+        "arrival_count": 1,
+        "disconnected_before_window_end": False,
+        "arrivals": [{"text": f"MEDRE-RADIO-a: {needle}"}],
+    }
+    failures = matrix.replacement_failures({}, second, send, 1)
+    # An empty report proves nothing beyond the missing eviction: the
+    # observation claim is only judgeable when the eviction was reported.
+    assert failures == ["the first client did not report its eviction"]
+
+
+def test_a_replaced_client_that_received_a_message_fails_the_case():
+    """A delivery reaching the replaced client after the eviction is an
+    out-of-contract delivery, not a proof."""
+    needle = "p4c4abcdef-0-123456"
+    send = {"pass": True, "nonces": [needle]}
+    second = {
+        "pass": True,
+        "arrival_count": 1,
+        "disconnected_before_window_end": False,
+        "arrivals": [{"text": f"MEDRE-RADIO-a: {needle}"}],
+    }
+    first = {
+        "exit_status": 1,
+        "disconnected_before_window_end": True,
+        "arrival_count": 1,
+        "duplicate_client_events": 0,
+    }
+    failures = matrix.replacement_failures(first, second, send, 1)
+    assert any("empty post-replacement observation" in failure for failure in failures)

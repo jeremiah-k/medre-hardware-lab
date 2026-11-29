@@ -1046,12 +1046,16 @@ def replacement_failures(
     first: dict, second: dict, send: dict, evictions: int
 ) -> list[str]:
     failures = []
-    if (
-        first.get("pass") is not True
-        or first.get("disconnected_before_window_end") is not True
-    ):
+    # The REPLACED client's observation is expected to end early: its
+    # connection was evicted, which is exactly what this case proves.
+    # Its probe therefore exits nonzero and its generic "pass" flag (a
+    # window that survived) is False by design, so the eviction is judged
+    # by the facts the probe recorded - the disconnect inside the window
+    # and a post-eviction observation that received nothing, zero
+    # duplicates - never by "pass".
+    if not first or first.get("disconnected_before_window_end") is not True:
         failures.append("the first client did not report its eviction")
-    if first.get("arrival_count") != 0:
+    elif first.get("arrival_count") != 0 or first.get("duplicate_client_events") != 0:
         failures.append(
             "the first client did not report an empty post-replacement observation"
         )
@@ -2456,11 +2460,21 @@ class Matrix:
                     for peer in peers:
                         output, _ = peer.communicate(timeout=observation_bound_s + 5)
                         start = output.find("{")
-                        reports.append(
-                            json.loads(output[start:])
-                            if start >= 0 and not peer.returncode
-                            else {}
-                        )
+                        # The REPLACED client's probe exits nonzero by
+                        # design: its window ended because the connection
+                        # was evicted, which is the outcome this case
+                        # proves.  The JSON carries the eviction evidence,
+                        # so it is read whatever the exit status is, and
+                        # the exit status is recorded beside it.
+                        report = {}
+                        if start >= 0:
+                            try:
+                                report = json.loads(output[start:])
+                            except ValueError:
+                                report = {}
+                        if isinstance(report, dict):
+                            report["exit_status"] = peer.returncode
+                        reports.append(report)
                 finally:
                     for peer in peers:
                         if peer.poll() is None:

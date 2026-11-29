@@ -537,7 +537,12 @@ def test_c3_order_check_passes_a_fully_ordered_sequence():
 def test_client_replacement_requires_the_new_client_to_observe_one_packet():
     nonce = "p4c4a1-0-a1b2c3d4"
     send = {"pass": True, "nonces": [nonce]}
-    first = {"pass": True, "arrival_count": 0, "disconnected_before_window_end": True}
+    first = {
+        "pass": True,
+        "arrival_count": 0,
+        "disconnected_before_window_end": True,
+        "duplicate_client_events": 0,
+    }
     second = {
         "pass": True,
         "arrival_count": 1,
@@ -547,6 +552,9 @@ def test_client_replacement_requires_the_new_client_to_observe_one_packet():
     assert matrix.replacement_failures(first, second, send, 1) == []
     assert matrix.replacement_failures(first, {**second, "arrival_count": 0}, send, 1)
     assert matrix.replacement_failures({**first, "arrival_count": 1}, second, send, 1)
+    # The generic pass flag must NOT be required: the replaced client
+    # ends its window early by design, so its probe reports pass=False.
+    assert matrix.replacement_failures({**first, "pass": False}, second, send, 1) == []
     assert matrix.replacement_failures(first, second, send, 0)
 
 
