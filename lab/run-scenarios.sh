@@ -245,6 +245,13 @@ for name in "${SELECTED[@]}"; do
 done
 
 if ((BOUND)); then
+	# The scenarios this run was bound to must not have changed while it
+	# ran: a changed scenario invalidates the stamp, and the run cannot
+	# be sealed.
+	if ! python3 "${LAB_ROOT}/lab/scenario_evidence.py" --verify-scenarios "${EVIDENCE_DIR}" >/dev/null; then
+		echo "ERROR: the bound scenarios changed during the run in ${EVIDENCE_DIR}" >&2
+		FAILED=$((FAILED + 1))
+	fi
 	if ! python3 "${LAB_ROOT}/lab/scenario_evidence.py" --write-summary "${EVIDENCE_DIR}" >/dev/null; then
 		echo "ERROR: could not write the evidence summary in ${EVIDENCE_DIR}" >&2
 		FAILED=$((FAILED + 1))
