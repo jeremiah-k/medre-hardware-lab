@@ -190,6 +190,10 @@ PARK_BOUND_S = PROBE_INTERVAL_S + FETCH_WINDOW_S + 3.0
 RECOVERY_DRAIN_BOUND_S = 30.0 + PROBE_INTERVAL_S + 8.0
 
 MESSAGE_CARRYING_TYPES = frozenset({0x07, 0x08, 0x10, 0x11})
+# The companion's NO_MORE_MSGS reply: the pop completed and the queue held
+# nothing more.  It carries no message, so it is not a message-carrying
+# type, but it is the evidence that a drain finished.
+EMPTY_REPLY_TYPE = 0x0A
 PROBE_REPLY_TYPE = 0x0D
 DROP_MESSAGE_FRAMES_KEY = "drop_message_frames"
 
@@ -416,20 +420,37 @@ def splice_close_events(proxy_log: str) -> list[dict]:
     return sorted(events, key=lambda e: e["at"])
 
 
-def close_window_evidence(proxy_log: str, armed_at: float, window_end: float) -> dict:
+def close_window_evidence(
+    proxy_log: str,
+    armed_at: float,
+    window_end: float,
+    established_connection: int | None = None,
+) -> dict:
     """Attribute the close-window events to the connections they broke.
 
-    The connection established BEFORE the arm is the lowest connection id
-    the splice served (the splice numbers connections in arrival order and
-    starts at 1 for each case's own splice). A close on that connection
-    inside the window is the case's premise: the parked pump's in-flight
-    request was discarded. A close on any LATER connection inside the
-    window is a reconnect handshake the splice discarded - the evidence
-    that the adapter's attempts during the window were actually broken on
-    the wire instead of only being logged by the client.
+    The parked connection is the one the client was using when the
+    window was armed.  The case records it from the splice's own
+    ``connection_open`` events BEFORE the arm (see
+    ``established_connection_before_arm``) and passes it in, so the
+    attribution never guesses: a close on the recorded connection inside
+    the window is the case's premise - the parked pump's in-flight
+    request was discarded - and a close on any LATER connection inside
+    the window is a reconnect handshake the splice discarded, the
+    evidence that the adapter's attempts during the window were broken
+    on the wire instead of only being logged by the client.
+
+    When no recorded id is supplied the lowest connection the splice
+    served is used instead.  That fallback is the older behaviour and
+    the result marks it as inferred, so a caller can tell the two
+    apart: the driver never takes that path.
     """
     events = splice_close_events(proxy_log)
-    established = min((event["connection"] for event in events), default=None)
+    if established_connection is None:
+        established = min((event["connection"] for event in events), default=None)
+        source = "inferred_from_close_events"
+    else:
+        established = established_connection
+        source = "recorded_before_the_arm"
     in_flight_close = None
     discarded: list[dict] = []
     for event in events:
@@ -442,9 +463,382 @@ def close_window_evidence(proxy_log: str, armed_at: float, window_end: float) ->
             discarded.append(event)
     return {
         "established_connection": established,
+        "established_connection_source": source,
         "in_flight_close_on_established": in_flight_close,
         "discarded_handshake_closes": discarded,
         "close_events": events,
+    }
+
+
+def splice_json_events(proxy_log: str) -> list[dict]:
+    """Every JSON event the splice logged, with its stamp and connection.
+
+    The splice logs one JSON line per event kind and connection, and
+    ``docker logs -t`` prefixes each line with the host's UTC time.
+    These are the splice's own records of what happened on the wire.
+    """
+    events: list[dict] = []
+    for line in proxy_log.splitlines():
+        start = line.find("{")
+        if start < 0:
+            continue
+        stamp = line_time(line)
+        if stamp is None:
+            continue
+        try:
+            payload = json.loads(line[start:])
+        except ValueError:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        events.append(
+            {
+                "at": stamp,
+                "event": payload.get("event"),
+                "connection": payload.get("connection"),
+                "packet_type": payload.get("packet_type"),
+                "marker": payload.get("marker"),
+            }
+        )
+    return sorted(events, key=lambda event: event["at"])
+
+
+def packet_type_number(value: object) -> int | None:
+    """The numeric packet type of a splice event, whatever shape it has.
+
+    The splice records a message frame's type as a number and a traced
+    frame's type as a hex string; both name the same wire type.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value, 16)
+        except ValueError:
+            return None
+    return None
+
+
+def established_connection_before_arm(proxy_log: str, armed_at: float) -> int | None:
+    """The connection the client was parked on when the fault was armed.
+
+    The splice numbers its connections in arrival order and logs one
+    ``connection_open`` per connection it accepted, so the parked link
+    is positively identified from those events: the last connection the
+    splice opened before the arm that had not been closed yet.  The
+    result is None when the splice recorded no such connection, and the
+    caller must then refuse to judge rather than guess.
+    """
+    events = splice_json_events(proxy_log)
+    closed = {
+        event["connection"]
+        for event in events
+        if event["event"] == "connection_close" and event["at"] <= armed_at
+    }
+    candidates = [
+        event["connection"]
+        for event in events
+        if event["event"] == "connection_open"
+        and event["at"] <= armed_at
+        and event["connection"] not in closed
+    ]
+    return max(candidates) if candidates else None
+
+
+def upstream_quiescence_evidence(proxy_log: str, client_stopped_at: float) -> dict:
+    """Prove, or fail to prove, that the companion stopped popping.
+
+    The final accounting compares MEDRE's store with the companion's
+    queue AFTER the client was stopped.  A fetch that was in flight
+    when the client stopped can still make the companion pop a row
+    afterwards: that row then vanishes from the companion's store
+    without ever reaching MEDRE, and the accounting would count a loss
+    that no recorded drop event explains.  The accounting is therefore
+    only sound when the upstream side is provably quiet:
+
+    * the splice observed the client's connection close, so its
+      upstream socket to the companion is gone and no further fetch can
+      be forwarded; and
+    * no message-bearing frame reached the companion after the client
+      stopped, so no row could have been popped after the accounting
+      boundary.
+
+    The final drain's empty reply (the NO_MORE_MSGS that completes a
+    pop) must be observed after the client stopped: it is the proof
+    that the outstanding fetch finished instead of leaving a row
+    half-popped. Without it the accounting cannot tell a completed pop
+    from an in-flight one, so the case refuses to judge.
+    """
+    events = splice_json_events(proxy_log)
+    opens = [
+        event
+        for event in events
+        if event["event"] == "connection_open" and event["at"] <= client_stopped_at
+    ]
+    client_connection = opens[-1]["connection"] if opens else None
+    closes = [
+        event
+        for event in events
+        if event["event"] == "connection_close"
+        and event["at"] >= client_stopped_at
+        and (client_connection is None or event["connection"] == client_connection)
+    ]
+    upstream_frames = [
+        event
+        for event in events
+        if event["event"] in ("frame_forwarded", "message_frame_dropped")
+        and (client_connection is None or event["connection"] == client_connection)
+    ]
+    message_frames = [
+        event
+        for event in upstream_frames
+        if packet_type_number(event.get("packet_type")) in MESSAGE_CARRYING_TYPES
+    ]
+    empty_replies = [
+        event
+        for event in upstream_frames
+        if packet_type_number(event.get("packet_type")) == EMPTY_REPLY_TYPE
+    ]
+    frames_after_stop = [
+        event for event in message_frames if event["at"] >= client_stopped_at
+    ]
+    if not opens:
+        # The splice recorded no connection for this client at all, so it
+        # forwarded no fetch and nothing could have been popped in flight.
+        return {
+            "client_connection": None,
+            "connection_close_observed": False,
+            "connection_close_at": None,
+            "message_frames_after_stop": 0,
+            "final_empty_reply_at": None,
+            "quiescent": True,
+            "reason": None,
+            "basis": "the splice recorded no connection for this client",
+        }
+    quiescent = bool(closes) and bool(empty_replies) and not frames_after_stop
+    reason = None
+    if not quiescent:
+        if frames_after_stop:
+            reason = (
+                "the splice recorded a message-bearing frame after the client "
+                "stopped, so a companion row may have been popped after the "
+                "accounting boundary"
+            )
+        elif not closes:
+            reason = (
+                "the splice never observed the client's connection close after "
+                "the client stopped, so the companion may still have been "
+                "popping"
+            )
+        else:
+            reason = (
+                "the final drain's empty reply (the pop completion) was never "
+                "observed, so an outstanding fetch may still have popped a "
+                "companion row"
+            )
+    return {
+        "client_connection": client_connection,
+        "connection_close_observed": bool(closes),
+        "connection_close_at": max((event["at"] for event in closes), default=None),
+        "message_frames_after_stop": len(frames_after_stop),
+        "final_empty_reply_at": max(
+            (event["at"] for event in empty_replies), default=None
+        ),
+        "quiescent": quiescent,
+        "reason": reason,
+        "basis": "the splice's own connection and frame records",
+    }
+
+
+def classify_lost_markers(lost_markers: list[str], drop_markers: set[str]) -> dict:
+    """Split the missing markers into observed losses and unknown ones.
+
+    A marker a recorded drop event names is an OBSERVED loss: the
+    splice swallowed the frame that carried it, so the message was
+    consumed on the wire and the accounting may count it.  A marker
+    that is in neither store and that no drop event names is UNKNOWN:
+    nothing proves what became of it, so it must fail the case instead
+    of being counted as a consumed message.
+    """
+    observed = sorted(marker for marker in lost_markers if marker in drop_markers)
+    unknown = sorted(marker for marker in lost_markers if marker not in drop_markers)
+    return {
+        "observed_losses": observed,
+        "unknown_losses": unknown,
+        "observed_loss_count": len(observed),
+        "unknown_loss_count": len(unknown),
+    }
+
+
+def proven_backlog_markers(
+    samples: list[dict], window_end: float, mine: set[str] | None = None
+) -> set[str]:
+    """The markers the companion demonstrably held before the window ended.
+
+    Each sample is ``{"at": epoch, "rows": [...]}`` where a row is one of
+    the companion's own queue rows (the repeater store snapshot, mode
+    "repeater", scoped to the case's needle).  Only the samples taken at
+    or before the window's end count: after it, a marker may have been
+    queued by a send that started after the window, and such a late send
+    is not the interrupted drain's backlog.  A peer's send initiation
+    proves nothing about the companion's queue, so only queue rows
+    count here.
+    """
+    markers: set[str] = set()
+    for sample in samples:
+        if sample.get("at", 0.0) > window_end:
+            continue
+        for row in sample.get("rows") or []:
+            marker = row.get("marker") or nonce_marker(row.get("text") or "")
+            if marker is None:
+                continue
+            if mine is not None and marker not in mine:
+                continue
+            markers.add(marker)
+    return markers
+
+
+def first_backlog_delivery_seconds(
+    deliveries: list[dict], backlog: set[str], window_end: float
+) -> float | None:
+    """Seconds from the window's end to the first delivery of a backlog marker.
+
+    ``deliveries`` are MEDRE's own canonical events.  Only a delivery
+    of a marker the companion demonstrably held counts: a marker sent
+    after the window ended is a late send, and a late send proves
+    nothing about the interrupted drain having resumed.
+    """
+    stamps: list[float] = []
+    for event in deliveries:
+        marker = nonce_marker(json.dumps(event, sort_keys=True))
+        if marker is None or marker not in backlog:
+            continue
+        stamp = wall_timestamp(event.get("created_at"))
+        if stamp is None or stamp < window_end:
+            continue
+        stamps.append(stamp)
+    return min(stamps) - window_end if stamps else None
+
+
+def blackholed_retry_connections(
+    proxy_log: str, armed_at: float, established_connection: int | None = None
+) -> list[dict]:
+    """The further connections the splice itself blackholed after the arm.
+
+    A client-side "reconnect attempt" line proves only that the client
+    tried; the wire evidence is a further connection the splice opened
+    and whose frames the splice dropped itself.  Each result names the
+    connection, when it was opened and when its frames were dropped.
+    """
+    events = splice_json_events(proxy_log)
+    dropped: dict[int, float] = {}
+    for event in events:
+        if event["event"] not in (
+            "stall_client_to_server",
+            "stall_server_to_client",
+        ):
+            continue
+        connection = event["connection"]
+        if not isinstance(connection, int):
+            continue
+        dropped[connection] = max(dropped.get(connection, 0.0), event["at"])
+    retries: list[dict] = []
+    for event in events:
+        if event["event"] != "connection_open" or event["at"] < armed_at:
+            continue
+        connection = event["connection"]
+        if not isinstance(connection, int):
+            continue
+        if established_connection is not None and connection <= established_connection:
+            continue
+        if connection not in dropped:
+            continue
+        retries.append(
+            {
+                "connection": connection,
+                "opened_at": event["at"],
+                "frames_dropped_at": dropped[connection],
+            }
+        )
+    return retries
+
+
+def recovery_connection_attribution(proxy_log: str, cleared_at: float) -> dict:
+    """Attribute the surviving link's recovery to one connection id.
+
+    The recovery is only proven when the splice itself carried traffic
+    again after the fault was cleared, on one specific connection: the
+    last connection the splice opened after the clear that also carried
+    frames forward.
+    """
+    events = splice_json_events(proxy_log)
+    forwarded = {
+        event["connection"]
+        for event in events
+        if event["event"] == "frame_forwarded" and event["at"] >= cleared_at
+    }
+    candidates = [
+        event["connection"]
+        for event in events
+        if event["event"] == "connection_open"
+        and event["at"] >= cleared_at
+        and event["connection"] in forwarded
+    ]
+    connection = max(candidates) if candidates else None
+    return {
+        "recovery_connection": connection,
+        "attributed": connection is not None,
+        "reason": (
+            None
+            if connection is not None
+            else "the splice carried no traffic forward after the fault was "
+            "cleared, so the recovery cannot be attributed to a connection"
+        ),
+    }
+
+
+def observed_fault_clear(proxy_log: str, planned_window_end: float) -> float | None:
+    """The instant the splice's own record shows the fault stopped applying.
+
+    The fault file carries the window's deadline, but the splice
+    re-reads it for every chunk, so the fault can outlive the planned
+    end by the time of the next chunk.  The first frame the splice
+    forwarded after the planned end is the observed clear instant; the
+    planned figure is only the earliest it could have happened.
+    """
+    forwards = [
+        event["at"]
+        for event in splice_json_events(proxy_log)
+        if event["event"] == "frame_forwarded" and event["at"] > planned_window_end
+    ]
+    return min(forwards) if forwards else None
+
+
+def bridge_stop_verdict(stop_exit_status: int, running_after_stop: bool | None) -> dict:
+    """Judge whether the direct bridge client is provably stopped.
+
+    The companion serves one client at a time, so the fault client may
+    only attach once the bridge client is gone: an attach while the
+    bridge still holds the companion evicts the bridge session and the
+    case would measure the wrong session.  ``running_after_stop`` is
+    None when the bridge container no longer exists, which is as good
+    as stopped for the companion's single-client rule.
+    """
+    if running_after_stop is True:
+        return {
+            "stopped": False,
+            "stop_command_exit_status": stop_exit_status,
+            "reason": (
+                "the direct bridge client is still running after the stop "
+                "command; the fault client was not attached"
+            ),
+        }
+    return {
+        "stopped": True,
+        "stop_command_exit_status": stop_exit_status,
+        "reason": None,
     }
 
 
@@ -1290,6 +1684,9 @@ class FaultMatrix:
         # saturation window is derived from it.  The fallback pacing covers
         # a standalone saturation run with no preceding measurement.
         self.peer_pacing_s: float | None = None
+        # The verification that the direct bridge client was stopped (and
+        # confirmed stopped) before the fault client attached.
+        self.bridge_stop_evidence: dict = {}
 
     def capture_case_logs(
         self, name: str, captured: dict[str, str] | None = None
@@ -1360,6 +1757,96 @@ class FaultMatrix:
         payload.update(extra or {})
         self.write(name, payload)
         self.results[-1]["status"] = "NOT RUN"
+
+    def measured_failure(
+        self,
+        name: str,
+        reason: str,
+        extra: dict | None = None,
+        captured: dict[str, str] | None = None,
+    ) -> None:
+        """Record a measured failure with the evidence the run captured.
+
+        A valid workload that was accepted and a measured outcome that
+        followed - a recovery that never arrived, a shortfall in the
+        delivered count - is a FAIL, not a NOT RUN: the NOT RUN status
+        hides a measured failure behind the claim that the case never
+        ran.  The record carries the counts that were measured and the
+        logs and stores that were captured, and the capture completes
+        BEFORE the verdict row is written, so no verdict row can exist
+        without its evidence.
+        """
+        payload = {
+            "case": name,
+            "pass": False,
+            "status": "FAIL",
+            "reason": reason,
+            "failures": [reason],
+        }
+        payload.update(extra or {})
+        self.capture_case_logs(name, captured=captured)
+        self.write(name, payload)
+        self.results[-1]["status"] = "FAIL"
+
+    def companion_queue_sample(self, prefix: str) -> dict:
+        """One sample of the companion's own queue rows for this case.
+
+        The sample is the companion's side of the truth: the rows it
+        held for the client at that instant, read from the repeater
+        store with the case's needle.  The timestamp says WHEN the rows
+        were held, so a sample taken after a fault window's end can be
+        told from one taken before it.
+        """
+        rows = (
+            state_in(REPEATER_A, "repeater", prefix).get("companion_messages") or []
+        )
+        return {"at": time.time(), "rows": rows}
+
+    def stop_bridge_medre(self) -> dict:
+        """Stop the direct bridge client and VERIFY that it stopped.
+
+        The companion serves one client at a time, so the fault client
+        may only attach once the direct bridge client is gone: an
+        attach while the bridge still holds the companion evicts the
+        bridge session and the case would measure the wrong session.
+        The stop is therefore verified, not assumed, and the verdict
+        carries the verification.
+        """
+        rc, _, _ = run(["docker", "stop", MEDRE_BRIDGE], timeout=180)
+        running: bool | None = None
+        inspect_rc, inspected, _ = run(
+            ["docker", "inspect", "--type", "container", MEDRE_BRIDGE], timeout=30
+        )
+        if inspect_rc == 0:
+            try:
+                state = json.loads(inspected)[0]["State"]
+                running = bool(state.get("Running"))
+            except (ValueError, KeyError, IndexError, TypeError):
+                running = None
+        verdict = bridge_stop_verdict(rc, running)
+        if not verdict["stopped"]:
+            raise RuntimeError(verdict["reason"])
+        self.bridge_stop_evidence = verdict
+        return verdict
+
+    def await_upstream_quiescence(self, stopped_at: float, timeout: float = 30.0) -> dict:
+        """Wait for the splice to show the upstream went quiet after the stop.
+
+        The final accounting reads the companion's queue after the
+        client stopped.  A fetch that was in flight at that instant can
+        still make the companion pop a row, so the read could count a
+        loss that no recorded drop event explains.  The splice's own
+        record settles it: the connection close it observed, the final
+        drain's empty reply, and no message-bearing frame after the
+        stop.
+        """
+        def quiescent() -> bool:
+            return upstream_quiescence_evidence(
+                timestamped_logs(PROXY), stopped_at
+            )["quiescent"]
+
+        self.wait_for(quiescent, timeout, interval=0.5)
+        return upstream_quiescence_evidence(timestamped_logs(PROXY), stopped_at)
 
     # -- rig control ----------------------------------------------------
     def start_proxy(self, fault: dict) -> None:
@@ -1586,10 +2073,20 @@ class FaultMatrix:
     def stop_fault_medre(self) -> None:
         run(["docker", "rm", "-f", MEDRE_FAULT], timeout=180)
 
-    def stop_bridge_medre(self) -> None:
-        run(["docker", "stop", MEDRE_BRIDGE], timeout=180)
-
     def start_fault_medre(self) -> bool:
+        """Attach the fault client, and only once the bridge client is gone.
+
+        The companion serves one client at a time, so attaching the
+        fault client while the direct bridge client still holds the
+        companion evicts the bridge session and the case would measure
+        the wrong session.  The attach therefore refuses while the
+        bridge client is still running.
+        """
+        if container_running(MEDRE_BRIDGE):
+            raise RuntimeError(
+                "the direct bridge client is still running; attaching the "
+                "fault client would evict its session"
+            )
         # The fault MEDRE mounts lab/state/config, so its config template
         # has to be generated there first (the bridge bring-up generates the
         # bridge one, not this one).
