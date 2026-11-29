@@ -110,6 +110,17 @@ OPENHOP_MANIFEST = {
 SOURCE_URL_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+(?:\.git)?")
 
 
+# The seeding script owns the local-candidate materialisation for the
+# revisions under qualification. Its candidate keys are the openHop
+# profile's sources that live on named local branches; the remaining
+# pins are published and are fetched straight from their lock URL.
+SEED_SCRIPT = "lab/openhop-bridge/seed_candidate_sources.sh"
+SEED_CANDIDATE_KEYS = (
+    "medre-adapter-meshcore",
+    "openhop-core",
+    "openhop-repeater",
+    "medre-openhop",
+)
 def unique_json_object(pairs):
     result = {}
     for key, value in pairs:
@@ -171,6 +182,108 @@ def fetch(root):
     prepare(root)
 
 
+def _git(source: Path, *args: str) -> str:
+    return subprocess.check_output(
+        ["git", "-C", str(source), *args],
+        text=True,
+        stderr=subprocess.PIPE,
+    ).strip()
+
+
+def _move_command(target: Path, entry: dict) -> str:
+    """The exact command that puts one checkout onto its selected pin."""
+    return (
+        f"git -C {target} fetch --no-tags {entry['url']} {entry['ref']} && "
+        f"git -C {target} checkout --detach {entry['ref']}"
+    )
+
+
+def reconcile_checkouts(root: Path, pins: dict) -> list[str]:
+    """Move existing checkouts onto the regenerated pin selection.
+
+    A checkout whose HEAD is not the selected pin is moved onto it. A
+    source that is seeded from a local candidate is moved through the seed
+    path, the same mechanism the seed script uses on its own; the other
+    sources are moved by fetching the exact revision from their lock URL
+    and checking it out detached.
+
+    A checkout with local edits is never moved. Every refusal names the
+    exact command that fixes it.
+
+    Returns the names that moved.
+    """
+    moved: list[str] = []
+    for name, entry in pins.items():
+        target = root / "sources" / name
+        if not (target / ".git").exists():
+            continue
+        if _git(target, "rev-parse", "HEAD") == entry["ref"]:
+            continue
+        if _git(target, "status", "--porcelain"):
+            raise RuntimeError(
+                f"{name}: checkout {target} has uncommitted changes and was "
+                f"left where it is; commit or discard them, then move it "
+                f"with: {_move_command(target, entry)}"
+            )
+        if not _move_to_pin(root, name, entry, target):
+            raise RuntimeError(
+                f"{name}: checkout {target} could not be moved onto "
+                f"{entry['ref']}; move it with: {_move_command(target, entry)}"
+            )
+        if _git(target, "rev-parse", "HEAD") != entry["ref"]:
+            raise RuntimeError(
+                f"{name}: checkout {target} is not at {entry['ref']}; move it "
+                f"with: {_move_command(target, entry)}"
+            )
+        moved.append(name)
+    return moved
+
+
+def _move_to_pin(root: Path, name: str, entry: dict, target: Path) -> bool:
+    """Put one checkout onto its pinned revision. False when it cannot."""
+    seed = root / SEED_SCRIPT
+    if name in SEED_CANDIDATE_KEYS and seed.exists():
+        # The seed path takes the exact revision from the local candidate
+        # repository or bundle, without creating a remote-tracking ref.
+        seeded = subprocess.run(
+            ["bash", str(seed), "--reconcile", name],
+            cwd=root,
+            capture_output=True,
+            text=True,
+        )
+        if seeded.returncode == 0:
+            return True
+    fetch = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(target),
+            "fetch",
+            "--no-tags",
+            entry["url"],
+            entry["ref"],
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if fetch.returncode != 0:
+        return False
+    checkout = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(target),
+            "checkout",
+            "--no-overwrite-ignore",
+            "--detach",
+            entry["ref"],
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return checkout.returncode == 0
+
+
 def entries(root, pins):
     return [
         {
@@ -188,6 +301,10 @@ def prepare(root):
     root = root.resolve()
     raw = (root / "sources.lock.json").read_bytes()
     pins = parse_lock(raw)
+    # An existing checkout that sits on another revision is moved onto the
+    # regenerated selection, so the prepared selection always describes the
+    # bytes the build will consume.
+    reconcile_checkouts(root, pins)
     selected = entries(root, pins)
     spec = importlib.util.spec_from_file_location(
         "source_guard", root / "lab/check_source_mounts.py"

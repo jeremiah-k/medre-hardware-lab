@@ -28,6 +28,34 @@
 # Usage: lab/openhop-bridge/seed_candidate_sources.sh [--check]
 #   --check  verify only; do not fetch, create or move any checkout.
 # Exit: 0 = every pinned checkout is at its pinned SHA.
+#
+# WHAT A SUCCESSFUL RUN VERIFIES
+# -------------------------------
+# A run that exits 0 states, for every source it covers:
+#
+#   * the checkout exists as a git checkout under sources/<key>,
+#   * its worktree carries no uncommitted changes (no local edit is ever
+#     preserved),
+#   * its HEAD is the EXACT revision the lock names for that key (a full
+#     40-character commit SHA, not a branch tip and not a tag),
+#   * the revision came from the named local candidate repository or from
+#     the bundle whose advertised branch points at that exact revision,
+#   * no remote-tracking ref was created for the candidate, so nothing
+#     claims the revision was published.
+#
+# The lock is the sole pin authority: the script reads the revision from
+# sources.lock.json and never from whatever a local repository happens to
+# have checked out.
+#
+# RECONCILING A CHECKOUT
+# ----------------------
+#   --reconcile <key>  move ONE existing candidate checkout onto the
+#                      revision the lock names for it. The checkout must
+#                      already exist and must carry no uncommitted
+#                      changes; local edits are never discarded.
+#
+# A checkout that is not at its pinned revision is a provenance mismatch.
+# Every refusal below names the exact command that fixes it.
 # =============================================================================
 set -euo pipefail
 
@@ -35,8 +63,16 @@ LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${LAB_ROOT}"
 
 CHECK_ONLY=0
+RECONCILE=""
 if [[ ${1:-} == "--check" ]]; then
 	CHECK_ONLY=1
+elif [[ ${1:-} == "--reconcile" ]]; then
+	RECONCILE="${2:-}"
+	if [[ -z ${RECONCILE} ]]; then
+		echo "ERROR: --reconcile needs the source key to reconcile" >&2
+		exit 2
+	fi
+	shift 2
 fi
 
 # key | local candidate repository
@@ -57,6 +93,23 @@ bundle_override() {
 
 if ((CHECK_ONLY)); then
 	CANDIDATES+=("medre-adapter-meshtastic-openhop|")
+fi
+
+# A reconcile run covers exactly one key, and only a key this script
+# seeds: the local candidates below.
+if [[ -n ${RECONCILE} ]]; then
+	selected=()
+	for entry in "${CANDIDATES[@]}"; do
+		if [[ ${entry%%|*} == "${RECONCILE}" ]]; then
+			selected+=("${entry}")
+		fi
+	done
+	if ((${#selected[@]} == 0)); then
+		echo "ERROR: ${RECONCILE} is not a local candidate source" >&2
+		echo "       move it with: git -C sources/${RECONCILE} fetch --no-tags <url> <sha> && git -C sources/${RECONCILE} checkout --detach <sha>" >&2
+		exit 2
+	fi
+	CANDIDATES=("${selected[@]}")
 fi
 
 staging=""
@@ -84,6 +137,11 @@ for entry in "${CANDIDATES[@]}"; do
 			status=1
 			continue
 		fi
+		if [[ -n ${RECONCILE} ]]; then
+			echo "ERROR: ${target} is not a git checkout; a reconcile run moves an existing checkout only" >&2
+			echo "       create it with: git clone --no-checkout --filter=blob:none ${url} ${target} && git -C ${target} checkout --detach ${sha}" >&2
+			exit 1
+		fi
 		if [[ -e ${target} || -L ${target} ]]; then
 			echo "ERROR: ${target} exists but is not a checkout" >&2
 			exit 1
@@ -110,6 +168,7 @@ for entry in "${CANDIDATES[@]}"; do
 	fi
 	if [[ -n ${dirty} ]]; then
 		echo "ERROR: ${target} has uncommitted changes" >&2
+		echo "       commit or discard them, then move it with: git -C ${target} checkout --detach ${sha}" >&2
 		exit 1
 	fi
 	head_sha="$(git -C "${target}" rev-parse HEAD 2>/dev/null || true)"
@@ -119,6 +178,11 @@ for entry in "${CANDIDATES[@]}"; do
 	fi
 	if ((CHECK_ONLY)); then
 		echo "ERROR: ${key} is at ${head_sha:-<none>}, expected ${sha}" >&2
+		if [[ -n ${repo} ]]; then
+			echo "       move it with: bash lab/openhop-bridge/seed_candidate_sources.sh --reconcile ${key}" >&2
+		else
+			echo "       move it with: git -C ${target} fetch --no-tags ${url} ${sha} && git -C ${target} checkout --detach ${sha}" >&2
+		fi
 		status=1
 		continue
 	fi
@@ -170,5 +234,9 @@ for entry in "${CANDIDATES[@]}"; do
 	cleanup_stage
 	staging=""
 done
+
+if ((status == 0)); then
+	echo "seed verification: every listed checkout exists under sources/, carries no uncommitted changes, and sits on the exact revision the lock names for it (the lock is the sole pin authority; no remote-tracking ref was created for a local candidate)."
+fi
 
 exit "${status}"
