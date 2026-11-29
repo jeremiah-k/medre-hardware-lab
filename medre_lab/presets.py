@@ -36,12 +36,14 @@ import tempfile
 from pathlib import Path
 
 from . import docker as rig
+from . import rig_lock
 
 PRESET_FIELDS = ("name", "description", "topology", "sources", "suite")
 
 # The topology vocabulary is the docker-up profile set; each topology
 # maps to the lab/up.sh flag the bring-up runs with (base passes none).
-TOPOLOGIES = ("base", "normal", "stress", "openhop", "openhop-radio")
+# The flag map is the single source: the vocabulary is derived from it, so
+# a new topology cannot be offered by one caller and missing from another.
 UP_FLAGS = {
     "base": (),
     "normal": ("--normal",),
@@ -49,6 +51,7 @@ UP_FLAGS = {
     "openhop": ("--openhop",),
     "openhop-radio": ("--openhop-radio",),
 }
+TOPOLOGIES = tuple(UP_FLAGS)
 
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 
@@ -238,13 +241,7 @@ def read_last_bringup(root: Path) -> dict:
 
 
 def detected_suite(root: Path, topology: str) -> list[str]:
-    """The suite a topology runs by default.
-
-    The MEDRE rig topologies run the compose scenario suite; the openHop
-    topologies are qualified by the driver, which sequences its own
-    up/down transitions across both -- so a preset of either openHop
-    topology records the driver's full stage list.
-    """
+    """The suite a topology runs by default."""
     if topology in ("openhop", "openhop-radio"):
         return [f"{QUAL_PREFIX}{stage}" for stage in qualify_stage_names(root)]
     return [SUITE_RUNNER_ENTRY]
@@ -322,15 +319,23 @@ def show_preset(root: Path, name: str) -> int:
 
 
 def load_preset(root: Path, name: str, *, up: bool = False, force: bool = False) -> int:
-    """Serialize preset publication and rollback within this checkout."""
-    lock = Path(root) / "lab/state/preset-selection.lock"
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    with lock.open("a", encoding="utf-8") as stream:
-        try:
-            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise RuntimeError("another preset selection is active") from exc
-        return _load_preset(root, name, up=up, force=force)
+    """Serialize preset publication and rollback.
+
+    Two authorities are taken, in this order: the project-wide rig
+    authority (the load may bring the rig up, so it must not run beside
+    another mutation of the same Docker project) and the checkout-scoped
+    selection lock (the lock file and the published selection are this
+    checkout's own).
+    """
+    with rig_lock.hold():
+        lock = Path(root) / "lab/state/preset-selection.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with lock.open("a", encoding="utf-8") as stream:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise RuntimeError("another preset selection is active") from exc
+            return _load_preset(root, name, up=up, force=force)
 
 
 def _load_preset(
