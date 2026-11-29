@@ -5,11 +5,11 @@
 # MEDRE image for the openHop profile (the `openhop` compose profile).
 #
 # This is a SECOND MEDRE build anchor, separate from lab/medre/Dockerfile.
-# The default rig's image installs medre 0.1.0 (pinned fd2927d) with the
-# matrix/meshtastic/lxmf adapters; the openHop profile needs medre 0.2.3
-# (see sources.lock.json) because medre-adapter-meshcore 0.2.0 requires
-# medre>=0.2.0,<0.3.0. Changing the default image would silently move the
-# default rig, so the openHop profile gets its own anchor and its own
+# The default rig's anchor bakes core with the matrix/meshtastic/lxmf
+# adapters; this anchor bakes the deliberately minimal companion set
+# below. The medre and meshtastic source pins are shared with the default
+# rig and move with the grouped medre family update, so the anchors differ
+# by adapter set, not by medre revision. The profile keeps its own
 # checkouts (sources/medre-openhop, sources/medre-adapter-meshcore,
 # sources/medre-adapter-meshtastic-openhop).
 #
@@ -18,10 +18,10 @@
 # qualifies the MEDRE<->openHop companion link and the existing MeshC
 # meshtastic sim endpoint, not Matrix rooms.
 #
-# The medre-adapter-meshcore distribution declares medre>=0.2.0,<0.3.0 and
-# meshcore==2.3.15 (the upstream, unmodified MeshCore SDK). Both are
-# resolved in the SAME pip transaction as the local core build, so the
-# local medre 0.2.3 satisfies the adapter's medre requirement.
+# The medre-adapter-meshcore distribution declares its medre range and the
+# pinned upstream MeshCore SDK (see the checkout's pyproject.toml). Both
+# are resolved in the SAME pip transaction as the local core build, so the
+# local core satisfies the adapter's medre requirement.
 #
 # Build requires the extra build contexts (see compose.yaml
 # x-medre-openhop-build):
@@ -57,9 +57,8 @@ COPY --from=medre-meshcore-src src/ ./meshcore/src/
 COPY --from=medre-meshtastic-openhop-src pyproject.toml README.md ./meshtastic/
 COPY --from=medre-meshtastic-openhop-src src/ ./meshtastic/src/
 
-# ONE pip transaction: the meshcore adapter's `medre>=0.2.0,<0.3.0`
-# requirement is satisfied by the local medre 0.2.3 build, so no medre
-# distribution is pulled from an index.
+# ONE pip transaction: the meshcore adapter's medre range is satisfied by
+# the local core build, so no medre distribution is pulled from an index.
 RUN python -m pip install --no-cache-dir --timeout=300 --retries=3 \
     --prefix=/install ./core ./meshcore ./meshtastic
 
@@ -81,7 +80,7 @@ RUN mkdir -p /app /data /config && chown -R medre:medre /app /data
 ARG BUILD_DATE
 ARG VCS_REF
 LABEL org.opencontainers.image.title="MEDRE dev (hardware-lab, openHop profile)" \
-    org.opencontainers.image.description="MEDRE 0.2.3 core + meshcore/meshtastic adapters: deps baked from selected checkouts, source worktrees mounted at /src" \
+    org.opencontainers.image.description="MEDRE core + meshcore/meshtastic adapters: deps baked from selected checkouts, source worktrees mounted at /src" \
     org.opencontainers.image.revision="${VCS_REF:-unknown}" \
     org.opencontainers.image.created="${BUILD_DATE:-unknown}"
 

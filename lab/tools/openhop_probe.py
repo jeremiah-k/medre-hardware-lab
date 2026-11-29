@@ -3,7 +3,7 @@
 
 This probe is the PROTOCOL-LEVEL evidence instrument for the openHop
 qualification. It speaks the MeshCore frame protocol with the PINNED
-upstream SDK (``meshcore==2.3.15``, the same distribution MEDRE's
+upstream SDK (at the checkout's pinned revision; the same distribution MEDRE's
 medre-adapter-meshcore depends on) and performs exactly the handshake the
 MEDRE adapter performs:
 

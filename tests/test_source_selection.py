@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -29,39 +30,91 @@ def test_committed_sources_are_complete_and_exact():
     assert len(SOURCES) == 10
 
 
-def test_default_pins_are_untouched():
-    """The openHop work must not move the default rig's five pins."""
-    data = lock(ROOT)
-    assert data["medre"]["ref"] == "fd2927d1a518c792f85bf8c31c297dbe6e7e7cb8"
-    assert data["medre-adapter-matrix"]["ref"] == (
-        "d39212bc0c3c2e021c9427bc0e958870baaa1afa"
+FAMILY_REPOS = frozenset(
+    f"https://github.com/jeremiah-k/{repo}.git"
+    for repo in (
+        "medre",
+        "medre-adapter-matrix",
+        "medre-adapter-meshtastic",
+        "medre-adapter-lxmf",
+        "medre-adapter-meshcore",
     )
+)
+
+
+def _renovate_config() -> dict:
+    return json.loads((ROOT / "renovate.json").read_text())
+
+
+def _source_pin_manager() -> dict:
+    return next(
+        manager
+        for manager in _renovate_config()["customManagers"]
+        if any("presets" in p for p in manager["managerFilePatterns"])
+    )
+
+
+def _js_named_groups(pattern: str) -> str:
+    """Renovate patterns use JS group syntax; python's re wants ?P<...>."""
+    return re.sub(r"\(\?<([A-Za-z][A-Za-z0-9_]*)>", r"(?P<\1>", pattern)
+
+
+def test_family_pins_move_with_one_grouped_update():
+    """The family entries are managed data: the grouped Renovate update
+    moves them, so the guard asserts invariants, not frozen heads. Every
+    family ref is a full commit id, the paired medre and meshtastic
+    entries share one digest, and the lock's family is exactly the
+    family the renovate config names."""
+    data = lock(ROOT)
+    rule = next(
+        r
+        for r in _renovate_config()["packageRules"]
+        if r.get("groupName") == "medre family"
+    )
+    grouped = {f"https://github.com/{name}.git" for name in rule["matchDepNames"]}
+    assert grouped == FAMILY_REPOS
+    family = {k: v for k, v in data.items() if v["url"] in grouped}
+    assert len(family) == 7
+    assert all(re.fullmatch(r"[0-9a-f]{40}", v["ref"]) for v in family.values())
+    assert data["medre"]["ref"] == data["medre-openhop"]["ref"]
     assert data["medre-adapter-meshtastic"]["ref"] == (
-        "8e59552cd32bc43147d873c991ded7c5f082756f"
+        data["medre-adapter-meshtastic-openhop"]["ref"]
     )
-    assert data["medre-adapter-lxmf"]["ref"] == (
-        "935faefd3d67be13a6fab445846338c8fc2f150d"
-    )
-    assert data["mmrelay"]["ref"] == ("427cd13fc5518f9ad0dd52f1c31964d3b5ce754c")
 
 
-def test_openhop_pins_are_exact():
-    """The openHop profile's five pins are the qualification SHAs."""
+def test_the_source_pin_manager_extracts_exactly_the_family():
+    """The committed regex runs against all three pinned files: it must
+    surface the seven family entries and nothing else, so the relay and
+    the qualified openHop core/repeater pins stay outside the grouped
+    update by construction, not by convention."""
+    pattern = _js_named_groups(_source_pin_manager()["matchStrings"][0])
+    expected = sorted(
+        [
+            "jeremiah-k/medre",
+            "jeremiah-k/medre",
+            "jeremiah-k/medre-adapter-matrix",
+            "jeremiah-k/medre-adapter-meshtastic",
+            "jeremiah-k/medre-adapter-meshtastic",
+            "jeremiah-k/medre-adapter-lxmf",
+            "jeremiah-k/medre-adapter-meshcore",
+        ]
+    )
+    for rel in (
+        "sources.lock.json",
+        "lab/presets/base.json",
+        "lab/presets/openhop-companion.json",
+    ):
+        text = (ROOT / rel).read_text()
+        found = sorted(m.group("depName") for m in re.finditer(pattern, text))
+        assert found == expected, rel
+
+
+def test_qualified_pins_move_only_with_a_requalification_round():
+    """The relay and the openHop core/repeater pins are qualification
+    pins: the exact revisions the rigs were qualified against, asserted
+    literally so nothing but a requalification round moves them."""
     data = lock(ROOT)
-    assert data["medre-openhop"]["ref"] == ("60f79a4797b86dfbf785ca2809329ce933a1aa12")
-    # The receive-pump revision with its callbacks fenced to their SDK
-    # connection: the idle-link liveness probe on top of the
-    # receive-ownership fix, the park-on-silent-window rule with its
-    # answered-probe re-arm, the stop-and-wait drain, and the accounted
-    # binary channel-data pop.
-    assert data["medre-adapter-meshcore"]["ref"] == (
-        "b09cdbb55a585be10e05e4fe7d15d8099b20f2cd"
-    )
-    assert data["medre-adapter-meshtastic-openhop"]["ref"] == (
-        "711c65afa7b2baf79f69d93f95f40624ef1cecc1"
-    )
-    # The openHop core/repeater builds carry the companion frame-admission
-    # and queue-ownership revisions.
+    assert data["mmrelay"]["ref"] == "427cd13fc5518f9ad0dd52f1c31964d3b5ce754c"
     assert data["openhop-core"]["ref"] == ("7eb2b9ea44de6ae2b7a02993a93e75d7cb8c49a6")
     assert data["openhop-repeater"]["ref"] == (
         "a261da7d834fe6ea8f638772654b25b98828d9b1"

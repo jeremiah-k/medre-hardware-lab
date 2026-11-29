@@ -9,7 +9,8 @@
 #                                 start and reach their healthchecks;
 #   2. protocol handshake         APP_START -> SELF_INFO -> channel read
 #                                 against the companion, using the PINNED
-#                                 upstream SDK (meshcore 2.3.15);
+#                                 upstream SDK (the adapter checkout's
+#                                 own pin);
 #   3. MEDRE adapter connection   MEDRE's own logs show the MeshCore
 #                                 session CONNECTED, and the startup banner
 #                                 carries the companion's own identity

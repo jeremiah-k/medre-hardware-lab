@@ -44,8 +44,8 @@ storage:
 
 adapters:
   # ---------------------------------------------------------------------------
-  # The link under qualification: MEDRE's MeshCore adapter (pinned
-  # medre-adapter-meshcore 0.2.0 + upstream meshcore 2.3.15 SDK) against the
+  # The link under qualification: MEDRE's MeshCore adapter (the locked
+  # medre-adapter-meshcore checkout + its pinned upstream MeshCore SDK) against the
   # openHop repeater's companion.
   #
   # `connection_type: tcp` with the companion's TCP port. The companion is

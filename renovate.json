@@ -32,6 +32,17 @@
       "rangeStrategy": "bump"
     },
     {
+      "description": "MEDRE core and its adapter family requalify as one set; bundle their bumps into a single medre family PR instead of one PR per repository",
+      "matchDepNames": [
+        "jeremiah-k/medre",
+        "jeremiah-k/medre-adapter-matrix",
+        "jeremiah-k/medre-adapter-meshtastic",
+        "jeremiah-k/medre-adapter-lxmf",
+        "jeremiah-k/medre-adapter-meshcore"
+      ],
+      "groupName": "medre family"
+    },
+    {
       "description": "Trunk tool pins are refreshed by deliberate trunk upgrade rounds, not tracked as dependencies",
       "matchFileNames": [".trunk/trunk.yaml"],
       "enabled": false
@@ -51,6 +62,20 @@
     }
   },
   "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track the medre family source pins in the lock and both rig presets from the GitHub mains of their repositories, so one grouped update moves the lock and the presets together; the relay and the openHop core and repeater qualification pins sit outside the manager and move only with a requalification round",
+      "managerFilePatterns": [
+        "/^sources\\.lock\\.json$/",
+        "/^lab[/]presets[/]base\\.json$/",
+        "/^lab[/]presets[/]openhop-companion\\.json$/"
+      ],
+      "matchStrings": [
+        "\"url\": \"(?<packageName>https://github\\.com/(?<depName>jeremiah-k/(?:medre-adapter-(?:matrix|meshtastic|lxmf|meshcore)|medre)))\\.git\",\\s*\"ref\": \"(?<currentDigest>[0-9a-f]{40})\""
+      ],
+      "datasourceTemplate": "git-refs",
+      "currentValueTemplate": "main"
+    },
     {
       "customType": "regex",
       "description": "Track Trunk CLI, plugins and linters from their declared upstream package sources",
