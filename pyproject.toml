@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "medre-hardware-lab"
-version = "0.1.0.dev0"
+version = "0.3.0"
 description = "Shared Docker and physical-radio qualification lab for MEDRE"
 requires-python = ">=3.12"
 license = "MIT"
@@ -14,11 +14,11 @@ dependencies = []
 
 [project.optional-dependencies]
 hardware = [
-  "medre==0.1.0",
-  "medre-adapter-meshtastic==0.1.0",
-  "medre-adapter-lxmf==0.1.0",
+  "medre==0.3.0",
+  "medre-adapter-meshtastic==0.3.0",
+  "medre-adapter-lxmf==0.3.0",
 ]
-meshcore = ["medre-adapter-meshcore>=0.1.0,<0.2.0"]
+meshcore = ["medre-adapter-meshcore>=0.3.0,<0.4.0"]
 dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "PyYAML"]
 
 [project.scripts]
