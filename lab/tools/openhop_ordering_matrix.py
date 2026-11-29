@@ -16,7 +16,9 @@ or NOT RUN makes it 1 (--summary-only writes no case and exits 0).
   o1-older-persisted-newer-memory
       OLDER messages are persisted at the companion while NO client is
       attached.  NEWER messages then arrive while the store is locked
-      for 100 s - longer than the repeater's whole persist-retry budget
+      for the derived lock budget (the retry coverage plus the send
+      budget, see MEMORY_LOCK_SECONDS) - longer than the repeater's
+      whole persist-retry budget
       (a failed persist is retried every 1 s until 60 s after its first
       failure, then never again) - so every retry lands while the lock
       holds and the NEWER block stays in memory BY CONSTRUCTION.  The
@@ -46,7 +48,7 @@ or NOT RUN makes it 1 (--summary-only writes no case and exits 0).
 
   o4-older-memory-newer-persisted
       The roles of o1's two blocks are swapped: the OLDER messages
-      arrive under the 100 s store lock with NO client attached and
+      arrive under the derived lock budget with NO client attached and
       stay in memory BY CONSTRUCTION (the lock outlasts the repeater's
       whole persist-retry budget - a failed persist is retried every
       1 s until 60 s after its first failure, then never again - so
@@ -138,6 +140,7 @@ def merged_block_verdict(markers: list[str], blocks: list[str]) -> dict:
         arrivals.append({"block": block, "index": index, "marker": marker})
         positions.setdefault(block, []).append(position)
     cross_violations = 0
+    message_overtakes = 0
     for earlier, later in zip(blocks, blocks[1:]):
         earlier_positions = positions.get(earlier) or []
         later_positions = positions.get(later) or []
@@ -145,6 +148,14 @@ def merged_block_verdict(markers: list[str], blocks: list[str]) -> dict:
             continue
         if max(earlier_positions) > min(later_positions):
             cross_violations += 1
+            # The individual messages that overtook: a LATER-block
+            # message recorded before an EARLIER-block one.
+            message_overtakes += sum(
+                1
+                for later_position in later_positions
+                for earlier_position in earlier_positions
+                if later_position < earlier_position
+            )
     within_violations: list[str] = []
     highest: dict[str, int] = {}
     for arrival in arrivals:
@@ -162,7 +173,12 @@ def merged_block_verdict(markers: list[str], blocks: list[str]) -> dict:
         "arrivals": len(markers),
         "distinct": len(set(markers)),
         "duplicate_arrivals": duplicates,
+        # The cross-block count counts BLOCK PAIRS whose order broke, not
+        # the individual messages that overtook: one late NEWER message
+        # can overtake many OLDER ones but is one broken pair.
         "cross_block_violations": cross_violations,
+        "cross_block_pair_violations": cross_violations,
+        "message_overtakes": message_overtakes,
         "within_block_violations": within_violations,
         "arrival_sequence": arrivals,
     }
@@ -464,28 +480,50 @@ def persist_rejection_lines(
     return lines
 
 
-def rejection_attribution(rejection_lines: list[str], markers: set[str]) -> dict:
-    """Attribute the rejected persist attempts to THIS run's markers.
+def rejection_attribution(
+    rejection_lines: list[str], markers: set[str], in_flight_markers: set[str]
+) -> dict:
+    """Attribute the rejected persist attempts to THIS run's writes.
 
-    "A rejection happened" is not contention evidence: the rejection
-    must be the write of this run's message.  The repeater's rejection
-    line carries the rejected message's text, so a marker of this run
-    appearing in a rejection line is what makes the rejection
-    attributable.
+    "Some rejection happened in the window" is not contention evidence:
+    the rejection must be the write of THIS run's message.  Two forms
+    of evidence establish that, in order of strength:
+
+    * the rejection line carries the rejected message's text, so a
+      marker of this run appears in it; this names the rejected write
+      outright;
+    * the run's markers were in flight while the store was locked (they
+      were accepted and not persisted), and the store refused at least
+      that many writes inside the window.  The store refuses EVERY
+      write while it holds the EXCLUSIVE lock, so a run whose writes
+      were in flight in that window had its writes refused there too.
+
+    ``in_flight_markers`` are this run's markers that were accepted and
+    NOT on disk when the lock window was read.
     """
-    attributed: list[str] = []
-    attributed_markers: set[str] = set()
+    marker_attributed: set[str] = set()
+    attributed_lines: list[str] = []
     for line in rejection_lines:
         found = backlog.nonce_marker(line)
         if found is None or found not in markers:
             continue
-        attributed.append(line)
-        attributed_markers.add(found)
+        marker_attributed.add(found)
+        attributed_lines.append(line)
+    in_flight = set(in_flight_markers)
+    scope_attributed = bool(in_flight) and len(rejection_lines) >= len(in_flight)
     return {
         "rejections": len(rejection_lines),
-        "attributed_rejections": len(attributed),
-        "attributed_markers": sorted(attributed_markers),
-        "attributed_lines": attributed[:5],
+        "marker_attributed_markers": sorted(marker_attributed),
+        "marker_attributed_lines": attributed_lines[:5],
+        "in_flight_markers": sorted(in_flight),
+        "in_flight_count": len(in_flight),
+        "scope_attributed": scope_attributed,
+        "attributed": bool(marker_attributed) or scope_attributed,
+        "attribution_basis": (
+            "marker_in_rejection_line"
+            if marker_attributed
+            else ("run_scoped_window" if scope_attributed else "none")
+        ),
     }
 
 
@@ -504,11 +542,12 @@ def contention_premise_failure(
             "the peer accepted no message while the store was locked, so "
             "the contention premise was never exercised"
         )
-    if not attribution.get("attributed_rejections"):
+    if not attribution.get("attributed"):
         return (
             f"the locked store rejected {attribution.get('rejections', 0)} "
-            "companion persist attempt(s), but none of them carries a "
-            "marker of THIS run: the contention premise was never exercised"
+            "companion persist attempt(s) inside the lock window, but "
+            "none of them is attributable to THIS run's writes: the "
+            "contention premise was never exercised"
         )
     return None
 
@@ -546,6 +585,11 @@ class OrderingMatrix:
     def __init__(self, evidence_dir: Path, profile: str) -> None:
         self.dir = evidence_dir
         self.dir.mkdir(parents=True, exist_ok=True)
+        # The evidence holds this run's measurements and lives outside Git
+        # by repo policy: it must not be readable by another user.  The
+        # mode is set on the directory itself, because the umask only
+        # covers files created AFTER it is set.
+        self.dir.chmod(0o700)
         self.profile = profile
         self.results: list[dict] = []
 
@@ -719,7 +763,8 @@ class OrderingMatrix:
         """OLDER persisted block first, NEWER memory block second.
 
         The NEWER block is held in memory BY CONSTRUCTION: the store lock
-        (100 s) outlasts the repeater's whole persist-retry budget (a
+        (the derived lock budget) outlasts the repeater's whole
+        persist-retry budget (a
         failed persist is retried every 1 s until 60 s after its first
         failure, then never again), so every retry of the NEWER block
         lands while the lock still holds and nothing persists the block
@@ -875,8 +920,9 @@ class OrderingMatrix:
                 failures.append(f"{verdict['duplicate_arrivals']} duplicate arrivals")
             if verdict["cross_block_violations"]:
                 failures.append(
-                    f"{verdict['cross_block_violations']} NEWER message(s) overtook "
-                    "an OLDER persisted message"
+                    f"{verdict['message_overtakes']} NEWER message(s) overtook "
+                    f"an OLDER persisted message, in "
+                    f"{verdict['cross_block_pair_violations']} broken block pair(s)"
                 )
             if verdict["within_block_violations"]:
                 failures.append(
@@ -987,7 +1033,8 @@ class OrderingMatrix:
         """OLDER in-memory block first, NEWER persisted block second.
 
         The mirror of o1: the OLDER block is held in memory BY
-        CONSTRUCTION - it arrives while the store is locked for 100 s,
+        CONSTRUCTION - it arrives while the store is locked for the
+        derived lock budget,
         past the repeater's whole persist-retry budget (a failed persist
         is retried every 1 s until 60 s after its first failure, then
         never again), so every retry lands while the lock holds and
@@ -1153,7 +1200,7 @@ class OrderingMatrix:
                 failures.append(f"{verdict['duplicate_arrivals']} duplicate arrivals")
             if verdict["cross_block_violations"]:
                 failures.append(
-                    f"{verdict['cross_block_violations']} NEWER persisted message(s) "
+                    f"{verdict['message_overtakes']} NEWER persisted message(s) "
                     "overtook an OLDER in-memory message"
                 )
             if verdict["within_block_violations"]:
@@ -1445,9 +1492,13 @@ class OrderingMatrix:
             during_lock = self.markers_from_store(prefix, mine)
             served_while_locked = len(during_lock) if alive_at_accept else 0
             rows_while_locked, _ = self.repeater_queue(prefix)
-            persisted_while_locked, _ = backlog.count_nonce_rows(
-                rows_while_locked, only=mine
+            persisted_while_locked, persisted_markers_while_locked = (
+                backlog.count_nonce_rows(rows_while_locked, only=mine)
             )
+            # The run's writes that were in flight while the lock held:
+            # accepted by the companion and not on disk, so the store's
+            # refusal inside the window was one of these writes.
+            in_flight_markers = set(mine) - set(persisted_markers_while_locked)
             if lock_proc.poll() is not None:
                 served_while_locked = 0
             assert lock_proc.stdin is not None
@@ -1471,7 +1522,9 @@ class OrderingMatrix:
                 lock_started_wall,
                 lock_released_wall,
             )
-            attribution = rejection_attribution(rejection_lines, mine)
+            attribution = rejection_attribution(
+                rejection_lines, mine, in_flight_markers
+            )
             # After the lock lifts: nothing new may appear and nothing may
             # duplicate; everything accepted must have been delivered or
             # must still be preserved at the companion.

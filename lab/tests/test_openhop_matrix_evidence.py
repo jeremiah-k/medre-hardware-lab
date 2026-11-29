@@ -326,3 +326,46 @@ def test_a_lock_that_ended_early_contends_with_nothing():
     assert ordering.lock_child_failure(True, None)
     assert ordering.lock_child_failure(True, 1)
     assert ordering.lock_child_failure(True, 0) is None
+
+
+# ---------------------------------------------------------------------------
+# The evidence directories are private
+# ---------------------------------------------------------------------------
+
+
+def test_each_matrix_creates_a_private_evidence_directory(tmp_path):
+    """The evidence lives outside Git: another user must not read it."""
+    backlog = _load("openhop_backlog_matrix", "openhop_backlog_matrix.py")
+    for make in (
+        lambda path: backlog.Matrix(path, "openhop-bridge"),
+        lambda path: ordering.OrderingMatrix(path, "openhop-bridge"),
+        lambda path: fault.FaultMatrix(path),
+    ):
+        directory = tmp_path / "evidence"
+        make(directory)
+        assert directory.stat().st_mode & 0o777 == 0o700
+
+
+# ---------------------------------------------------------------------------
+# The block-pair count and the message-overtake count agree
+# ---------------------------------------------------------------------------
+
+
+def test_the_cross_block_count_names_the_pairs_and_the_messages():
+    """One late NEWER message can overtake many OLDER ones: one broken
+    block pair, several overtaking messages."""
+    verdict = ordering.merged_block_verdict(
+        ["p4o1a-0-aaaaaaaa", "p4o1a-1-bbbbbbbb", "p4o1b-0-cccccccc", "p4o1b-1-dddddddd"],
+        ["o1a", "o1b"],
+    )
+    assert verdict["cross_block_violations"] == 0
+    assert verdict["message_overtakes"] == 0
+    # The NEWER block arrives first: the pair order broke, and both of
+    # its messages overtook the two OLDER ones.
+    broken = ordering.merged_block_verdict(
+        ["p4o1b-0-cccccccc", "p4o1b-1-dddddddd", "p4o1a-0-aaaaaaaa", "p4o1a-1-bbbbbbbb"],
+        ["o1a", "o1b"],
+    )
+    assert broken["cross_block_pair_violations"] == 1
+    assert broken["cross_block_violations"] == 1
+    assert broken["message_overtakes"] == 4
