@@ -397,10 +397,12 @@ def drain_evidence_failure(evidence: dict | None) -> str | None:
     """Return why the recorded drain evidence does not close the case, or None.
 
     The evidence has to name every accepted marker and say what became
-    of it: delivered by the drain, still queued afterwards, or
-    quarantined.  A leftover that is neither delivered nor quarantined
-    is traffic this run left in the companion's queue, so the record is
-    not a proof that the case left the rig clean.
+    of it: delivered by the drain, or still queued afterwards.  A marker
+    that was neither delivered nor reported is traffic this run left in
+    the companion's queue without saying so.  A marker that is still
+    queued is accepted only when the record quarantines it: the record
+    names it, and every case counts only its own run's markers, so a
+    named leftover cannot be counted as a later case's backlog.
     """
     if not isinstance(evidence, dict):
         return "the case record carries no drain evidence"
@@ -410,16 +412,16 @@ def drain_evidence_failure(evidence: dict | None) -> str | None:
     accepted = set(evidence["accepted_markers"] or [])
     drained = set(evidence["drained_markers"] or [])
     remaining = set(evidence["remaining_after_drain"] or [])
-    if remaining and not evidence["quarantined"]:
-        return (
-            f"{len(remaining)} accepted marker(s) were still queued at the "
-            "companion after the drain and were not quarantined"
-        )
     unaccounted = accepted - drained - remaining
     if unaccounted:
         return (
             f"{len(unaccounted)} accepted marker(s) were neither drained "
             "nor reported as still queued"
+        )
+    if remaining and not evidence["quarantined"]:
+        return (
+            f"{len(remaining)} accepted marker(s) were still queued at the "
+            "companion after the drain and were not quarantined"
         )
     return None
 
@@ -435,11 +437,11 @@ def build_drain_evidence(
 
     The evidence names every marker the run accepted, which of them the
     drain delivered, and which were still queued afterwards.  Anything
-    still queued is quarantined: it is named here, and every later case
-    counts only its own run's markers, so a named leftover cannot be
-    counted as a later case's backlog.  ``quarantined`` says whether
-    that naming is what happened; a leftover that was not quarantined
-    is traffic this run left where a later case could find it.
+    still queued is quarantined by being named here: every case counts
+    only its own run's markers, so a named leftover cannot be counted
+    as a later case's backlog.  ``quarantined`` says whether that
+    naming happened; a leftover that was not quarantined is traffic
+    this run left where a later case could still find it.
     """
     accepted = sorted(accepted_markers)
     drained = sorted(drained_markers)
@@ -451,6 +453,11 @@ def build_drain_evidence(
         "drained_markers": drained,
         "remaining_after_drain": remaining,
         "quarantined": bool(remaining) if quarantined is None else quarantined,
+        "quarantine_note": (
+            "every leftover marker is named here, and every case counts "
+            "only its own run's markers, so a named leftover cannot be "
+            "counted as a later case's backlog"
+        ),
     }
 
 
@@ -492,29 +499,35 @@ def rejection_attribution(
     * the rejection line carries the rejected message's text, so a
       marker of this run appears in it; this names the rejected write
       outright;
-    * the run's markers were in flight while the store was locked (they
-      were accepted and not persisted), and the store refused at least
-      that many writes inside the window.  The store refuses EVERY
-      write while it holds the EXCLUSIVE lock, so a run whose writes
-      were in flight in that window had its writes refused there too.
+    * the run's writes were in flight while the store was locked (they
+      were accepted and not persisted), and the store refused a write
+      inside the window without refusing a write of another run.  The
+      store holds the EXCLUSIVE lock for the whole window and refuses
+      EVERY write while it holds it, so a run whose writes were in
+      flight in that window had its writes refused there too.
 
     ``in_flight_markers`` are this run's markers that were accepted and
     NOT on disk when the lock window was read.
     """
     marker_attributed: set[str] = set()
+    foreign_markers: set[str] = set()
     attributed_lines: list[str] = []
     for line in rejection_lines:
         found = backlog.nonce_marker(line)
-        if found is None or found not in markers:
+        if found is None:
             continue
-        marker_attributed.add(found)
-        attributed_lines.append(line)
+        if found in markers:
+            marker_attributed.add(found)
+            attributed_lines.append(line)
+        else:
+            foreign_markers.add(found)
     in_flight = set(in_flight_markers)
-    scope_attributed = bool(in_flight) and len(rejection_lines) >= len(in_flight)
+    scope_attributed = bool(in_flight) and bool(rejection_lines) and not foreign_markers
     return {
         "rejections": len(rejection_lines),
         "marker_attributed_markers": sorted(marker_attributed),
         "marker_attributed_lines": attributed_lines[:5],
+        "foreign_markers": sorted(foreign_markers),
         "in_flight_markers": sorted(in_flight),
         "in_flight_count": len(in_flight),
         "scope_attributed": scope_attributed,
