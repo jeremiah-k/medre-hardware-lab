@@ -26,6 +26,7 @@ current lock, and the lock may equal any saved preset's pins.
 from __future__ import annotations
 
 import hashlib
+import fcntl
 import importlib.util
 import json
 import os
@@ -173,7 +174,7 @@ def read_preset(root: Path, name: str) -> dict:
 
 def _read_preset_file(root: Path, path: Path) -> dict:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=rig.unique_json_object)
     except ValueError as exc:
         raise ValueError(f"{path}: invalid JSON ({exc})") from exc
     return validate_preset(root, data, path.stem)
@@ -319,6 +320,18 @@ def show_preset(root: Path, name: str) -> int:
 
 
 def load_preset(root: Path, name: str, *, up: bool = False, force: bool = False) -> int:
+    """Serialize preset publication and rollback within this checkout."""
+    lock = Path(root) / "lab/state/preset-selection.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with lock.open("a", encoding="utf-8") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("another preset selection is active") from exc
+        return _load_preset(root, name, up=up, force=force)
+
+
+def _load_preset(root: Path, name: str, *, up: bool = False, force: bool = False) -> int:
     """Switch the rig to a preset's recorded configuration.
 
     The pins come from the preset; everything else regenerates from them.

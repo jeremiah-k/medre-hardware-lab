@@ -28,6 +28,8 @@ comment header and anything before the first key) is preserved.
 from __future__ import annotations
 
 import re
+import os
+import tempfile
 import subprocess
 import sys
 from pathlib import Path
@@ -68,15 +70,7 @@ def render(preamble: list[str], blocks: list[tuple[str, list[str]]]) -> str:
     while out and not out[-1].strip():
         out.pop()
     for _, lines in blocks:
-        # The first line of a block is its key line and stays at column 0;
-        # the body lines are indented.
-        for index, line in enumerate(lines):
-            if not line.strip():
-                out.append("")
-            elif index == 0 or line.startswith((" ", "\t")):
-                out.append(line)
-            else:
-                out.append(INDENT + line)
+        out.extend(lines)
     return "\n".join(out).rstrip("\n") + "\n"
 
 
@@ -88,7 +82,13 @@ def read(path: Path) -> tuple[list[str], list[tuple[str, list[str]]]]:
 
 def write(path: Path, preamble: list[str], blocks: list[tuple[str, list[str]]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render(preamble, blocks), encoding="utf-8")
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(render(preamble, blocks))
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def set_section(path: Path, section: str, body: list[str]) -> None:
@@ -97,7 +97,8 @@ def set_section(path: Path, section: str, body: list[str]) -> None:
         raise ValueError(f"invalid section name {section!r}")
     preamble, blocks = read(path)
     blocks = [(key, lines) for key, lines in blocks if key != section]
-    blocks.append((section, [f"{section}:"] + body))
+    normalized = [line if not line.strip() or line.startswith((" ", "\t")) else INDENT + line for line in body]
+    blocks.append((section, [f"{section}:"] + normalized))
     write(path, preamble, blocks)
 
 

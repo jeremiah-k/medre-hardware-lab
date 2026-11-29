@@ -238,6 +238,8 @@ def assert_live_checkouts(lab_root: Path, revision: str) -> None:
                 raise ValueError(f"{key}: HEAD differs from qualification pin")
             if not is_committed_clean(checkout):
                 raise ValueError(f"{key}: tracked source is dirty")
+            if _git_bytes(checkout, "ls-files", "--others", "--", "src", "repeater").strip():
+                raise ValueError(f"{key}: untracked package files are not qualification inputs")
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValueError(f"{key}: cannot inspect qualification checkout") from exc
 

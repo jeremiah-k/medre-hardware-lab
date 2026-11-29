@@ -96,6 +96,7 @@ def record_case(evidence_dir: Path, name: str, verdict: str, log: str) -> Path |
 def complete(evidence_dir: Path, passed: list[str]) -> Path:
     """Seal the executed pass set only after the runner finishes successfully."""
     cases = case_summary.collect_cases(evidence_dir)
+    passed = sorted(set(passed))
     if not passed or sorted(passed) != sorted(case["case"] for case in cases):
         raise ValueError("completed pass set differs from recorded cases")
     if any(case["status"] != "PASS" for case in cases):

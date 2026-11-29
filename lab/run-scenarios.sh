@@ -122,6 +122,9 @@ for name in "${SELECTED[@]}"; do
 done
 BOUND=0
 if ((${#RUNNABLE[@]} > 0)); then
+    if [[ -n ${LAB_SOURCE_MANIFEST:-} ]]; then
+        python3 "${LAB_ROOT}/lab/check_source_mounts.py" "${LAB_SOURCE_MANIFEST}" --host-only --lock "${LAB_ROOT}/sources.lock.json" || exit 1
+    fi
 	mkdir -p "${EVIDENCE_DIR}"
 	if python3 "${LAB_ROOT}/lab/scenario_evidence.py" --bind "${EVIDENCE_DIR}" >/dev/null; then
 		BOUND=1

@@ -110,16 +110,17 @@ OPENHOP_MANIFEST = {
 SOURCE_URL_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+(?:\.git)?")
 
 
-def parse_lock(raw):
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("duplicate source lock key")
-            result[key] = value
-        return result
+def unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
 
-    data = json.loads(raw, object_pairs_hook=unique)
+
+def parse_lock(raw):
+    data = json.loads(raw, object_pairs_hook=unique_json_object)
     if not isinstance(data, dict) or set(data) != set(SOURCES):
         raise ValueError("source lock must name the Docker dependencies for both rigs")
     for name, entry in data.items():

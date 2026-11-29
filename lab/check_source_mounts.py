@@ -31,6 +31,10 @@ def check_source(entry: dict[str, str]) -> Path:
         raise ValueError(f"{source}: HEAD differs from qualification pin {revision}")
     if git(source, "status", "--porcelain", "--untracked-files=no"):
         raise ValueError(f"{source}: tracked files are modified")
+    # Include ignored files: package discovery and source bind mounts can read them.
+    extras = git(source, "ls-files", "--others", "--", "src", "repeater")
+    if extras:
+        raise ValueError(f"{source}: untracked package files are not qualification inputs")
     relative = Path(entry["file"])
     if relative.is_absolute() or ".." in relative.parts:
         raise ValueError("module file must stay inside its source checkout")
@@ -91,11 +95,20 @@ def main() -> None:
     mode.add_argument("--host-only", action="store_true")
     mode.add_argument("--openhop-bridge", action="store_true")
     mode.add_argument("--openhop-radio", action="store_true")
+    parser.add_argument("--lock", type=Path, help="require manifest entries to match this source lock")
     args = parser.parse_args()
     manifest = json.loads(args.manifest.read_text())
     if not isinstance(manifest, dict) or not manifest:
         raise SystemExit("source manifest must name the containers under qualification")
     try:
+        if args.lock:
+            pins = json.loads(args.lock.read_text(encoding="utf-8"))
+            checkout_root = args.lock.resolve().parent / "sources"
+            for entries in manifest.values():
+                for entry in entries:
+                    source = Path(entry["source"]).resolve()
+                    if source.parent != checkout_root or pins.get(source.name, {}).get("ref") != entry["ref"]:
+                        raise ValueError(f"{source}: manifest differs from the selected lock")
         if args.openhop_bridge or args.openhop_radio:
             repeaters = manifest["medre-lab-openhop-repeater"]
             selected = {
