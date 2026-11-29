@@ -56,6 +56,13 @@ done
 umask 077
 mkdir -p "${EVIDENCE_DIR}"
 chmod 0700 "${EVIDENCE_DIR}"
+# The recorded evidence names what the rig did: it must not be readable
+# by anyone but the operator who ran the check.
+EVIDENCE_MODE="$(stat -c '%a' "${EVIDENCE_DIR}")"
+if ((10#${EVIDENCE_MODE} & 0077)); then
+	echo "ERROR: the evidence directory ${EVIDENCE_DIR} is accessible to other users (mode ${EVIDENCE_MODE})" >&2
+	exit 1
+fi
 rm -f "${EVIDENCE_DIR}/verdict.json"
 
 COMPOSE=(docker compose -f "${LAB_COMPOSE_FILE:-${LAB_ROOT}/compose.yaml}" --profile openhop)

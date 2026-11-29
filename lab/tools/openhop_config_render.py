@@ -123,6 +123,14 @@ def provision(root: Path, mode: str) -> None:
             if placeholder not in text:
                 raise ValueError(f"{template}: missing placeholder {placeholder}")
             text = text.replace(placeholder, value)
+        # A credential field the template names but the generator does not
+        # know would reach the repeater as a literal placeholder.
+        remaining = sorted(set(re.findall(r"__[A-Z0-9_]+__", text)))
+        if remaining:
+            raise ValueError(
+                f"{template}: no credential for the placeholder(s) "
+                + ", ".join(remaining)
+            )
         private_write(target / output, text)
         grant(target / output)
 
