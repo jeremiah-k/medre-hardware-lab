@@ -28,7 +28,10 @@ def check_source(entry: dict[str, str]) -> Path:
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("qualification refs must be full lowercase commit SHAs")
     if git(source, "rev-parse", "HEAD") != revision:
-        raise ValueError(f"{source}: HEAD differs from qualification pin {revision}")
+        raise ValueError(
+            f"{source}: HEAD differs from qualification pin {revision}; "
+            f"run: medre-lab sources fetch"
+        )
     if git(source, "status", "--porcelain", "--untracked-files=no"):
         raise ValueError(f"{source}: tracked files are modified")
     # Include ignored files: package discovery and source bind mounts can read them.
