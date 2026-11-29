@@ -30,7 +30,12 @@ or NOT RUN makes it 1 (--summary-only writes no case and exits 0).
       accepted by the companion before the last backlog delivery was
       recorded at MEDRE, with a margin of at least 5 s (the FIFO queue
       makes live traffic overlap the drain in time, never in the
-      recorded order); ARRIVAL ORDER PRESERVED - no live marker recorded
+      recorded order).  The overlap is proved from the A SIDE: companion
+      A's own queue rows are sampled while the drain runs, and each live
+      marker must carry an observed A-side arrival stamp - the peer's
+      send acknowledgement proves only that companion B took the
+      packet, not that companion A admitted it; ARRIVAL ORDER
+      PRESERVED - no live marker recorded
       at MEDRE ahead of an older backlog marker, which would be
       out-of-order delivery.
 
@@ -84,8 +89,10 @@ import select
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -122,6 +129,14 @@ PROXY = "medre-lab-openhop-fault-proxy"
 PROXY_TRACE_ENV = "OPENHOP_FAULT_PROXY_TRACE"
 RELAY = "medre-lab-openhop-radio-relay"
 FAULT_STATE_DIR = LAB_ROOT / "lab/state/openhop-fault"
+
+# The removal outcomes the driver distinguishes.  A container that is
+# already gone is NOT an error - there was nothing to remove - while a
+# removal that fails or that targets the wrong container is.
+REMOVAL_ABSENT = "absent"
+REMOVAL_REMOVED = "removed"
+REMOVAL_FAILED = "failed"
+REMOVAL_REFUSED = "refused"
 
 # The full marker is p4<case>-<index>-<unique>: the case separates the
 # cases, the index gives the order, and the unique tail makes one message
@@ -271,6 +286,23 @@ def sent_markers(probe_result: dict) -> set[str]:
     markers: set[str] = set()
     for nonce in probe_result.get("nonces") or []:
         marker = nonce_marker(nonce)
+        if marker:
+            markers.add(marker)
+    return markers
+
+
+def accepted_markers(probe_result: dict) -> set[str]:
+    """Return the markers the peer got ACCEPTED, not the ones it attempted.
+
+    The probe records every nonce it tried, including one the companion
+    refused, so the attempted set would overstate the workload that
+    actually left the peer.
+    """
+    markers: set[str] = set()
+    for entry in probe_result.get("sends") or []:
+        if entry.get("accepted") is not True:
+            continue
+        marker = nonce_marker(entry.get("nonce") or "")
         if marker:
             markers.add(marker)
     return markers
@@ -510,6 +542,348 @@ def stamp_to_iso(stamp: float | None) -> str | None:
     return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(stamp))
 
 
+# The two stores stamp their rows differently: the repeater's companion
+# queue keeps ``created_at`` as a REAL epoch, MEDRE's canonical events
+# keep it as ISO text.  Both forms name the same instant, so the arrival
+# evidence from the two sides is comparable once parsed.
+def store_created_at_seconds(value: object) -> float | None:
+    """Return the epoch seconds of a store row's ``created_at``, or None.
+
+    The repeater's SQLite store keeps the column as a REAL epoch; MEDRE's
+    store keeps it as timezone-aware ISO text.  A row whose stamp cannot
+    be parsed is not evidence, so it yields None rather than a guess.
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return float(text)
+        except ValueError:
+            pass
+        return wall_timestamp(text)
+    return None
+
+
+def live_arrival_stamps(
+    rows: list[dict], markers: set[str] | None = None
+) -> dict[str, float]:
+    """Return the arrival stamp of each live marker seen in the A-side rows.
+
+    The rows are the companion A's OWN queue rows (the repeater store
+    snapshot, mode ``repeater``).  A row's ``created_at`` is the instant
+    companion A admitted the packet, which is exactly the evidence the
+    overlap proof needs: the peer's send acknowledgement only proves that
+    companion B took the packet, not that companion A admitted it.
+
+    ``markers`` restricts the result to the named markers, so a stale row
+    from an earlier run of the case cannot be counted as this run's
+    evidence; None accepts every marker the rows carry.
+    """
+    arrivals: dict[str, float] = {}
+    for row in rows:
+        marker = nonce_marker(row.get("text") or "")
+        if marker is None:
+            continue
+        if markers is not None and marker not in markers:
+            continue
+        stamp = store_created_at_seconds(row.get("created_at"))
+        if stamp is None:
+            continue
+        if marker not in arrivals or stamp < arrivals[marker]:
+            arrivals[marker] = stamp
+    return arrivals
+
+
+def merge_live_arrivals(
+    observed: dict[str, float], rows: list[dict], markers: set[str] | None = None
+) -> dict[str, float]:
+    """Fold one queue sample into the live markers' arrival evidence.
+
+    The FIRST observation of a marker is kept: a later sample of the same
+    row carries the same ``created_at``, and a re-delivered duplicate must
+    not move the arrival stamp of the packet that arrived first.
+    """
+    merged = dict(observed)
+    for marker, stamp in live_arrival_stamps(rows, markers).items():
+        if marker not in merged:
+            merged[marker] = stamp
+    return merged
+
+
+def missing_live_arrivals(markers: set[str], arrivals: dict[str, float]) -> list[str]:
+    """Return the live markers that carry NO A-side arrival evidence.
+
+    A marker without an A-side arrival stamp was never observed arriving
+    at companion A, so the overlap in time cannot be proven for it; the
+    caller must fail the case rather than shrink the counts.
+    """
+    return sorted(marker for marker in markers if marker not in arrivals)
+
+
+def live_evidence_failures(
+    live_markers: set[str], arrivals: dict[str, float]
+) -> list[str]:
+    """Fail when a live marker has no A-side arrival evidence.
+
+    The overlap in time is a claim about what companion A admitted.  A
+    live marker the companion's own queue never showed arriving makes the
+    claim unprovable, so the case fails with the missing markers named
+    rather than shrinking the counts it judged.
+    """
+    missing = missing_live_arrivals(live_markers, arrivals)
+    if not missing:
+        return []
+    return [
+        f"{len(missing)} live marker(s) have no A-side arrival evidence at "
+        f"companion A ({', '.join(missing[:5])}): the overlap in time "
+        "cannot be proven"
+    ]
+
+
+def live_workload_failures(
+    *, requested: int, accepted: int, reported_markers: int
+) -> list[str]:
+    """Fail when the peer did not carry the whole REQUESTED live workload.
+
+    The requested workload is the contract: a peer that accepted fewer
+    sends than it was asked to send is a defect of the run, not a smaller
+    workload that may pass.
+    """
+    failures: list[str] = []
+    if accepted != requested:
+        failures.append(
+            f"the peer accepted {accepted} of the requested {requested} live sends"
+        )
+    if reported_markers != requested:
+        failures.append(
+            f"the peer reported {reported_markers} of the requested "
+            f"{requested} live markers"
+        )
+    return failures
+
+
+def drain_judgement(
+    *,
+    drained: bool,
+    delivered_distinct: int,
+    expected_distinct: int,
+    bound_s: float,
+    duplicate_arrivals: int = 0,
+) -> dict:
+    """Judge whether the duplicate count may be trusted yet.
+
+    The duplicate count is only conclusive once the drain has FINISHED:
+    a snapshot taken while the drain is still running misses a duplicate
+    that arrives late, and a case that passed on it would have certified
+    an incomplete observation.  When the drain did not finish within its
+    bound the duplicate judgement is NOT RUN, and the measured counts are
+    reported so the gap is visible.
+    """
+    if not drained:
+        return {
+            "drain_finished": False,
+            "duplicate_judgement": "NOT RUN",
+            "reason": (
+                f"the drain did not finish within its {bound_s:.0f} s bound "
+                f"({delivered_distinct} of {expected_distinct} messages were "
+                "recorded), so the duplicate judgement was not made"
+            ),
+        }
+    return {
+        "drain_finished": True,
+        "duplicate_judgement": "PASS" if not duplicate_arrivals else "FAIL",
+        "reason": None,
+    }
+
+
+def removal_decision(
+    *,
+    expected_name: str,
+    inspected: dict | None,
+    expected_id: str | None = None,
+    require_run_marker: bool = False,
+) -> dict:
+    """Decide whether a container may be removed, and classify the outcome.
+
+    ``inspected`` is the container's ``docker inspect`` payload, or None
+    when the container does not exist.  A container that is absent is not
+    an error - there is nothing to remove.  A container that IS there may
+    only be removed when it is the expected one:
+
+    * its name must match the name the driver knows;
+    * when the driver recorded the id of the container it started, the
+      container must still be that one - a container that took the name
+      afterwards is not ours to remove;
+    * when ``require_run_marker`` is set, the driver must have started
+      the container itself.  A container this run did not create is
+      refused, never removed.
+
+    Anything else is refused and reported.
+    """
+    if inspected is None:
+        return {"outcome": REMOVAL_ABSENT, "allowed": True, "reason": None}
+    name = str(inspected.get("Name") or "").lstrip("/")
+    if name != expected_name:
+        return {
+            "outcome": REMOVAL_REFUSED,
+            "allowed": False,
+            "reason": (
+                f"the container found under that name is {name!r}, not "
+                f"{expected_name!r}"
+            ),
+        }
+    if require_run_marker and expected_id is None:
+        return {
+            "outcome": REMOVAL_REFUSED,
+            "allowed": False,
+            "reason": "this run did not create it",
+        }
+    if expected_id is not None and str(inspected.get("Id") or "") != expected_id:
+        return {
+            "outcome": REMOVAL_REFUSED,
+            "allowed": False,
+            "reason": (
+                f"the container {expected_name!r} is not the one this run "
+                "created"
+            ),
+        }
+    return {"outcome": REMOVAL_REMOVED, "allowed": True, "reason": None}
+
+
+def removal_result(*, existed: bool, remove_rc: int, remove_stderr: str = "") -> str:
+    """Classify the outcome of the removal command itself.
+
+    A container that vanished between the check and the removal is
+    absent - nothing to remove - while any other non-zero exit is a
+    failed removal that must be reported.
+    """
+    if remove_rc == 0:
+        return REMOVAL_REMOVED
+    if "No such container" in remove_stderr:
+        return REMOVAL_ABSENT
+    if not existed:
+        return REMOVAL_ABSENT
+    return REMOVAL_FAILED
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Replace a file's contents atomically.
+
+    The bridge config is read by a running container, so a half-written
+    config could be observed as a truncated file.  The replacement text
+    goes to a temporary file in the SAME directory and is moved into place
+    with ``os.replace``, which is atomic within a filesystem: a reader
+    sees either the old file or the new one, never a partial write.
+    """
+    directory = path.parent
+    try:
+        mode = path.stat().st_mode & 0o777
+    except OSError:
+        mode = 0o644
+    handle = tempfile.NamedTemporaryFile(
+        "w",
+        encoding="utf-8",
+        dir=directory,
+        prefix=path.name + ".",
+        suffix=".tmp",
+        delete=False,
+    )
+    try:
+        with handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(handle.name, mode)
+        os.replace(handle.name, path)
+    except BaseException:
+        try:
+            os.unlink(handle.name)
+        except OSError:
+            pass
+        raise
+
+
+def collect_cleanup_failures(
+    duties: list[tuple[str, Callable[[], None]]],
+) -> list[str]:
+    """Run every cleanup duty and collect the failures.
+
+    Each duty runs on its own: a duty that raises is recorded and the
+    remaining duties still run, so one broken step cannot leave the rig
+    half-restored.  The failures come back together so the caller can
+    report them as one set.
+    """
+    failures: list[str] = []
+    for label, duty in duties:
+        try:
+            duty()
+        except Exception as exc:  # noqa: BLE001 - every duty must be attempted
+            failures.append(f"{label}: {type(exc).__name__}: {exc}")
+    return failures
+
+
+class CaseNotRun(Exception):
+    """Raised when a case cannot measure what it must measure.
+
+    The case's own cleanup still runs, and the reason is recorded as a
+    NOT RUN verdict rather than a FAIL: a case that never got to measure
+    the defect has not measured a defect.
+    """
+
+    def __init__(self, reason: str, extra: dict | None = None) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.extra = extra or {}
+
+
+class LiveArrivalSampler:
+    """Sample the companion's own queue rows while the drain is running.
+
+    The repeater deletes a row as soon as the client takes it, so the
+    arrival evidence exists only WHILE the drain runs: the sampler has to
+    look during the drain window, and it keeps the FIRST stamp it saw
+    for each marker.  Sampling once at the end would miss every row the
+    drain already consumed.
+    """
+
+    def __init__(
+        self, read_rows: Callable[[], list[dict]], interval: float = 2.0
+    ) -> None:
+        self._read_rows = read_rows
+        self._interval = interval
+        self._lock = threading.Lock()
+        self._arrivals: dict[str, float] = {}
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            try:
+                rows = self._read_rows()
+            except Exception:  # noqa: BLE001 - a failed sample is retried
+                rows = []
+            with self._lock:
+                self._arrivals = merge_live_arrivals(self._arrivals, rows)
+            self._stop.wait(self._interval)
+
+    def stop(self) -> dict[str, float]:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=60)
+            self._thread = None
+        with self._lock:
+            return dict(self._arrivals)
+
+
 def backlog_live_overlap_report(
     backlog_arrival_stamps: list[float],
     live_accepted_stamps: list[float],
@@ -519,11 +893,16 @@ def backlog_live_overlap_report(
     The companion queue is first-in, first-out and the repeater serves the
     lowest outstanding arrival first, so live traffic that overlaps a
     backlog drain overlaps it IN TIME, not in the recorded order: a live
-    message accepted while the drain is still delivering is delivered
-    AFTER the backlog, in arrival order.  The proof is therefore a
-    timestamp fact - at least one live send was accepted by the companion
-    (the peer's ``finished_at``) before the last backlog delivery was
-    recorded at MEDRE.
+    message admitted by companion A while the drain is still delivering is
+    delivered AFTER the backlog, in arrival order.  The proof is therefore
+    a timestamp fact - at least one live packet was ADMITTED BY COMPANION
+    A (its own queue row's ``created_at``) before the last backlog
+    delivery was recorded at MEDRE.
+
+    The stamps passed in are therefore A-side arrival stamps; the peer's
+    send acknowledgement is recorded as information only, because it
+    attests that companion B took the packet, not that companion A
+    admitted it.
     """
     last_backlog = max(backlog_arrival_stamps) if backlog_arrival_stamps else None
     first_live = min(live_accepted_stamps) if live_accepted_stamps else None
@@ -602,12 +981,15 @@ def backlog_with_live_failures(
 
     * accounting - every backlog and live message delivered exactly once,
       zero duplicates;
-    * OVERLAP IN TIME - at least one live message was accepted by the
-      companion (the peer's ``finished_at``) BEFORE the last backlog
-      message was delivered at MEDRE, with a MARGIN of at least 5 s
+    * OVERLAP IN TIME - at least one live message was ACCEPTED BY
+      COMPANION A (the A-side arrival stamps taken from companion A's own
+      queue rows) BEFORE the last backlog message was delivered at MEDRE,
+      with a MARGIN of at least 5 s
       (``overlap_seconds = last_backlog_arrival - first_live_accepted``).
       "Live traffic overlapping the drain" means overlap in time, not in
-      the recorded order;
+      the recorded order.  The stamps are the A-side admission evidence:
+      the peer's send acknowledgement proves only that companion B took
+      the packet, not that companion A admitted it;
     * ARRIVAL ORDER PRESERVED - no live marker is recorded at MEDRE
       before the last backlog marker: a live message delivered ahead of
       an older backlog message is out-of-order delivery, a defect, not a
@@ -839,8 +1221,8 @@ def peer_send(
     return data
 
 
-def state_in(container: str, mode: str, needle: str = "") -> dict:
-    """Read a store snapshot from inside a container (read-only)."""
+def copy_snapshot_reader(container: str) -> None:
+    """Copy the snapshot reader into a container (read-only usage)."""
     rc, _, _ = run(
         [
             "docker",
@@ -851,6 +1233,18 @@ def state_in(container: str, mode: str, needle: str = "") -> dict:
     )
     if rc:
         raise RuntimeError(f"could not copy the snapshot reader into {container}")
+
+
+def state_in(
+    container: str, mode: str, needle: str = "", prepared: bool = False
+) -> dict:
+    """Read a store snapshot from inside a container (read-only).
+
+    ``prepared`` skips the copy of the reader into the container: a caller
+    that reads the same container repeatedly copies it once.
+    """
+    if not prepared:
+        copy_snapshot_reader(container)
     cmd = [
         "docker",
         "exec",
@@ -874,12 +1268,39 @@ def state_in(container: str, mode: str, needle: str = "") -> dict:
     return snapshot
 
 
+class RepeaterRowReader:
+    """Read a repeater's queue rows repeatedly, cheaply.
+
+    The reader script is copied into the container ONCE: the sampler
+    polls the companion's queue every couple of seconds while the drain
+    runs, and a copy per poll would cost more than the read itself.
+    """
+
+    def __init__(self, container: str) -> None:
+        self.container = container
+        self._prepared = False
+
+    def read(self, needle: str = "") -> list[dict]:
+        """Return the repeater's queue rows carrying the needle."""
+        if not self._prepared:
+            copy_snapshot_reader(self.container)
+            self._prepared = True
+        snapshot = state_in(
+            self.container, "repeater", needle, prepared=True
+        )
+        return snapshot.get("companion_messages") or []
+
+
 class Matrix:
     def __init__(self, evidence_dir: Path, profile: str) -> None:
         self.dir = evidence_dir
         self.dir.mkdir(parents=True, exist_ok=True)
         self.profile = profile
         self.results: list[dict] = []
+        # The containers this run started, by name and container id.  A
+        # removal is only allowed for the container the run owns, so a
+        # container that merely borrowed the name is refused.
+        self.owned_containers: dict[str, str] = {}
 
     def write(self, name: str, payload: dict) -> None:
         payload.setdefault("label", "protocol-simulated")
@@ -893,6 +1314,42 @@ class Matrix:
                 "evidence": str(path),
             }
         )
+
+    def write_case(self, name: str, payload: dict) -> None:
+        """Write a case verdict, honouring an explicit NOT RUN status.
+
+        A case that could not measure what it must measure is NOT RUN,
+        while a case that measured a defect is FAIL.  The two are
+        different verdicts, so the status travels with the payload.
+        """
+        self.write(name, payload)
+        if payload.get("status") == "NOT RUN":
+            self.results[-1]["status"] = "NOT RUN"
+
+    def amend_case(self, name: str, extra: dict) -> None:
+        """Fold a late finding into the case's own evidence file.
+
+        A cleanup failure is discovered after the case wrote its
+        measurement, and the measurement must not be lost: the finding
+        is merged into the file the case already wrote.
+        """
+        path = self.dir / f"{name}.json"
+        payload: dict = {}
+        if path.exists():
+            try:
+                payload = json.loads(path.read_text())
+            except ValueError:
+                payload = {}
+        payload.setdefault("case", name)
+        payload.update(extra)
+        payload["pass"] = False
+        payload["status"] = "FAIL"
+        path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        for row in self.results:
+            if row["case"] == name:
+                row["status"] = "FAIL"
+                return
+        self.results.append({"case": name, "status": "FAIL", "evidence": str(path)})
 
     def not_run(self, name: str, reason: str, extra: dict | None = None) -> None:
         payload = {"case": name, "pass": False, "status": "NOT RUN", "reason": reason}
@@ -977,11 +1434,127 @@ class Matrix:
     # The killed-with-one-in-flight case needs the link held while one
     # popped message is outstanding, which only the fault splice can do.
     # The helpers mirror the fault matrix driver's proven rig pattern.
-    def remove_fault_medre(self) -> None:
-        run(["docker", "rm", "-f", MEDRE_FAULT], timeout=180)
+    def container_identity(self, name: str) -> dict | None:
+        """Return the container's inspect payload, or None when absent.
 
-    def remove_splice(self) -> None:
-        run(["docker", "rm", "-f", PROXY], timeout=120)
+        The payload names the container Docker actually resolved for that
+        name, so a removal can check that it is about to remove the
+        container it means to remove.
+        """
+        rc, out, _ = run(["docker", "inspect", "--type", "container", name], timeout=60)
+        if rc:
+            return None
+        try:
+            payload = json.loads(out)
+        except ValueError:
+            return None
+        if not isinstance(payload, list) or not payload:
+            return None
+        return payload[0]
+
+    def remove_container(
+        self,
+        name: str,
+        *,
+        expected_id: str | None = None,
+        require_owned: bool = False,
+    ) -> str:
+        """Remove a container this driver owns and classify the outcome.
+
+        The removal is ATTRIBUTED: the container that Docker resolves for
+        the name must be the expected one, and - where the driver has to
+        be sure the container belongs to THIS run - it must be the
+        container this run recorded when it started it.  Anything else is
+        refused and reported rather than removed.
+
+        The outcome is one of:
+
+        * ``REMOVAL_ABSENT`` - the container was already gone, so there
+          was nothing to remove.  That is NOT an error;
+        * ``REMOVAL_REMOVED`` - the container was removed;
+        * ``REMOVAL_FAILED`` - the removal itself failed, which is
+          reported, never ignored.
+        """
+        inspected = self.container_identity(name)
+        decision = removal_decision(
+            expected_name=name,
+            inspected=inspected,
+            expected_id=expected_id,
+            require_run_marker=require_owned,
+        )
+        if not decision["allowed"]:
+            raise RuntimeError(
+                f"refusing to remove {name}: {decision['reason']}"
+            )
+        if decision["outcome"] == REMOVAL_ABSENT:
+            return REMOVAL_ABSENT
+        rc, _out, err = run(["docker", "rm", "-f", name], timeout=180)
+        outcome = removal_result(
+            existed=True, remove_rc=rc, remove_stderr=err
+        )
+        if outcome == REMOVAL_FAILED:
+            raise RuntimeError(f"could not remove {name} (exit {rc}): {err.strip()}")
+        self.owned_containers.pop(name, None)
+        return outcome
+
+    def remove_fault_medre(self) -> str:
+        """Remove the fault MEDRE container this run started.
+
+        The fault MEDRE is created by compose, so the marker that it was
+        created by THIS run is the container id this run recorded when it
+        started it.  A container that merely carries the name - a leftover
+        of an earlier run, or one that took the name afterwards - is
+        refused rather than removed.
+        """
+        return self.remove_container(
+            MEDRE_FAULT,
+            expected_id=self.owned_containers.get(MEDRE_FAULT),
+            require_owned=True,
+        )
+
+    def remove_splice(self) -> str:
+        """Remove the fault splice this run started.
+
+        The splice is the driver's own container under its known name.
+        When this run started the splice itself, the container id it
+        recorded identifies it, so a container that took the name
+        afterwards is refused rather than removed.
+        """
+        return self.remove_container(
+            PROXY, expected_id=self.owned_containers.get(PROXY)
+        )
+
+    def remove_stale_fault_medre(self) -> str:
+        """Remove a fault MEDRE container this run did NOT start.
+
+        A leftover of an earlier run must not hold companion A's single
+        client slot, but the driver's own removal refuses a container it
+        did not create.  Compose owns the service, so compose removes it:
+        the removal is attributed by compose's own project and service
+        labels instead of by a bare container name.
+        """
+        if self.container_identity(MEDRE_FAULT) is None:
+            return REMOVAL_ABSENT
+        rc, _out, err = run(
+            [
+                "docker",
+                "compose",
+                "--profile",
+                "openhop-bridge",
+                "--profile",
+                "openhop-fault",
+                "rm",
+                "-s",
+                "-f",
+                "medre-openhop-fault",
+            ],
+            timeout=180,
+        )
+        if rc:
+            raise RuntimeError(
+                f"could not remove the stale fault MEDRE (exit {rc}): {err.strip()}"
+            )
+        return REMOVAL_REMOVED
 
     def start_splice(self, fault: dict) -> None:
         """Start the fault splice with THIS case's fault arguments.
@@ -995,6 +1568,9 @@ class Matrix:
         """
         FAULT_STATE_DIR.mkdir(parents=True, exist_ok=True)
         write_fault(FAULT_STATE_DIR / "fault.json", fault)
+        # The pre-clean removes whatever holds the splice's name, so the
+        # id this run recorded (if any) no longer describes it.
+        self.owned_containers.pop(PROXY, None)
         self.remove_splice()
         run(
             [
@@ -1038,17 +1614,23 @@ class Matrix:
             ],
             timeout=300,
         )
+        inspected = self.container_identity(PROXY)
+        if inspected is not None:
+            self.owned_containers[PROXY] = str(inspected.get("Id") or "")
 
     def start_fault_medre(self) -> bool:
         """Start the MEDRE instance whose meshcore peer is the splice.
 
         The fault MEDRE mounts lab/state/config, so its config template
-        has to be generated there first.
+        has to be generated there first.  Any container already holding
+        the name is removed first, so the container compose creates IS the
+        one this run created - which is what the later removal checks.
         """
         target = LAB_ROOT / "lab/state/config/medre-openhop-fault.yaml"
         source = LAB_ROOT / "lab/config/medre-openhop-fault.yaml"
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        atomic_write_text(target, source.read_text(encoding="utf-8"))
+        self.remove_stale_fault_medre()
         run(
             [
                 "docker",
@@ -1064,6 +1646,10 @@ class Matrix:
             ],
             timeout=300,
         )
+        inspected = self.container_identity(MEDRE_FAULT)
+        if inspected is None:
+            raise RuntimeError("the fault MEDRE container did not start")
+        self.owned_containers[MEDRE_FAULT] = str(inspected.get("Id") or "")
         return self.wait_for(lambda: container_running(MEDRE_FAULT), 90, interval=2.0)
 
     # -- cases -----------------------------------------------------------
@@ -1103,7 +1689,10 @@ class Matrix:
             persisted_report = ordering_report(persisted_indices)
             checked_docker("start", MEDRE_BRIDGE)
             self.wait_for(lambda: container_running(MEDRE_BRIDGE), 90)
-            self.wait_for(
+            # The drain wait is bounded and its result is OBSERVED: a
+            # duplicate count read from a snapshot taken while the drain
+            # was still running would miss a late duplicate.
+            drained = self.wait_for(
                 lambda: len(self.medre_events(prefix, only=mine)) >= persisted_count,
                 timeout=180,
                 interval=3.0,
@@ -1120,6 +1709,15 @@ class Matrix:
             report = ordering_report(markers)
             a_rx_after = container_logs(REPEATER_A).count("RX GRP_TXT")
             failures: list[str] = []
+            judgement = drain_judgement(
+                drained=drained,
+                delivered_distinct=report["distinct"],
+                expected_distinct=persisted_count,
+                bound_s=180.0,
+                duplicate_arrivals=report["duplicate_arrivals"],
+            )
+            if not judgement["drain_finished"]:
+                failures.append(judgement["reason"])
             if send.get("pass") is not True or accepted != count or len(mine) != count:
                 failures.append(
                     "the peer did not accept the complete requested workload"
@@ -1159,6 +1757,8 @@ class Matrix:
                     "persisted_report": persisted_report,
                     "drained_at_medre": report["arrivals"],
                     "drain_report": report,
+                    "drain_finished": judgement["drain_finished"],
+                    "duplicate_judgement": judgement["duplicate_judgement"],
                     "missing_nonce_indices": missing_indices(
                         markers, sent_markers(send)
                     ),
@@ -1202,29 +1802,26 @@ class Matrix:
         splice_up = False
         config_backup = None
         live_sender: PeerSender | None = None
+        sampler: LiveArrivalSampler | None = None
+        payload: dict = {}
         try:
             if not container_running(MEDRE_BRIDGE):
-                self.not_run(name, "the MEDRE bridge container is not running")
-                return
+                raise CaseNotRun("the MEDRE bridge container is not running")
             restore_bridge = True
             checked_docker("stop", MEDRE_BRIDGE)
             pre = self.preconditions(
                 "MEDRE stopped, so companion A has no client attached"
             )
             if not pre["medre_stopped"]:
-                self.not_run(
-                    name,
+                raise CaseNotRun(
                     "MEDRE did not stop, so no backlog could form",
                     {"preconditions": pre},
                 )
-                return
             if not pre["companion_a_client_free"]:
-                self.not_run(
-                    name,
+                raise CaseNotRun(
                     "companion A still had a client attached, so no backlog could form",
                     {"preconditions": pre},
                 )
-                return
             back_send = peer_send(self.profile, backlog, back_prefix, settle=3.0)
             back_markers = sent_markers(back_send)
             rows, _ = self.repeater_queue(REPEATER_A, back_prefix)
@@ -1234,20 +1831,17 @@ class Matrix:
             # Wire the client link through the splice BEFORE MEDRE starts:
             # the client resolves the peer's name once, at connect time.
             self.start_splice({"delay_ms": delay_ms})
-            if not self.wait_for(lambda: container_running(PROXY), 60, interval=1.0):
-                self.not_run(name, "the fault splice did not start")
-                return
             splice_up = True
+            if not self.wait_for(lambda: container_running(PROXY), 60, interval=1.0):
+                raise CaseNotRun("the fault splice did not start")
             config_backup = bridge_config.read_text(encoding="utf-8")
             patched = point_bridge_config_at_splice(config_backup)
             if patched == config_backup:
-                self.not_run(
-                    name,
+                raise CaseNotRun(
                     "the bridge config's meshcore block did not match; the "
-                    "splice link could not be wired",
+                    "splice link could not be wired"
                 )
-                return
-            bridge_config.write_text(patched, encoding="utf-8")
+            atomic_write_text(bridge_config, patched)
             checked_docker("start", MEDRE_BRIDGE)
             self.wait_for(lambda: container_running(MEDRE_BRIDGE), 90)
             # The live batch must OVERLAP the drain in time: it starts at the
@@ -1258,9 +1852,25 @@ class Matrix:
             # asserts.
             live_armed_at = None
             deadline = time.monotonic() + 600
+            # The A-SIDE arrival evidence: repeater A's OWN queue rows are
+            # sampled WHILE the drain runs, because the repeater deletes a
+            # row as soon as the client takes it.  A single snapshot at the
+            # end would miss every live row the drain already consumed, and
+            # the peer send acknowledgement only proves that companion B
+            # took the packet - not that companion A admitted it.
+            #
+            # The sampler is armed BEFORE the live batch goes out: a live
+            # packet that reached companion A before the first sample
+            # would have no evidence at all.
+            queue_reader = RepeaterRowReader(REPEATER_A)
+            sampler = LiveArrivalSampler(
+                lambda: queue_reader.read(live_prefix),
+                interval=2.0,
+            )
             while time.monotonic() < deadline:
                 if len(self.medre_events(back_prefix, only=back_markers)) > 0:
                     live_armed_at = time.time()
+                    sampler.start()
                     live_sender = PeerSender()
                     live_sender.start(
                         peer_send_command(
@@ -1270,14 +1880,14 @@ class Matrix:
                     break
                 time.sleep(0.5)
             if live_sender is None:
-                self.not_run(
-                    name,
+                raise CaseNotRun(
                     "no backlog delivery was observed at MEDRE; no live "
-                    "traffic to overlap the drain with",
+                    "traffic to overlap the drain with"
                 )
-                return
-            # The backlog keeps draining while the live batch sends.
-            self.wait_for(
+            # The backlog keeps draining while the live batch sends.  The
+            # wait is bounded and its result is OBSERVED: the duplicate
+            # judgement may only be a PASS on a drain that finished.
+            backlog_drained = self.wait_for(
                 lambda: len(self.medre_events(back_prefix, only=back_markers))
                 >= persisted_count,
                 timeout=300,
@@ -1287,20 +1897,53 @@ class Matrix:
             # or the delivery waits and the recorded order would miss the
             # batch's late messages.
             live_send = live_sender.collect(timeout=600)
-            live_markers_sent = sent_markers(live_send)
-            self.wait_for(
+            # The ACCEPTED markers are the workload that had to arrive:
+            # a marker the peer never got accepted was never on the air.
+            live_markers_sent = accepted_markers(live_send)
+            live_accepted = int(live_send.get("accepted_count") or 0)
+            # The whole drain - backlog AND live - must finish before the
+            # arrival snapshot is judged: a snapshot taken while the drain
+            # still runs can miss a duplicate that arrives later.
+            live_drained = self.wait_for(
                 lambda: len(self.medre_events(back_prefix, only=back_markers))
                 + len(self.medre_events(live_prefix, only=live_markers_sent))
-                >= persisted_count + int(live_send.get("accepted_count") or 0),
+                >= persisted_count + live_accepted,
                 timeout=180,
                 interval=3.0,
             )
-            if live_send.get("pass") is not True or len(live_markers_sent) != live:
-                self.not_run(name, "the peer did not accept the complete live batch")
-                return
-            # One combined snapshot keeps the recorded arrival order across
-            # both kinds. The store returns SQLite insertion order, so two
-            # separately-ordered reads would not establish a merged order.
+            drained = backlog_drained and live_drained
+            live_arrivals = sampler.stop()
+            sampler = None
+            # The REQUESTED workload is the contract: the case expects every
+            # requested live message to arrive, so a peer that accepted
+            # fewer than it was asked to send is a FAILURE of the case, not
+            # a smaller workload that quietly passes.
+            expected_distinct = backlog + live
+            failures: list[str] = []
+            if live_send.get("pass") is not True:
+                failures.append("the peer did not accept the complete live batch")
+            failures += live_workload_failures(
+                requested=live,
+                accepted=live_accepted,
+                reported_markers=len(live_markers_sent),
+            )
+            # Every live marker must carry an A-SIDE arrival stamp.  A
+            # marker without one was never observed arriving at companion A,
+            # so the overlap in time cannot be proven for it.
+            failures += live_evidence_failures(live_markers_sent, live_arrivals)
+            missing = missing_live_arrivals(live_markers_sent, live_arrivals)
+            if (
+                back_send.get("pass") is not True
+                or len(back_markers) != backlog
+                or persisted_count != backlog
+                or set(persisted_markers) != back_markers
+            ):
+                failures.append(
+                    "the case needs a full persisted backlog before MEDRE starts"
+                )
+            # The backlog's arrival stamps at MEDRE and the live markers'
+            # A-SIDE arrival stamps are the overlap evidence.  The peer's
+            # send acknowledgement is recorded as information only.
             mine = back_markers | live_markers_sent
             events = self.medre_events("p4c2", only=mine)
             markers = [
@@ -1326,110 +1969,175 @@ class Matrix:
                 if nonce_marker(json.dumps(event, sort_keys=True)) in back_markers
                 and (stamp := wall_timestamp(event.get("created_at"))) is not None
             ]
-            live_accepted_stamps = [
+            live_a_side_stamps = [
+                live_arrivals[marker]
+                for marker in sorted(live_markers_sent)
+                if marker in live_arrivals
+            ]
+            peer_send_stamps = [
                 stamp
                 for entry in live_send.get("sends") or []
                 if entry.get("accepted") is True
                 and (stamp := wall_timestamp(entry.get("finished_at"))) is not None
             ]
             overlap = backlog_live_overlap_report(
-                backlog_arrival_stamps, live_accepted_stamps
+                backlog_arrival_stamps, live_a_side_stamps
             )
             order = backlog_live_order_report(markers, back_markers, live_markers_sent)
-            failures: list[str] = []
-            if (
-                back_send.get("pass") is not True
-                or len(back_markers) != backlog
-                or persisted_count != backlog
-                or set(persisted_markers) != back_markers
-            ):
-                failures.append(
-                    "the case needs a full persisted backlog before MEDRE starts"
-                )
             failures += backlog_with_live_failures(
                 delivered_distinct=report["distinct"],
-                expected_distinct=persisted_count
-                + int(live_send.get("accepted_count") or 0),
+                expected_distinct=expected_distinct,
                 duplicate_arrivals=report["duplicate_arrivals"],
                 arrival_order=markers,
                 backlog_markers=back_markers,
                 live_markers=live_markers_sent,
                 backlog_arrival_stamps=backlog_arrival_stamps,
-                live_accepted_stamps=live_accepted_stamps,
+                live_accepted_stamps=live_a_side_stamps,
             )
-            self.write(
-                name,
-                {
-                    "case": name,
-                    "pass": not failures,
-                    "failures": failures,
-                    "preconditions": pre,
-                    "verdict_rule": (
-                        "backlog-with-live verdict, three fail-closed "
-                        "conditions: every backlog and live message delivered "
-                        "exactly once with zero duplicates; OVERLAP IN TIME - "
-                        "at least one live message accepted by the companion "
-                        "(the peer's finished_at) before the last backlog "
-                        "message was delivered at MEDRE, with a margin of at "
-                        "least 5 s (overlap_seconds = last backlog arrival "
-                        "minus first live acceptance), because the FIFO "
-                        "companion queue makes live traffic overlap the drain "
-                        "in time, never in the recorded order; ARRIVAL ORDER "
-                        "PRESERVED - no live marker recorded at MEDRE before "
-                        "the last backlog marker, since a live message "
-                        "delivered ahead of an older backlog message is "
-                        "out-of-order delivery, a defect, not a proof. The "
-                        "overlap is made deterministic by this case's own "
-                        "mechanism: the bridge MEDRE's client link runs "
-                        "through the fault splice with a 250 ms per-chunk "
-                        "delay (far below the 2 s fetch timeout; latency-under "
-                        "passes at 900 ms), stretching the pre-queued "
-                        "backlog's fetch-bound drain to tens of seconds while "
-                        "the radio-side live traffic is not delayed; the live "
-                        "batch is armed at the FIRST observed backlog delivery"
+            # The duplicate judgement is only conclusive on a drain that
+            # FINISHED; otherwise the case must not report a PASS on it.
+            judgement = drain_judgement(
+                drained=drained,
+                delivered_distinct=report["distinct"],
+                expected_distinct=expected_distinct,
+                bound_s=300.0,
+                duplicate_arrivals=report["duplicate_arrivals"],
+            )
+            if not judgement["drain_finished"]:
+                failures.append(judgement["reason"])
+            payload = {
+                "case": name,
+                "pass": not failures,
+                "failures": failures,
+                "preconditions": pre,
+                "verdict_rule": (
+                    "backlog-with-live verdict, three fail-closed "
+                    "conditions: every backlog and live message delivered "
+                    "exactly once with zero duplicates; OVERLAP IN TIME - "
+                    "at least one live message ADMITTED BY COMPANION A "
+                    "(its own queue row's created_at, sampled while the "
+                    "drain runs) before the last backlog delivery was "
+                    "recorded at MEDRE, with a margin of at least 5 s "
+                    "(overlap_seconds = last backlog arrival minus first "
+                    "A-side live arrival), because the FIFO companion "
+                    "queue makes live traffic overlap the drain in time, "
+                    "never in the recorded order; ARRIVAL ORDER PRESERVED "
+                    "- no live marker recorded at MEDRE before the last "
+                    "backlog marker, since a live message delivered ahead "
+                    "of an older backlog message is out-of-order delivery, "
+                    "a defect, not a proof. The live batch is the "
+                    "REQUESTED workload: a peer that accepted fewer than "
+                    "it was asked to send fails the case rather than "
+                    "shrinking the workload. The overlap is made "
+                    "deterministic by this case's own mechanism: the "
+                    "bridge MEDRE's client link runs through the fault "
+                    "splice with a 250 ms per-chunk delay (far below the "
+                    "2 s fetch timeout; latency-under passes at 900 ms), "
+                    "stretching the pre-queued backlog's fetch-bound drain "
+                    "to tens of seconds while the radio-side live traffic "
+                    "is not delayed; the live batch is armed at the FIRST "
+                    "observed backlog delivery"
+                ),
+                "backlog_requested": backlog,
+                "backlog_persisted": persisted_count,
+                "live_requested": live,
+                "live_accepted": live_accepted,
+                "live_armed_at": stamp_to_iso(live_armed_at),
+                "drain_delay_ms": delay_ms,
+                "combined_report": report,
+                "live_only_report": live_report,
+                "overlap_report": {
+                    **overlap,
+                    "live_a_side_arrival_stamps": [
+                        stamp_to_iso(stamp) for stamp in live_a_side_stamps
+                    ],
+                    "peer_send_acknowledgement_stamps": [
+                        stamp_to_iso(stamp) for stamp in peer_send_stamps
+                    ],
+                    "peer_send_acknowledgement_note": (
+                        "the peer's send acknowledgement is recorded as "
+                        "information only: it proves that companion B took "
+                        "the packet, not that companion A admitted it, so "
+                        "it is not the overlap evidence"
                     ),
-                    "backlog_requested": backlog,
-                    "backlog_persisted": persisted_count,
-                    "live_requested": live,
-                    "live_accepted": live_send.get("accepted_count"),
-                    "live_armed_at": stamp_to_iso(live_armed_at),
-                    "drain_delay_ms": delay_ms,
-                    "combined_report": report,
-                    "live_only_report": live_report,
-                    "overlap_report": {
-                        **overlap,
-                        "live_accepted_send_stamps": [
-                            stamp_to_iso(stamp)
-                            for stamp in sorted(live_accepted_stamps)
-                        ],
-                    },
-                    "order_report": order,
-                    "backlog_send": back_send,
-                    "live_send": live_send,
                 },
-            )
+                "a_side_arrival_evidence": {
+                    "markers_with_evidence": len(live_arrivals),
+                    "missing_markers": missing,
+                    "arrival_stamps": {
+                        marker: stamp_to_iso(stamp)
+                        for marker, stamp in sorted(live_arrivals.items())
+                    },
+                },
+                "duplicate_judgement": judgement["duplicate_judgement"],
+                "drain_finished": judgement["drain_finished"],
+                "backlog_drain_finished": backlog_drained,
+                "live_arrival_samples": len(live_arrivals),
+                "order_report": order,
+                "backlog_send": back_send,
+                "live_send": live_send,
+            }
+        except CaseNotRun as stop:
+            payload = {
+                "case": name,
+                "pass": False,
+                "status": "NOT RUN",
+                "reason": stop.reason,
+                **stop.extra,
+            }
         except Exception as exc:  # pragma: no cover - defensive
-            self.not_run(name, f"{type(exc).__name__}: {exc}")
+            payload = {
+                "case": name,
+                "pass": False,
+                "status": "NOT RUN",
+                "reason": f"{type(exc).__name__}: {exc}",
+            }
         finally:
+            # Every cleanup duty runs on its own: a failure in one must not
+            # skip the others, and the failures are reported together.
+            duties: list[tuple[str, Callable[[], None]]] = []
+            if sampler is not None:
+                duties.append(("stop the A-side sampler", sampler.stop))
             if live_sender is not None:
-                live_sender.close()
+                duties.append(("close the live sender", live_sender.close))
             if config_backup is not None:
-                bridge_config.write_text(config_backup, encoding="utf-8")
+                duties.append(
+                    (
+                        "restore the bridge config",
+                        lambda: atomic_write_text(bridge_config, config_backup),
+                    )
+                )
             if splice_up:
-                self.remove_splice()
-            if restore_bridge and not container_running(MEDRE_BRIDGE):
-                try:
-                    checked_docker("start", MEDRE_BRIDGE)
-                except (RuntimeError, subprocess.SubprocessError) as exc:
-                    self.not_run(name, f"could not restore the MEDRE bridge: {exc}")
-            elif restore_bridge and config_backup is not None:
-                # The running session still points at the splice's config:
-                # restart it once so the direct companion link is the one
-                # the rig was found with.
-                try:
-                    checked_docker("restart", MEDRE_BRIDGE, timeout=300)
-                except (RuntimeError, subprocess.SubprocessError) as exc:
-                    self.not_run(name, f"could not restore the MEDRE bridge: {exc}")
+                duties.append(("remove the fault splice", self.remove_splice))
+            if restore_bridge:
+                duties.append(
+                    (
+                        "restore the MEDRE bridge",
+                        lambda: self._restore_bridge(config_backup is not None),
+                    )
+                )
+            cleanup_failures = collect_cleanup_failures(duties)
+            if cleanup_failures:
+                payload = dict(payload)
+                payload["cleanup_failures"] = cleanup_failures
+                payload["pass"] = False
+                payload["status"] = "FAIL"
+                payload["failures"] = list(payload.get("failures") or []) + [
+                    f"cleanup failed: {failure}" for failure in cleanup_failures
+                ]
+        self.write_case(name, payload)
+
+    def _restore_bridge(self, config_was_patched: bool) -> None:
+        """Bring the bridge MEDRE back the way the case found it.
+
+        The config was repointed at the splice for this case, so the
+        restored config only takes effect after a restart.
+        """
+        if not container_running(MEDRE_BRIDGE):
+            checked_docker("start", MEDRE_BRIDGE)
+            return
+        if config_was_patched:
+            checked_docker("restart", MEDRE_BRIDGE, timeout=300)
 
     def case_c3(self, count: int = 10) -> None:
         name = "c3-client-sync-during-persist"
@@ -1518,6 +2226,16 @@ class Matrix:
             persisted_count = len(persisted)
             report = ordering_report(markers)
             failures: list[str] = []
+            # The duplicate count is only conclusive on a boundary that
+            # SETTLED: a boundary that never settled was read while the
+            # transfer was still in flight.
+            judgement = drain_judgement(
+                drained=boundary["settled"],
+                delivered_distinct=report["distinct"],
+                expected_distinct=len(mine),
+                bound_s=120.0,
+                duplicate_arrivals=report["duplicate_arrivals"],
+            )
             if not observed_while_locked:
                 failures.append("no delivery was observed while the lock was held")
             if not contention["persist_rejections"]:
@@ -1535,9 +2253,13 @@ class Matrix:
                 failures.append(
                     "delivered and preserved messages do not cover the accepted batch"
                 )
-            if report["duplicate_arrivals"] or set(markers) & set(persisted):
+            if judgement["drain_finished"] and report["duplicate_arrivals"]:
                 failures.append(
                     "a marker was delivered twice or remained queued after delivery"
+                )
+            elif set(markers) & set(persisted):
+                failures.append(
+                    "a marker remained queued after delivery"
                 )
             if not send.get("accepted_count"):
                 failures.append(
@@ -1568,6 +2290,8 @@ class Matrix:
                     "arrived_at_medre": report["arrivals"],
                     "distinct_at_medre": report["distinct"],
                     "duplicate_arrivals": report["duplicate_arrivals"],
+                    "duplicate_judgement": judgement["duplicate_judgement"],
+                    "drain_finished": judgement["drain_finished"],
                     "arrival_order_indices": order,
                     "out_of_order_arrivals": report["out_of_order_arrivals"],
                     "ordering_verdict": ordering_verdict,
@@ -1759,7 +2483,10 @@ class Matrix:
                 if container_running(MEDRE_BRIDGE):
                     raise RuntimeError("bridge did not stop before fault client attach")
             fault_owned = True
-            self.remove_fault_medre()
+            # A fault MEDRE left behind by an earlier run would hold
+            # companion A's single client slot.  This run did not create
+            # it, so compose removes it - compose owns the service.
+            self.remove_stale_fault_medre()
             self.start_splice({})
             if not self.wait_for(lambda: container_running(PROXY), 60, interval=1.0):
                 self.not_run(name, "the fault splice did not start")
@@ -1881,8 +2608,22 @@ class Matrix:
                 C5_RESTART_DRAIN_BOUND_S,
                 interval=0.5,
             ):
+                # The drain did not finish within its bound, so the
+                # duplicate count would be read from an unfinished drain:
+                # the case must not judge it at all.
+                delivered = len(
+                    self.medre_events(prefix, only=mine, container=MEDRE_FAULT)
+                )
                 self.not_run(
-                    name, "the restarted receive pump did not finish the held backlog"
+                    name,
+                    "the restarted receive pump did not finish the held backlog",
+                    {
+                        "delivered_at_medre": delivered,
+                        "expected_distinct": accepted - 1,
+                        "duplicate_judgement": "NOT RUN",
+                        "drain_finished": False,
+                        "probe": send,
+                    },
                 )
                 return
             events = self.medre_events(prefix, only=mine, container=MEDRE_FAULT)
@@ -1983,28 +2724,39 @@ class Matrix:
             # (stopped at the start of the case) runs again.
             cleanup = []
             if fault_owned:
-                cleanup.extend(
+                cleanup.append(
                     (
-                        (
-                            "clear fault",
-                            lambda: write_fault(FAULT_STATE_DIR / "fault.json", {}),
-                        ),
-                        ("remove fault MEDRE", self.remove_fault_medre),
-                        ("remove splice", self.remove_splice),
+                        "clear fault",
+                        lambda: write_fault(FAULT_STATE_DIR / "fault.json", {}),
                     )
                 )
+                if MEDRE_FAULT in self.owned_containers:
+                    # The fault MEDRE this run started is removed by its
+                    # recorded id, so a container that took the name
+                    # afterwards is refused.
+                    cleanup.append(("remove fault MEDRE", self.remove_fault_medre))
+                else:
+                    # This run never started one: compose removes the
+                    # leftover, which owns the service.
+                    cleanup.append(
+                        ("remove stale fault MEDRE", self.remove_stale_fault_medre)
+                    )
+                cleanup.append(("remove splice", self.remove_splice))
             if restore_bridge:
                 cleanup.append(
                     ("restore bridge", lambda: checked_docker("start", MEDRE_BRIDGE))
                 )
-            failures = []
-            for label, action in cleanup:
-                try:
-                    action()
-                except Exception as exc:
-                    failures.append(f"{label}: {exc}")
+            failures = collect_cleanup_failures(cleanup)
             if failures:
-                self.not_run(name, "cleanup failed: " + "; ".join(failures))
+                # The case's own measurement must not be lost: the cleanup
+                # failure is folded into the file the case already wrote.
+                self.amend_case(
+                    name,
+                    {
+                        "cleanup_failures": failures,
+                        "reason": "cleanup failed: " + "; ".join(failures),
+                    },
+                )
 
     def case_c6(self, count: int = 20) -> None:
         name = "c6-repeater-restart-persisted-queue"
@@ -2043,7 +2795,10 @@ class Matrix:
             persisted_after, indices_after = count_nonce_rows(rows_after, only=mine)
             checked_docker("start", MEDRE_BRIDGE)
             self.wait_for(lambda: container_running(MEDRE_BRIDGE), 90)
-            self.wait_for(
+            # The drain wait is bounded and its result is OBSERVED: a
+            # duplicate count read from a snapshot taken while the drain
+            # was still running would miss a late duplicate.
+            drained = self.wait_for(
                 lambda: len(self.medre_events(prefix, only=mine)) >= persisted_after,
                 timeout=180,
                 interval=3.0,
@@ -2058,6 +2813,15 @@ class Matrix:
             ]
             report = ordering_report(markers)
             failures: list[str] = []
+            judgement = drain_judgement(
+                drained=drained,
+                delivered_distinct=report["distinct"],
+                expected_distinct=persisted_after,
+                bound_s=180.0,
+                duplicate_arrivals=report["duplicate_arrivals"],
+            )
+            if not judgement["drain_finished"]:
+                failures.append(judgement["reason"])
             if (
                 send.get("pass") is not True
                 or len(mine) != count
@@ -2096,6 +2860,8 @@ class Matrix:
                     "persisted_before_restart": persisted_before,
                     "persisted_after_restart": persisted_after,
                     "drain_report": report,
+                    "drain_finished": judgement["drain_finished"],
+                    "duplicate_judgement": judgement["duplicate_judgement"],
                     "missing_nonce_indices": missing_indices(
                         markers, sent_markers(send)
                     ),
