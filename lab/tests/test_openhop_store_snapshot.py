@@ -100,6 +100,52 @@ def test_repeater_snapshot_reports_a_zero_watermark_for_an_empty_store(
     assert result["companion_message_rowid_watermark"] == 0
 
 
+def test_an_alternate_database_reports_no_default_identity(tmp_path, monkeypatch):
+    """An alternate store must not be stamped with the default identity.
+
+    The identity fingerprint answers "WHICH repeater am I reading?". A
+    snapshot of an alternate database carries that database's rows, so
+    reporting the DEFAULT repeater's fingerprint beside them would
+    attribute another repeater's traffic to this read.
+    """
+    default_dir = tmp_path / "default"
+    default_dir.mkdir()
+    default_db = default_dir / "repeater.db"
+    identity = default_dir / "identity.key"
+    identity.write_bytes(b"default-identity")
+    monkeypatch.setattr(snapshot, "REPEATER_DB", default_db)
+    monkeypatch.setattr(snapshot, "REPEATER_IDENTITY", identity)
+    alternate = tmp_path / "alternate.db"
+    with sqlite3.connect(alternate) as store:
+        store.executescript("""
+            CREATE TABLE companion_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                companion_hash TEXT, text TEXT, is_channel INTEGER,
+                channel_idx INTEGER, packet_hash TEXT, created_at REAL
+            );
+            CREATE TABLE companion_channels (
+                companion_hash TEXT, channel_idx INTEGER, name TEXT, secret TEXT
+            );
+            """)
+    args = SimpleNamespace(needle="", since="", until="", db=str(alternate))
+    result = snapshot.repeater_state(args)
+    assert result["identity_key_sha256"] is None
+    # The default database still reports its own fingerprint.
+    default_args = SimpleNamespace(needle="", since="", until="", db="")
+    with sqlite3.connect(default_db) as store:
+        store.executescript("""
+            CREATE TABLE companion_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                companion_hash TEXT, text TEXT, is_channel INTEGER,
+                channel_idx INTEGER, packet_hash TEXT, created_at REAL
+            );
+            CREATE TABLE companion_channels (
+                companion_hash TEXT, channel_idx INTEGER, name TEXT, secret TEXT
+            );
+            """)
+    assert snapshot.repeater_state(default_args)["identity_key_sha256"] is not None
+
+
 def test_db_override_reads_wal_committed_rows_from_a_copy(tmp_path, monkeypatch):
     """A frozen store can carry a hot WAL: read the COPY, not the mount.
 
@@ -154,7 +200,12 @@ def test_db_override_reads_wal_committed_rows_from_a_copy(tmp_path, monkeypatch)
             shutil.copy(source, copied)
             copied.chmod(0o644)
     writer.close()
-    monkeypatch.setattr(snapshot, "MEDRE_DB", copy_dir / "medre.sqlite")
+    # The default database must be a DIFFERENT file from the --db copy:
+    # with the same path, a reader that ignored --db would still pass
+    # this test and the override would be unproven.
+    default_dir = tmp_path / "default"
+    default_dir.mkdir()
+    monkeypatch.setattr(snapshot, "MEDRE_DB", default_dir / "medre.sqlite")
     args = SimpleNamespace(
         needle="", since="", until="", db=str(copy_dir / "medre.sqlite")
     )
@@ -162,3 +213,6 @@ def test_db_override_reads_wal_committed_rows_from_a_copy(tmp_path, monkeypatch)
     ids = [row["event_id"] for row in result["canonical_events"]]
     assert "first" in ids
     assert "second" in ids
+    # The override, not the default: the default path holds no store at
+    # all, so a reader that ignored --db would report an error.
+    assert "error" not in result
