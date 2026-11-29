@@ -121,6 +121,22 @@ def test_qualified_pins_move_only_with_a_requalification_round():
     )
 
 
+def test_openhop_candidate_pins_use_the_publishing_forks():
+    for rel in (
+        "sources.lock.json",
+        "lab/presets/base.json",
+        "lab/presets/openhop-companion.json",
+    ):
+        data = json.loads((ROOT / rel).read_text())
+        sources = data.get("sources", data)
+        assert sources["openhop-core"]["url"] == (
+            "https://github.com/jeremiah-k/openhop_core.git"
+        )
+        assert sources["openhop-repeater"]["url"] == (
+            "https://github.com/jeremiah-k/openhop_repeater.git"
+        )
+
+
 def test_openhop_urls_are_public_https():
     data = lock(ROOT)
     for name in OPENHOP_SOURCE_GROUP:
