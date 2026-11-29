@@ -156,18 +156,14 @@ def test_a_peer_that_accepted_fewer_sends_than_requested_fails():
 
 def test_a_peer_that_carried_the_whole_workload_does_not_fail():
     assert (
-        matrix.live_workload_failures(
-            requested=20, accepted=20, reported_markers=20
-        )
+        matrix.live_workload_failures(requested=20, accepted=20, reported_markers=20)
         == []
     )
 
 
 def test_the_overlap_is_computed_from_the_a_side_arrival_stamps():
     """The A-side arrival - not the peer's send acknowledgement - is the proof."""
-    report = matrix.backlog_live_overlap_report(
-        [100.0, 200.0], [150.0]
-    )
+    report = matrix.backlog_live_overlap_report([100.0, 200.0], [150.0])
     assert report["overlap_in_time"] is True
     assert report["overlap_seconds"] == pytest.approx(50.0)
 
@@ -326,9 +322,7 @@ def test_every_cleanup_duty_runs_even_when_one_fails():
     def later() -> None:
         ran.append("later")
 
-    failures = matrix.collect_cleanup_failures(
-        [("broken", broken), ("later", later)]
-    )
+    failures = matrix.collect_cleanup_failures([("broken", broken), ("later", later)])
     assert ran == ["broken", "later"]
     assert len(failures) == 1
     assert "broken" in failures[0]
@@ -431,7 +425,7 @@ def test_the_patch_rewrites_the_meshcore_peer_and_nothing_else():
 
 def test_the_patch_refuses_a_config_that_does_not_match():
     """The caller refuses rather than patching blind."""
-    config = 'adapters:\n  meshcore:\n    openhop-a:\n      port: 5000\n'
+    config = "adapters:\n  meshcore:\n    openhop-a:\n      port: 5000\n"
     assert matrix.point_bridge_config_at_splice(config) == config
 
 
@@ -555,9 +549,7 @@ class StubRig(matrix.Matrix):
         ]
         if only is not None:
             events = [
-                event
-                for event in events
-                if matrix.nonce_marker(event["text"]) in only
+                event for event in events if matrix.nonce_marker(event["text"]) in only
             ]
         return events
 
@@ -672,13 +664,9 @@ def test_the_case_fails_when_a_live_marker_has_no_a_side_evidence(
     monkeypatch, tmp_path
 ):
     """A live marker companion A never showed arriving fails the case."""
-    arrivals = a_side_arrivals_for(
-        live_markers(2), iso_to_epoch(BACKLOG_AT) + 1.0
-    )
+    arrivals = a_side_arrivals_for(live_markers(2), iso_to_epoch(BACKLOG_AT) + 1.0)
     del arrivals[live_markers(2)[1]]
-    rig = StubRig(
-        tmp_path / "evidence", backlog=2, live=2, a_side_arrivals=arrivals
-    )
+    rig = StubRig(tmp_path / "evidence", backlog=2, live=2, a_side_arrivals=arrivals)
     install_stub_rig(monkeypatch, tmp_path, rig)
     rig.case_c2(backlog=2, live=2)
     payload = read_case(tmp_path / "evidence")

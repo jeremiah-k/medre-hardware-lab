@@ -97,7 +97,9 @@ def test_an_unquarantined_leftover_fails_the_exit():
 
 def test_a_marker_that_was_neither_delivered_nor_reported_fails_the_exit():
     accepted = [marker("o1a", i) for i in range(3)]
-    evidence = ordering.build_drain_evidence("timing_invalid", accepted, accepted[:1], [])
+    evidence = ordering.build_drain_evidence(
+        "timing_invalid", accepted, accepted[:1], []
+    )
     failure = ordering.drain_evidence_failure(evidence)
     assert failure is not None
     assert "neither drained" in failure
@@ -164,9 +166,7 @@ def test_an_in_flight_write_refused_inside_the_lock_window_is_attributed():
 
 def test_a_refusal_with_nothing_in_flight_is_not_attributed():
     own = marker("o3", 0, "aa")
-    lines = [
-        "repeater - ERROR - Failed to push companion message: database is locked"
-    ]
+    lines = ["repeater - ERROR - Failed to push companion message: database is locked"]
     attribution = ordering.rejection_attribution(lines, {own}, set())
     assert attribution["attributed"] is False
 
@@ -189,9 +189,7 @@ def test_the_contention_premise_fails_when_nothing_was_accepted():
 
 def test_the_contention_premise_holds_with_an_attributable_rejection():
     own = marker("o3", 0, "aa")
-    lines = [
-        "repeater - ERROR - Failed to push companion message: database is locked"
-    ]
+    lines = ["repeater - ERROR - Failed to push companion message: database is locked"]
     attribution = ordering.rejection_attribution(lines, {own}, {own})
     assert ordering.contention_premise_failure(attribution, 8) is None
 
@@ -311,9 +309,7 @@ def _stub_o3_rig(monkeypatch, *, lock: _FakeLock, rejection_log: str):
     def fake_hold_exclusive_lock(seconds, release_on_close=False):
         return lock
 
-    monkeypatch.setattr(
-        ordering.OrderingMatrix, "preconditions", fake_preconditions
-    )
+    monkeypatch.setattr(ordering.OrderingMatrix, "preconditions", fake_preconditions)
     monkeypatch.setattr(ordering.OrderingMatrix, "peer_send", fake_peer_send)
     monkeypatch.setattr(
         ordering.OrderingMatrix, "markers_from_store", fake_markers_from_store
@@ -321,9 +317,7 @@ def _stub_o3_rig(monkeypatch, *, lock: _FakeLock, rejection_log: str):
     monkeypatch.setattr(ordering.OrderingMatrix, "repeater_queue", fake_repeater_queue)
     monkeypatch.setattr(ordering.OrderingMatrix, "repeater_log", fake_repeater_log)
     monkeypatch.setattr(ordering.OrderingMatrix, "start_medre", fake_start_medre)
-    monkeypatch.setattr(
-        ordering.backlog, "container_running", lambda name: True
-    )
+    monkeypatch.setattr(ordering.backlog, "container_running", lambda name: True)
     monkeypatch.setattr(
         ordering.backlog, "hold_exclusive_lock", fake_hold_exclusive_lock
     )
@@ -378,14 +372,10 @@ def test_case_o3_fails_when_the_lock_child_ended_before_the_workload(
     )
     assert record["pass"] is False
     assert record["lock_child"]["alive_when_workload_accepted"] is False
-    assert any(
-        "had already exited" in failure for failure in record["failures"]
-    )
+    assert any("had already exited" in failure for failure in record["failures"])
 
 
-def test_case_o3_fails_when_the_rejection_cannot_be_attributed(
-    tmp_path, monkeypatch
-):
+def test_case_o3_fails_when_the_rejection_cannot_be_attributed(tmp_path, monkeypatch):
     foreign = marker("o3", 9, "ff")
     log = (
         "2026-11-28T09:00:05.000000000Z repeater - ERROR - Failed to push "
@@ -400,6 +390,4 @@ def test_case_o3_fails_when_the_rejection_cannot_be_attributed(
     )
     assert record["pass"] is False
     assert record["contention_evidence"]["attributed"] is False
-    assert any(
-        "never exercised" in failure for failure in record["failures"]
-    )
+    assert any("never exercised" in failure for failure in record["failures"])
