@@ -14,6 +14,21 @@ world-readable.  ``grant PATH`` does that after a config is written;
 ``check PATH...`` applies only the readability decision, changing nothing.
 When neither route can make the file readable, both refuse and say how
 to proceed.
+
+THE FAULT SETTINGS FILE
+-----------------------
+The fault proxy reads its settings from a file the driver publishes, and
+it runs in a container whose identity is ``${LAB_UID:-1000}``
+(compose.yaml).  When the operator's uid differs from that identity, the
+published file (private by design) is unreadable for the proxy and the
+fault case cannot arm.  The same access contract therefore applies to
+the fault settings file: ``check-fault PATH`` and ``grant-fault PATH``
+apply it, and the identity they check against is the one the proxy
+process actually runs as.
+
+Running the fault rig as a non-root operator is a live gate: the offline
+contract is proved here, the non-root run itself still has to be
+witnessed on the rig.
 """
 
 from __future__ import annotations
@@ -30,6 +45,23 @@ from pathlib import Path
 # The identity compose.yaml runs the three repeater services with; keep
 # the compose file and this constant in step (a test pins both sides).
 REPEATER_UID = 1000
+
+# The identity the fault proxy container runs as. compose.yaml passes the
+# operator's own uid through LAB_UID and falls back to 1000, so the
+# proxy's identity is not necessarily the operator's.
+FAULT_PROXY_UID_ENV = "LAB_UID"
+DEFAULT_FAULT_PROXY_UID = 1000
+
+
+def fault_proxy_uid() -> int:
+    """The uid the fault proxy process runs as."""
+    raw = os.environ.get(FAULT_PROXY_UID_ENV)
+    if raw is None:
+        return DEFAULT_FAULT_PROXY_UID
+    try:
+        return int(raw)
+    except ValueError:
+        return DEFAULT_FAULT_PROXY_UID
 
 
 class AccessRefused(Exception):
@@ -54,13 +86,20 @@ def acl_readable(path: Path, uid: int) -> bool:
     getfacl = shutil.which("getfacl")
     if getfacl is None:
         return False
-    result = subprocess.run(
-        [getfacl, "-n", "-p", str(path)],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    try:
+        result = subprocess.run(
+            [getfacl, "-n", "-p", str(path)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        # An ACL tool that does not answer is not a readable file: the
+        # decision must fail closed, not silently pass.
+        return False
+    except OSError:
+        return False
     if result.returncode:
         return False
     for line in result.stdout.splitlines():
@@ -130,24 +169,76 @@ def grant(path: Path, uid: int = REPEATER_UID) -> None:
     setfacl = shutil.which("setfacl")
     if setfacl is None:
         raise AccessRefused(refusal(path, uid))
-    result = subprocess.run(
-        [
-            setfacl,
-            "--set",
-            f"u::{_owner_perms(path)},u:{uid}:r--,g::---,m::r--,o::---",
-            str(path),
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
+    try:
+        result = subprocess.run(
+            [
+                setfacl,
+                "--set",
+                f"u::{_owner_perms(path)},u:{uid}:r--,g::---,m::r--,o::---",
+                str(path),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise AccessRefused(
+            f"the ACL tool did not answer within 30s for {path}; "
+            f"{refusal(path, uid)}"
+        ) from exc
+    except OSError as exc:
+        raise AccessRefused(
+            f"the ACL tool could not be run for {path}: {exc}; "
+            f"{refusal(path, uid)}"
+        ) from exc
     if result.returncode:
         detail = result.stderr.strip()
         message = f"{detail}\n{refusal(path, uid)}" if detail else refusal(path, uid)
         raise AccessRefused(message)
     if not uid_can_read(path, uid):
         raise AccessRefused(refusal(path, uid))
+
+
+def fault_settings_refusal(path: Path, uid: int | None = None) -> str:
+    """Why the fault settings file cannot be read by the proxy process."""
+    uid = fault_proxy_uid() if uid is None else uid
+    try:
+        st = path.stat()
+    except OSError:
+        return (
+            f"the fault settings file {path} does not exist; the fault proxy "
+            "has nothing to read and the case cannot arm"
+        )
+    return (
+        f"the fault proxy runs as uid {uid} and cannot read {path}: the file "
+        f"is owned by uid {st.st_uid} with mode "
+        f"{stat.S_IMODE(st.st_mode):04o}. Export {FAULT_PROXY_UID_ENV}=<your "
+        f"uid> so the proxy runs as you (this invocation is uid "
+        f"{os.getuid()}), or grant uid {uid} read access with a POSIX ACL."
+    )
+
+
+def fault_settings_readable(path: Path, uid: int | None = None) -> bool:
+    """Whether the fault proxy process can read the fault settings file."""
+    uid = fault_proxy_uid() if uid is None else uid
+    if not path.exists():
+        return False
+    return uid_can_read(path, uid)
+
+
+def ensure_fault_settings_readable(path: Path, uid: int | None = None) -> None:
+    """Make the fault settings file readable by the proxy process.
+
+    The file stays private: the named-reader ACL entry is the route, and
+    a refusal states the identity mismatch and the two remedies.
+    """
+    uid = fault_proxy_uid() if uid is None else uid
+    if not path.exists():
+        raise AccessRefused(fault_settings_refusal(path, uid))
+    if uid_can_read(path, uid):
+        return
+    grant(path, uid)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -161,13 +252,34 @@ def main(argv: list[str] | None = None) -> int:
         "check", help="apply the readability decision without changing anything"
     )
     check_command.add_argument("paths", nargs="+", type=Path)
+    fault_check = commands.add_parser(
+        "check-fault",
+        help="apply the fault settings readability decision to the proxy identity",
+    )
+    fault_check.add_argument("path", type=Path)
+    fault_grant = commands.add_parser(
+        "grant-fault", help="give the proxy identity read access to the settings"
+    )
+    fault_grant.add_argument("path", type=Path)
     args = parser.parse_args(argv)
     try:
         if args.action == "grant":
             grant(args.path)
+        elif args.action == "check-fault":
+            if not fault_settings_readable(args.path):
+                raise AccessRefused(fault_settings_refusal(args.path))
+        elif args.action == "grant-fault":
+            ensure_fault_settings_readable(args.path)
         else:
             for path in args.paths:
-                if path.exists() and not uid_can_read(path):
+                # A config that does not exist is not a readable config:
+                # the check must not pass a path it never looked at.
+                if not path.exists():
+                    raise AccessRefused(
+                        f"the repeater config {path} does not exist; the "
+                        "bring-up cannot mount what is not there"
+                    )
+                if not uid_can_read(path):
                     raise AccessRefused(refusal(path))
     except (AccessRefused, OSError) as exc:
         print(exc, file=sys.stderr)
