@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .config import load, pair
 from .continuity import _write_json
+from .presets import UP_FLAGS
 
 
 def root_path(value):
@@ -394,7 +395,9 @@ def main(argv=None):
     up = docker.add_parser("up")
     up.add_argument(
         "--profile",
-        choices=("base", "normal", "stress", "openhop", "openhop-radio"),
+        # The offered topologies come from the one flag map the bring-up
+        # uses, never from a second copy of the vocabulary.
+        choices=tuple(UP_FLAGS),
         default="normal",
     )
     up.add_argument("--skip-build", action="store_true")
@@ -539,8 +542,6 @@ def main(argv=None):
         if args.action == "up":
             command = ["bash", "lab/up.sh"]
             # One topology-to-flag map for docker up and preset load.
-            from .presets import UP_FLAGS
-
             command += list(UP_FLAGS[args.profile])
             if args.skip_build:
                 command += ["--skip-build"]

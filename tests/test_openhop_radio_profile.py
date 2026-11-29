@@ -273,13 +273,20 @@ def test_bring_up_exposes_the_radio_profile():
     assert "--openhop-radio" in up
     assert "openhop-radio" in up
     cli = (ROOT / "medre_lab" / "cli.py").read_text()
-    assert '"openhop-radio"' in cli
     # The topology-to-flag map lives ONCE, in medre_lab.presets.UP_FLAGS,
-    # shared by docker up and preset load.
+    # shared by docker up and preset load. The CLI derives its offered
+    # profiles from that map instead of repeating the vocabulary.
     assert "UP_FLAGS" in cli
+    assert "choices=tuple(UP_FLAGS)" in cli
     from medre_lab.presets import UP_FLAGS
 
     assert UP_FLAGS["openhop-radio"] == ("--openhop-radio",)
+    for line in cli.splitlines():
+        repeated = [name for name in UP_FLAGS if f'"{name}"' in line]
+        assert len(repeated) <= 1, (
+            f"the CLI repeats the topology vocabulary {repeated} instead of "
+            "deriving it from the shared flag map"
+        )
 
 
 def test_radio_profile_is_mutually_exclusive_with_the_other_rigs():

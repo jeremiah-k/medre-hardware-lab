@@ -279,19 +279,60 @@ def prepare(root):
     return env
 
 
-def assert_no_other_rig(root):
-    # Container names in this migrated topology stay stable for scenario probes.
+def project_containers(project: str) -> list[str]:
+    """Every container that belongs to one Compose project.
+
+    The list is empty when Docker cannot answer: a missing daemon is not
+    evidence of another rig, it is simply no information.
+    """
     result = subprocess.run(
-        ["docker", "inspect", "medre-lab-synapse"], capture_output=True, text=True
+        [
+            "docker",
+            "ps",
+            "-a",
+            "--filter",
+            f"label=com.docker.compose.project={project}",
+            "--format",
+            "{{.Names}}",
+        ],
+        capture_output=True,
+        text=True,
     )
-    if result.returncode == 0:
-        container = json.loads(result.stdout)[0]
-        working = (
-            container.get("Config", {})
-            .get("Labels", {})
-            .get("com.docker.compose.project.working_dir")
-        )
-        if working and Path(working).resolve() != root.resolve():
+    if result.returncode != 0:
+        return []
+    return [name for name in result.stdout.split() if name]
+
+
+def assert_no_other_rig(root, project: str | None = None):
+    """Refuse to touch a project another checkout brought up.
+
+    EVERY container of the project is inspected, not one of them: the
+    openHop rigs are standalone (no Synapse container at all), so a check
+    that only looks at the default rig's Synapse container would let a
+    second checkout take over a running openHop rig.
+    """
+    project = project or os.environ.get("COMPOSE_PROJECT_NAME") or "medre-lab"
+    names = project_containers(project)
+    if not names:
+        return
+    result = subprocess.run(
+        [
+            "docker",
+            "inspect",
+            "--format",
+            '{{index .Config.Labels "com.docker.compose.project.working_dir"}}',
+            *names,
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return
+    for name, working in zip(names, result.stdout.splitlines(), strict=False):
+        if not working:
+            continue
+        if Path(working).resolve() != Path(root).resolve():
             raise RuntimeError(
-                "another checkout owns this Docker topology; stop it before switching"
+                f"another checkout owns this Docker topology (container {name} "
+                f"was created from {working}); stop it before switching"
             )
