@@ -311,8 +311,10 @@ def _evidence_fence_fires(mode: str) -> bool:
         if "EVIDENCE_MODE" in line and "0077" in line
     )
     assert fence.startswith("if ((") and fence.endswith(")); then")
-    predicate = fence.removeprefix("if ").removesuffix("; then").replace(
-        "${EVIDENCE_MODE}", mode
+    predicate = (
+        fence.removeprefix("if ")
+        .removesuffix("; then")
+        .replace("${EVIDENCE_MODE}", mode)
     )
     result = subprocess.run(
         ["bash", "-c", predicate],
