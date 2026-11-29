@@ -147,34 +147,16 @@ CURRENT_LOCK_SHA256="$(python3 -c 'import hashlib; from pathlib import Path; pri
 	die "Prepared sources differ from sources.lock.json; run medre-lab docker prepare"
 : "${LAB_SOURCE_MANIFEST_OPENHOP:?Run medre-lab docker prepare first}"
 
-for dir in "${OPENHOP_CORE_SRC}" "${OPENHOP_REPEATER_SRC}" "${MEDRE_OPENHOP_SRC}" "${MEDRE_MESHCORE_SRC}" "${MEDRE_MESHTASTIC_OPENHOP_SRC}"; do
-	[[ -d ${dir} ]] || die "source checkout ${dir} is missing"
-done
-
-OPENHOP_CORE_REF_HEAD="$(git -C "${OPENHOP_CORE_SRC}" rev-parse HEAD)"
-export OPENHOP_CORE_REF="${OPENHOP_CORE_REF_HEAD}"
-OPENHOP_REPEATER_REF_HEAD="$(git -C "${OPENHOP_REPEATER_SRC}" rev-parse HEAD)"
-export OPENHOP_REPEATER_REF="${OPENHOP_REPEATER_REF_HEAD}"
-MEDRE_OPENHOP_REF_HEAD="$(git -C "${MEDRE_OPENHOP_SRC}" rev-parse HEAD)"
-export MEDRE_OPENHOP_REF="${MEDRE_OPENHOP_REF_HEAD}"
-MEDRE_MESHCORE_REF_HEAD="$(git -C "${MEDRE_MESHCORE_SRC}" rev-parse HEAD)"
-export MEDRE_MESHCORE_REF="${MEDRE_MESHCORE_REF_HEAD}"
-MEDRE_MESHTASTIC_OPENHOP_REF_HEAD="$(git -C "${MEDRE_MESHTASTIC_OPENHOP_SRC}" rev-parse HEAD)"
-export MEDRE_MESHTASTIC_OPENHOP_REF="${MEDRE_MESHTASTIC_OPENHOP_REF_HEAD}"
-echo "pinned source checkouts:"
-echo "  openhop_core:       ${OPENHOP_CORE_REF}"
-echo "  openhop_repeater:   ${OPENHOP_REPEATER_REF}"
-echo "  medre (openhop):    ${MEDRE_OPENHOP_REF}"
-echo "  adapter_meshcore:   ${MEDRE_MESHCORE_REF}"
-echo "  adapter_meshtastic: ${MEDRE_MESHTASTIC_OPENHOP_REF}"
-
 python3 lab/check_source_mounts.py "${LAB_SOURCE_MANIFEST_OPENHOP}" --host-only --lock sources.lock.json ||
 	die "openHop source provenance check failed"
+# shellcheck source=lab/openhop/sources.sh
+source lab/openhop/sources.sh
+openhop_select_sources || die "cannot select openHop build inputs"
 
 # --- Build ------------------------------------------------------------------
 if ((! SKIP_BUILD)); then
 	log "Building images (openhop repeater + medre openhop)"
-	"${COMPOSE[@]}" build openhop-radio-relay openhop-repeater medre-openhop-bridge openhop-mesh-c-medre
+	openhop_build "${COMPOSE[@]}" build openhop-radio-relay openhop-repeater medre-openhop-bridge openhop-mesh-c-medre
 
 fi
 python3 lab/openhop_image_pins.py --repeater medre-lab/openhop-repeater:latest \

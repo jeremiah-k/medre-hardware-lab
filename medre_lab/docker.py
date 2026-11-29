@@ -162,6 +162,7 @@ ROOT_BUILD_INPUTS = (
     "lab/mmrelay/Dockerfile",
     "lab/openhop/Dockerfile",
     "lab/openhop/bake_pin.py",
+    "lab/openhop/sources.sh",
 )
 # Runtime state that must never reach a build context.
 RUNTIME_STATE_PATHS = (

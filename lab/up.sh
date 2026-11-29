@@ -228,6 +228,9 @@ if ((WITH_OPENHOP || WITH_OPENHOP_RADIO)); then
 	: "${LAB_SOURCE_MANIFEST_OPENHOP:?Run medre-lab docker prepare first}"
 	python3 lab/check_source_mounts.py "${LAB_SOURCE_MANIFEST_OPENHOP}" --host-only --lock sources.lock.json ||
 		die "openHop source provenance check failed"
+	# shellcheck source=lab/openhop/sources.sh
+	source lab/openhop/sources.sh
+	openhop_select_sources || die "cannot select openHop build inputs"
 fi
 python3 lab/check_source_mounts.py "${LAB_SOURCE_MANIFEST}" --host-only --lock sources.lock.json
 export MMRELAY_SRC="${MMRELAY_SRC:-${LAB_ROOT}/sources/mmrelay}"
@@ -476,49 +479,10 @@ fi
 if ((WITH_OPENHOP)); then
 	COMPOSE=(docker compose --profile openhop)
 
-	# --- Pinned source checkouts ------------------------------------------
-	# The openHop profile carries its OWN pins (see sources.lock.json):
-	# the default rig's medre 0.1.0 pin cannot satisfy the meshcore
-	# adapter's `medre>=0.2.0,<0.3.0` requirement.
-	OPENHOP_CORE_SRC="${OPENHOP_CORE_SRC:-${LAB_ROOT}/sources/openhop-core}"
-	OPENHOP_REPEATER_SRC="${OPENHOP_REPEATER_SRC:-${LAB_ROOT}/sources/openhop-repeater}"
-	MEDRE_OPENHOP_SRC="${MEDRE_OPENHOP_SRC:-${LAB_ROOT}/sources/medre-openhop}"
-	MEDRE_MESHCORE_SRC="${MEDRE_MESHCORE_SRC:-${LAB_ROOT}/sources/medre-adapter-meshcore}"
-	MEDRE_MESHTASTIC_OPENHOP_SRC="${MEDRE_MESHTASTIC_OPENHOP_SRC:-${LAB_ROOT}/sources/medre-adapter-meshtastic-openhop}"
-	for src in \
-		"${OPENHOP_CORE_SRC}" \
-		"${OPENHOP_REPEATER_SRC}" \
-		"${MEDRE_OPENHOP_SRC}" \
-		"${MEDRE_MESHCORE_SRC}" \
-		"${MEDRE_MESHTASTIC_OPENHOP_SRC}"; do
-		dir="${src}"
-		[[ -d ${dir} ]] ||
-			die "openHop source ${dir} is missing; run 'medre-lab sources fetch'"
-	done
-	export OPENHOP_CORE_SRC OPENHOP_REPEATER_SRC MEDRE_OPENHOP_SRC \
-		MEDRE_MESHCORE_SRC MEDRE_MESHTASTIC_OPENHOP_SRC
-	# The exact HEAD SHAs, so the images bake from the pinned commits.
-	OPENHOP_CORE_REF_HEAD="$(git -C "${OPENHOP_CORE_SRC}" rev-parse HEAD)"
-	export OPENHOP_CORE_REF="${OPENHOP_CORE_REF_HEAD}"
-	OPENHOP_REPEATER_REF_HEAD="$(git -C "${OPENHOP_REPEATER_SRC}" rev-parse HEAD)"
-	export OPENHOP_REPEATER_REF="${OPENHOP_REPEATER_REF_HEAD}"
-	MEDRE_OPENHOP_REF_HEAD="$(git -C "${MEDRE_OPENHOP_SRC}" rev-parse HEAD)"
-	export MEDRE_OPENHOP_REF="${MEDRE_OPENHOP_REF_HEAD}"
-	MEDRE_MESHCORE_REF_HEAD="$(git -C "${MEDRE_MESHCORE_SRC}" rev-parse HEAD)"
-	export MEDRE_MESHCORE_REF="${MEDRE_MESHCORE_REF_HEAD}"
-	MEDRE_MESHTASTIC_OPENHOP_REF_HEAD="$(git -C "${MEDRE_MESHTASTIC_OPENHOP_SRC}" rev-parse HEAD)"
-	export MEDRE_MESHTASTIC_OPENHOP_REF="${MEDRE_MESHTASTIC_OPENHOP_REF_HEAD}"
-	echo "openHop selected source checkouts:"
-	echo "  openhop_core:         ${OPENHOP_CORE_SRC} (${OPENHOP_CORE_REF})"
-	echo "  openhop_repeater:     ${OPENHOP_REPEATER_SRC} (${OPENHOP_REPEATER_REF})"
-	echo "  medre (openhop):      ${MEDRE_OPENHOP_SRC} (${MEDRE_OPENHOP_REF})"
-	echo "  adapter_meshcore:     ${MEDRE_MESHCORE_SRC} (${MEDRE_MESHCORE_REF})"
-	echo "  adapter_meshtastic:   ${MEDRE_MESHTASTIC_OPENHOP_SRC} (${MEDRE_MESHTASTIC_OPENHOP_REF})"
-
 	# --- Build -------------------------------------------------------------
 	if ((! SKIP_BUILD)); then
 		log "Building images (openhop repeater + medre openhop)"
-		"${COMPOSE[@]}" build openhop-repeater medre-openhop openhop-mesh-c-medre
+		openhop_build "${COMPOSE[@]}" build openhop-repeater medre-openhop openhop-mesh-c-medre
 	else
 		log "Skipping image build"
 	fi
@@ -600,31 +564,10 @@ fi
 if ((WITH_OPENHOP_RADIO)); then
 	COMPOSE=(docker compose --profile openhop-radio)
 
-	# --- Pinned source checkouts ------------------------------------------
-	OPENHOP_CORE_SRC="${OPENHOP_CORE_SRC:-${LAB_ROOT}/sources/openhop-core}"
-	OPENHOP_REPEATER_SRC="${OPENHOP_REPEATER_SRC:-${LAB_ROOT}/sources/openhop-repeater}"
-	MEDRE_MESHCORE_SRC="${MEDRE_MESHCORE_SRC:-${LAB_ROOT}/sources/medre-adapter-meshcore}"
-	for src in \
-		"${OPENHOP_CORE_SRC}" \
-		"${OPENHOP_REPEATER_SRC}" \
-		"${MEDRE_MESHCORE_SRC}"; do
-		dir="${src}"
-		[[ -d ${dir} ]] ||
-			die "openHop radio source ${dir} is missing; run 'medre-lab sources fetch'"
-	done
-	export OPENHOP_CORE_SRC OPENHOP_REPEATER_SRC MEDRE_MESHCORE_SRC
-	OPENHOP_CORE_REF_HEAD="$(git -C "${OPENHOP_CORE_SRC}" rev-parse HEAD)"
-	export OPENHOP_CORE_REF="${OPENHOP_CORE_REF_HEAD}"
-	OPENHOP_REPEATER_REF_HEAD="$(git -C "${OPENHOP_REPEATER_SRC}" rev-parse HEAD)"
-	export OPENHOP_REPEATER_REF="${OPENHOP_REPEATER_REF_HEAD}"
-	echo "openHop virtual radio source checkouts:"
-	echo "  openhop_core:         ${OPENHOP_CORE_SRC} @ ${OPENHOP_CORE_REF}"
-	echo "  openhop_repeater:     ${OPENHOP_REPEATER_SRC} @ ${OPENHOP_REPEATER_REF}"
-
 	# --- Build -------------------------------------------------------------
 	if ((! SKIP_BUILD)); then
 		log "Building images (virtual radio relay + openhop repeater + medre openhop)"
-		"${COMPOSE[@]}" build openhop-radio-relay openhop-repeater-a openhop-repeater-b openhop-radio-probe
+		openhop_build "${COMPOSE[@]}" build openhop-radio-relay openhop-repeater-a openhop-repeater-b openhop-radio-probe
 	else
 		log "Skipping image build"
 	fi

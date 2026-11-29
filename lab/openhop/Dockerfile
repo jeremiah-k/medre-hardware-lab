@@ -41,13 +41,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /build
 
-RUN pip install --no-cache-dir --upgrade pip==26.2.1 setuptools==84.2.1 wheel==0.45.1
+RUN printf '%s\n' 'setuptools==84.2.1' 'wheel==0.45.1' > /build/build-constraints.txt \
+    && pip install --no-cache-dir --upgrade --constraint /build/build-constraints.txt \
+    pip==26.2.1 setuptools wheel
 
 # --- openhop_core (installed FIRST: the repeater depends on it) ----------------
 COPY --from=openhop-core-src pyproject.toml README.md LICENSE /app/core/
 COPY --from=openhop-core-src src/ /app/core/src/
 RUN python -m pip install --no-cache-dir --timeout=300 --retries=3 \
-    --prefix=/install /app/core
+    --build-constraint /build/build-constraints.txt --prefix=/install /app/core
 
 # --- openhop_repeater ---------------------------------------------------------
 # The upstream distribution resolves its version through setuptools_scm,
@@ -70,7 +72,7 @@ ENV SETUPTOOLS_SCM_PRETEND_VERSION_FOR_OPENHOP_REPEATER=${OPENHOP_REPEATER_VERSI
 # explicitly below, matching the upstream dependency list minus the
 # hardware extra.
 RUN python -m pip install --no-cache-dir --timeout=300 --retries=3 \
-    --prefix=/install --no-deps /app/repeater \
+    --build-constraint /build/build-constraints.txt --prefix=/install --no-deps /app/repeater \
     && python -m pip install --no-cache-dir --timeout=300 --retries=3 \
     --prefix=/install \
     "pyyaml>=6.0.0" "cherrypy>=18.0.0" "paho-mqtt>=1.6.0" \
