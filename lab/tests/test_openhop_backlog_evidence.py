@@ -735,3 +735,58 @@ def test_the_case_removes_the_splice_it_created(monkeypatch, tmp_path):
     install_stub_rig(monkeypatch, tmp_path, rig)
     rig.case_c2(backlog=2, live=2)
     assert rig.splice_removed is True
+
+
+def test_a_live_marker_sent_after_the_drain_needs_no_a_side_stamp(
+    monkeypatch, tmp_path
+):
+    """A marker sent after the last backlog delivery cannot overlap the
+    drain: its queue row lives one fetch cycle, under the sampler's
+    cadence, so the stamp rule covers only the markers sent while the
+    drain ran.  Its delivery is still judged in full by the other legs.
+    """
+    markers = live_markers(2)
+    arrivals = a_side_arrivals_for(markers, iso_to_epoch(BACKLOG_AT) + 1.0)
+    del arrivals[markers[1]]
+    rig = StubRig(tmp_path / "evidence", backlog=2, live=2, a_side_arrivals=arrivals)
+    install_stub_rig(monkeypatch, tmp_path, rig)
+    # Give the SECOND live marker a send start AFTER the drain's last
+    # backlog delivery (BACKLOG_AT_PLUS); the first keeps none, which
+    # must stay fail-closed.
+    original_collect = matrix.PeerSender.collect
+
+    def collect_with_stamps(self, timeout):
+        result = original_collect(self, timeout)
+        stamps = {
+            markers[0]: None,
+            markers[1]: iso_to_epoch(BACKLOG_AT_PLUS) + 30.0,
+        }
+        for entry in result.get("sends") or []:
+            entry["started_at"] = matrix.stamp_to_iso(stamps[entry["nonce"]])
+        return result
+
+    monkeypatch.setattr(matrix.PeerSender, "collect", collect_with_stamps)
+    rig.case_c2(backlog=2, live=2)
+    payload = read_case(tmp_path / "evidence")
+    assert payload["pass"] is True, payload["failures"]
+    assert payload["a_side_arrival_evidence"]["sent_after_drain_markers"] == [
+        markers[1]
+    ]
+
+
+def test_a_live_marker_with_no_parseable_start_stays_subject_to_the_stamp_rule(
+    monkeypatch, tmp_path
+):
+    """The boundary must fail closed: a send without a parseable start
+    time cannot claim it ran after the drain, so the stamp rule holds."""
+    markers = live_markers(2)
+    arrivals = a_side_arrivals_for(markers, iso_to_epoch(BACKLOG_AT) + 1.0)
+    del arrivals[markers[1]]
+    rig = StubRig(tmp_path / "evidence", backlog=2, live=2, a_side_arrivals=arrivals)
+    install_stub_rig(monkeypatch, tmp_path, rig)
+    rig.case_c2(backlog=2, live=2)
+    payload = read_case(tmp_path / "evidence")
+    assert payload["pass"] is False
+    assert any(
+        "no A-side arrival evidence" in failure for failure in payload["failures"]
+    )

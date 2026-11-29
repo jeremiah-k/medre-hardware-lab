@@ -617,11 +617,13 @@ def merge_live_arrivals(
 
 
 def missing_live_arrivals(markers: set[str], arrivals: dict[str, float]) -> list[str]:
-    """Return the live markers that carry NO A-side arrival evidence.
+    """Return the overlap-eligible live markers with NO A-side stamp.
 
-    A marker without an A-side arrival stamp was never observed arriving
-    at companion A, so the overlap in time cannot be proven for it; the
-    caller must fail the case rather than shrink the counts.
+    The caller passes the markers the overlap claim covers (the ones
+    sent while the drain ran).  A marker among them without an A-side
+    arrival stamp was never observed arriving at companion A, so the
+    overlap in time cannot be proven for it; the caller must fail the
+    case rather than shrink the counts.
     """
     return sorted(marker for marker in markers if marker not in arrivals)
 
@@ -629,12 +631,13 @@ def missing_live_arrivals(markers: set[str], arrivals: dict[str, float]) -> list
 def live_evidence_failures(
     live_markers: set[str], arrivals: dict[str, float]
 ) -> list[str]:
-    """Fail when a live marker has no A-side arrival evidence.
+    """Fail when an overlap-eligible live marker has no A-side evidence.
 
     The overlap in time is a claim about what companion A admitted.  A
     live marker the companion's own queue never showed arriving makes the
     claim unprovable, so the case fails with the missing markers named
-    rather than shrinking the counts it judged.
+    rather than shrinking the counts it judged.  The caller passes only
+    the markers the overlap claim covers.
     """
     missing = missing_live_arrivals(live_markers, arrivals)
     if not missing:
@@ -1924,20 +1927,6 @@ class Matrix:
                 accepted=live_accepted,
                 reported_markers=len(live_markers_sent),
             )
-            # Every live marker must carry an A-SIDE arrival stamp.  A
-            # marker without one was never observed arriving at companion A,
-            # so the overlap in time cannot be proven for it.
-            failures += live_evidence_failures(live_markers_sent, live_arrivals)
-            missing = missing_live_arrivals(live_markers_sent, live_arrivals)
-            if (
-                back_send.get("pass") is not True
-                or len(back_markers) != backlog
-                or persisted_count != backlog
-                or set(persisted_markers) != back_markers
-            ):
-                failures.append(
-                    "the case needs a full persisted backlog before MEDRE starts"
-                )
             # The backlog's arrival stamps at MEDRE and the live markers'
             # A-SIDE arrival stamps are the overlap evidence.  The peer's
             # send acknowledgement is recorded as information only.
@@ -1951,6 +1940,60 @@ class Matrix:
                 if marker is not None and marker in mine
             ]
             report = ordering_report(markers)
+            backlog_arrival_stamps = [
+                stamp
+                for event in events
+                if nonce_marker(json.dumps(event, sort_keys=True)) in back_markers
+                and (stamp := wall_timestamp(event.get("created_at"))) is not None
+            ]
+            # A live marker SENT WHILE THE DRAIN STILL RAN must carry an
+            # A-SIDE arrival stamp: it is a marker the overlap claim
+            # covers, and its queue row lives across the drain's fetch
+            # cycles, well inside the sampler's cadence.  A live marker
+            # SENT after the last backlog delivery was recorded at MEDRE
+            # cannot overlap the drain - the FIFO queue is empty by then,
+            # so the client takes the row within one fetch cycle, faster
+            # than the sampler's cadence, and no rig can retain that
+            # evidence - so demanding a stamp for it would fail healthy
+            # runs on an observation the case's own pacing makes
+            # impossible.  Its delivery is still judged in full by the
+            # workload, order and duplicate legs.  A send with no
+            # parseable start time stays subject to the stamp rule: the
+            # boundary must fail closed.
+            live_send_started: dict[str, float] = {}
+            for entry in live_send.get("sends") or []:
+                if entry.get("accepted") is not True:
+                    continue
+                started = wall_timestamp(entry.get("started_at"))
+                if entry.get("nonce") is not None:
+                    live_send_started[entry["nonce"]] = (
+                        started if started is not None else float("-inf")
+                    )
+            drain_end = max(backlog_arrival_stamps) if backlog_arrival_stamps else None
+            if drain_end is None:
+                overlap_markers = set(live_markers_sent)
+            else:
+                overlap_markers = {
+                    marker
+                    for marker in live_markers_sent
+                    if live_send_started.get(marker, float("-inf")) < drain_end
+                }
+            sent_after_drain = sorted(set(live_markers_sent) - overlap_markers)
+            # An overlap-eligible marker without an A-SIDE arrival stamp
+            # was never observed arriving at companion A, so the overlap
+            # in time cannot be proven for it; the case fails with the
+            # missing markers named rather than shrinking the counts.
+            failures += live_evidence_failures(overlap_markers, live_arrivals)
+            missing = missing_live_arrivals(overlap_markers, live_arrivals)
+            if (
+                back_send.get("pass") is not True
+                or len(back_markers) != backlog
+                or persisted_count != backlog
+                or set(persisted_markers) != back_markers
+            ):
+                failures.append(
+                    "the case needs a full persisted backlog before MEDRE starts"
+                )
             live_markers = [
                 marker
                 for marker in (
@@ -1960,12 +2003,6 @@ class Matrix:
                 if marker is not None and marker in live_markers_sent
             ]
             live_report = ordering_report(live_markers)
-            backlog_arrival_stamps = [
-                stamp
-                for event in events
-                if nonce_marker(json.dumps(event, sort_keys=True)) in back_markers
-                and (stamp := wall_timestamp(event.get("created_at"))) is not None
-            ]
             live_a_side_stamps = [
                 live_arrivals[marker]
                 for marker in sorted(live_markers_sent)
@@ -2033,7 +2070,13 @@ class Matrix:
                     "stretching the pre-queued backlog's fetch-bound drain "
                     "to tens of seconds while the radio-side live traffic "
                     "is not delayed; the live batch is armed at the FIRST "
-                    "observed backlog delivery"
+                    "observed backlog delivery. The A-side stamp rule "
+                    "covers the live markers sent while the drain ran: a "
+                    "marker sent after the last backlog delivery at MEDRE "
+                    "cannot overlap the drain (the queue is empty, so its "
+                    "row lives one fetch cycle, under the sampler's "
+                    "cadence), and its delivery is judged by the "
+                    "workload, order and duplicate legs instead"
                 ),
                 "backlog_requested": backlog,
                 "backlog_persisted": persisted_count,
@@ -2061,6 +2104,7 @@ class Matrix:
                 "a_side_arrival_evidence": {
                     "markers_with_evidence": len(live_arrivals),
                     "missing_markers": missing,
+                    "sent_after_drain_markers": sent_after_drain,
                     "arrival_stamps": {
                         marker: stamp_to_iso(stamp)
                         for marker, stamp in sorted(live_arrivals.items())
