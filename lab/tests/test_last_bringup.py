@@ -14,6 +14,7 @@ import hashlib
 import importlib.util
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,7 @@ last_bringup = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(last_bringup)
 
 UP_SH = (ROOT / "lab" / "up.sh").read_text(encoding="utf-8")
+BRIDGE_UP_SH = (ROOT / "lab/openhop-bridge/bridge_up.sh").read_text(encoding="utf-8")
 
 
 def write_lock(tmp_path: Path) -> None:
@@ -105,6 +107,45 @@ def test_up_sh_records_on_every_path_that_leaves_a_rig_up():
     assert "python3 lab/last_bringup.py" in UP_SH
     plain_call = UP_SH.index("write_last_bringup_record", UP_SH.index("lab/VERSION"))
     assert UP_SH.index('log "Interop lab is UP"') > plain_call
+
+
+def test_the_bridge_entry_point_records_its_own_bring_up():
+    """The bridge bring-up is a separate entry point, and it records too.
+
+    Without its own record the last bring-up would still name the
+    profile before the bridge, and 'medre-lab preset save' would record a
+    topology pairing that never ran.
+    """
+    assert "lab/last_bringup.py --topology openhop-radio" in BRIDGE_UP_SH
+    assert "--expected-lock-sha256" in BRIDGE_UP_SH
+    # The stale record is removed when the bridge starts, so a failed
+    # bring-up leaves no record of a rig that is not up.
+    assert "rm -f lab/state/last-bringup.json" in BRIDGE_UP_SH
+
+
+def test_the_record_is_written_through_the_command_line(tmp_path: Path):
+    """The recorder is driven the way the shell drives it."""
+    write_lock(tmp_path)
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "lab/last_bringup.py"),
+            "--topology",
+            "openhop-radio",
+            "--flag=--skip-build",
+            "--lab-root",
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    record = json.loads(
+        (tmp_path / "lab/state/last-bringup.json").read_text(encoding="utf-8")
+    )
+    assert record["topology"] == "openhop-radio"
+    assert record["flags"] == ["--skip-build"]
+    assert json.loads(result.stdout) == record
 
 
 def test_up_sh_collects_the_flag_set(tmp_path: Path):

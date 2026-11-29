@@ -354,6 +354,19 @@ EOF
 python3 lab/version_record.py remove openhop_bridge_profile lab/VERSION
 python3 lab/version_record.py compact lab/VERSION
 
+# --- Last-bringup record ------------------------------------------------------
+# The bridge bring-up is a bring-up: it records the topology and the lock
+# content it ran with, so a later 'medre-lab preset save' describes the rig
+# that is actually up (the record was removed at the start of this run).
+log "Recording lab/state/last-bringup.json (topology openhop-radio)"
+record_args=()
+if ((SKIP_BUILD)); then
+	record_args+=("--flag=--skip-build")
+fi
+python3 lab/last_bringup.py --topology openhop-radio \
+	--expected-lock-sha256 "${CURRENT_LOCK_SHA256}" "${record_args[@]}" >/dev/null ||
+	die "could not record lab/state/last-bringup.json"
+
 log "openHop bridge profile is UP"
 cat <<EOF
   repeater A:   medre-lab-openhop-repeater-a (MEDRE is its only companion client)
