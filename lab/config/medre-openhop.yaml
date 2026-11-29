@@ -65,8 +65,8 @@ adapters:
       relay_prefix: "[{sender}/{origin_label}]: "
 
   # ---------------------------------------------------------------------------
-  # The existing MeshC simulation endpoint, unchanged from the `normal`
-  # profile's channel identity (index 0 primary, index 2 secondary).
+  # The shared MeshC simulation endpoint. The lifecycle-only profile does
+  # not provision channel names or qualify MeshC delivery.
   # ---------------------------------------------------------------------------
   meshtastic:
     radio-c:

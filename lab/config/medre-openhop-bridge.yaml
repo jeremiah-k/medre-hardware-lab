@@ -2,7 +2,7 @@
 # MEDRE Phase 3B bridge runtime (openHop radio overlay) - contract template.
 #
 # This committed file is the canonical MEDRE configuration for the Phase 3B
-# bridge qualifier. lab/openhop-bridge/bridge_proof.sh copies it to
+# bridge qualifier. lab/openhop-bridge/bridge_up.sh renders it to
 # lab/state/config/medre-openhop-bridge.yaml (no substitutions - it carries
 # no secret) and the generated copy is the one mounted read-only into the
 # medre-openhop-bridge container.
@@ -15,10 +15,9 @@
 # - NO matrix adapter and NO lxmf adapter: this profile qualifies the
 #   MEDRE bridge between the openHop radio overlay and MeshC, not rooms.
 # - ONE route, "openhop-bridge": openhop-a <-> radio-c, bidirectional, and
-#   ENABLED ONLY HERE. The Phase 2 openhop profile keeps its route disabled
-#   (see lab/config/medre-openhop.yaml) and the default lab rig has no
-#   such route at all: a bidirectional openHop<->MeshC bridge exists only
-#   in this test config.
+#   enabled here and in the fault-spliced variant. The Phase 2 openhop
+#   profile keeps its route disabled (see lab/config/medre-openhop.yaml);
+#   the default lab rig has no such route.
 # - source_channel/dest_channel are the channel INDEX strings the two
 #   adapters use on the wire ("0"). Pinning both ends keeps wrong-channel
 #   traffic from crossing (the negative case in the proof).

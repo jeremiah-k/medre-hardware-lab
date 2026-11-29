@@ -21,7 +21,7 @@ WHAT IT DOES
    whose companion delivers it to the subscriber.
 3. Asserts, inside a bounded window:
      * the subscriber at A received EXACTLY ONE channel message,
-     * that message's text is byte-exact the nonce,
+     * that message's decoded text is exactly the expected wire text,
      * the sender at B received NO channel message (no echo).
 
 SINGLE-CLIENT RULE
@@ -88,6 +88,10 @@ async def _connect(host: str, port: int) -> tuple[object | None, dict]:
     }
     if not info.get("public_key"):
         evidence["error"] = "SELF_INFO carries no public_key"
+        try:
+            await asyncio.wait_for(client.disconnect(), timeout=5.0)
+        except Exception:
+            evidence["disconnect_failed"] = True
         return None, evidence
     return client, evidence
 
@@ -105,12 +109,17 @@ class _Drain:
         import meshcore
 
         while time.monotonic() < deadline:
-            remaining = max(0.5, deadline - time.monotonic())
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
             try:
                 event = await client.commands.get_msg(
                     timeout=min(DRAIN_POLL_SECONDS, remaining)
                 )
             except Exception:
+                self.failed = True
+                return
+            if time.monotonic() > deadline:
                 self.failed = True
                 return
             event_type = str(getattr(event, "type", ""))
@@ -169,10 +178,12 @@ async def proof(args) -> dict:
     deadline = time.monotonic() + args.window
     sub_drain = _Drain("subscriber")
     send_drain = _Drain("sender")
-    drains = asyncio.gather(
-        sub_drain.run(subscriber, deadline), send_drain.run(sender, deadline)
-    )
+    # The two companions are independent, but commands on one SDK client
+    # are not. Observe A during B's send and start B's drain only after
+    # that command completes. Queued echoes remain observable afterwards.
+    subscriber_task = asyncio.create_task(sub_drain.run(subscriber, deadline))
 
+    completed = False
     try:
         sender_name = (send_evidence.get("self_info") or {}).get("name") or ""
         # openHop prefixes an outgoing GROUP TEXT with the sending companion's
@@ -193,6 +204,8 @@ async def proof(args) -> dict:
                 f"companion B refused the channel send: {evidence['send_event']}"
             )
             return evidence
+        await send_drain.run(sender, deadline)
+        completed = True
     except asyncio.TimeoutError:
         evidence["reason"] = "the channel send timed out"
         return evidence
@@ -202,7 +215,9 @@ async def proof(args) -> dict:
 
     finally:
         try:
-            await drains
+            if not completed:
+                subscriber_task.cancel()
+            await asyncio.gather(subscriber_task, return_exceptions=True)
         finally:
             for client in (subscriber, sender):
                 try:

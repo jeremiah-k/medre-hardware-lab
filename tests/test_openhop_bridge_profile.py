@@ -63,6 +63,8 @@ def test_bridge_publishes_no_ports(compose):
         "openhop-radio-relay",
         "openhop-repeater-a",
         "openhop-repeater-b",
+        "openhop-mesh-c-medre",
+        "openhop-mesh-c-peer",
     ):
         assert "ports" not in services[name], f"{name} must not publish ports"
 
@@ -201,6 +203,6 @@ def test_seed_script_uses_the_lock_and_exact_revision():
     assert "--check" in seed
     assert "git bundle list-heads" in seed
     assert 'fetch --no-tags "${repo}" "${sha}"' in seed
-    assert 'checkout --detach "${sha}"' in seed
+    assert 'checkout --no-overwrite-ignore --detach "${sha}"' in seed
     assert "status --porcelain" in seed
     assert not re.search(r"[0-9a-f]{40}", seed)

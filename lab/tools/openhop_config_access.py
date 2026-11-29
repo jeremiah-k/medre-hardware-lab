@@ -44,9 +44,9 @@ def stat_readable(st: os.stat_result, uid: int) -> bool:
     """
     if st.st_uid == uid:
         return bool(st.st_mode & stat.S_IRUSR)
-    if st.st_mode & stat.S_IROTH:
-        return True
-    return st.st_gid == uid and bool(st.st_mode & stat.S_IRGRP)
+    if st.st_gid == uid:
+        return bool(st.st_mode & stat.S_IRGRP)
+    return bool(st.st_mode & stat.S_IROTH)
 
 
 def acl_readable(path: Path, uid: int) -> bool:
@@ -146,7 +146,7 @@ def grant(path: Path, uid: int = REPEATER_UID) -> None:
         detail = result.stderr.strip()
         message = f"{detail}\n{refusal(path, uid)}" if detail else refusal(path, uid)
         raise AccessRefused(message)
-    if not acl_readable(path, uid):
+    if not uid_can_read(path, uid):
         raise AccessRefused(refusal(path, uid))
 
 

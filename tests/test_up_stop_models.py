@@ -107,7 +107,7 @@ def test_the_fault_cleanup_stop_pairs_the_bridge_profile():
     ]
     assert fault_stops, "the fault cleanup stop went missing"
     for profiles, services in fault_stops:
-        assert services == ["medre-openhop-fault"]
+        assert services in (["medre-openhop-fault"], ["openhop-fault-proxy"])
         assert "openhop-bridge" in profiles, (
             f"the fault stop activates {profiles} without the bridge "
             "profile: the fault services depend on openhop-repeater-a, "

@@ -216,11 +216,12 @@ class RelayClient:
         except Exception:  # pragma: no cover - best effort close
             pass
 
-    def enqueue(self, cmd: int, payload: bytes = b"") -> None:
+    def enqueue(self, cmd: int, payload: bytes = b"") -> bool:
         self.last_activity = time.monotonic()
         frame = build_frame(cmd, payload)
         try:
             self.queue.put_nowait(frame)
+            return True
         except asyncio.QueueFull:
             self.dropped += 1
             LOGGER.warning(
@@ -228,6 +229,7 @@ class RelayClient:
                 self.index,
                 self.dropped,
             )
+            return False
 
     async def writer_loop(self) -> None:
         while True:
@@ -260,15 +262,8 @@ class VirtualRadioRelay:
     async def handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
-        # Exactly two clients live on the medium. When a THIRD connection
-        # arrives the slot is taken from the client that has been quiet
-        # longest: the openHop radio driver reconnects with backoff by opening
-        # a new socket, so a stale socket can still be open here for a moment
-        # and must not keep the medium full.
-        #
-        # A short grace period lets a genuinely closed peer be reaped first
-        # (its EOF removes it), so a healthy peer is never evicted in favour
-        # of a stale one.
+        # A reconnect may take a free slot after EOF. Activity is not an
+        # endpoint identity, so never evict a healthy (possibly idle) peer.
         client = RelayClient(-1, reader, writer)
         pending = []
         if self.token:
@@ -302,15 +297,10 @@ class VirtualRadioRelay:
                 return
         if len(self.clients) >= MAX_CLIENTS:
             await asyncio.sleep(RECONNECT_GRACE_SECONDS)
-        while len(self.clients) >= MAX_CLIENTS:
-            stale = min(self.clients, key=lambda c: c.last_activity)
-            self.clients.remove(stale)
-            LOGGER.warning(
-                "evicting client %d (least recently active) to keep exactly two "
-                "clients on the medium",
-                stale.index,
-            )
-            stale.close()
+        if len(self.clients) >= MAX_CLIENTS or reader.at_eof() or writer.is_closing():
+            writer.close()
+            await writer.wait_closed()
+            return
         client.index = next(
             index
             for index in range(MAX_CLIENTS)
@@ -416,20 +406,20 @@ class VirtualRadioRelay:
             client.enqueue(CMD_TX_DONE, struct.pack("<I", SIM_AIRTIME_US))
             return
         digest = hashlib.sha256(payload).hexdigest()[:12]
-        LOGGER.info(
-            "client %d transmitted %dB (sha256:%s) -> client %d",
-            client.index,
-            len(payload),
-            digest,
-            peer.index,
-        )
         rx_payload = (
             struct.pack("<hhh", SIM_RSSI_DBM, SIM_SNR_X10, SIM_SIGNAL_RSSI_DBM)
             + payload
         )
-        peer.rx_count += 1
-        peer.enqueue(CMD_RX_PACKET, rx_payload)
-        self.tx_forwarded += 1
+        if peer.enqueue(CMD_RX_PACKET, rx_payload):
+            peer.rx_count += 1
+            self.tx_forwarded += 1
+            LOGGER.info(
+                "client %d transmitted %dB (sha256:%s) -> client %d",
+                client.index,
+                len(payload),
+                digest,
+                peer.index,
+            )
         client.enqueue(CMD_TX_DONE, struct.pack("<I", SIM_AIRTIME_US))
 
     def _peer_of(self, client: RelayClient) -> Optional[RelayClient]:

@@ -118,6 +118,7 @@ import argparse
 import asyncio
 import contextlib
 import json
+import math
 import time
 
 STATS = {
@@ -171,7 +172,7 @@ def window_deadline(fault: dict, key: str) -> float | None:
     deadline passes.
     """
     deadline = fault.get(key)
-    if not isinstance(deadline, (int, float)):
+    if type(deadline) not in (int, float) or not math.isfinite(deadline):
         return None
     if time.time() >= float(deadline):
         return None
@@ -436,13 +437,16 @@ class MessageFrameDropper:
     def __init__(self, path: str) -> None:
         self.path = path
         self.buf = b""
+        self.discard_reason: str | None = None
 
     def active(self) -> bool:
         return bool(read_dynamic_fault(self.path).get(DROP_MESSAGE_FRAMES_KEY))
 
-    def feed(self, data: bytes, connection: int) -> bytes:
+    def feed(self, data: bytes, connection: int, *, discard: str | None = None) -> bytes:
         """Parse frames out of ``data`` and return what must be forwarded."""
         self.buf += data
+        if discard is not None:
+            self.discard_reason = discard
         out = bytearray()
         while self.buf:
             if len(self.buf) < 3:
@@ -456,6 +460,14 @@ class MessageFrameDropper:
                 break
             frame = self.buf[: 3 + length]
             self.buf = self.buf[3 + length :]
+            reason = self.discard_reason
+            self.discard_reason = discard if self.buf else None
+            if reason is not None:
+                if reason == "request" and trace_enabled():
+                    for record in trace_forward_records(connection, frame):
+                        record["event"] = "request_stall_frame_withheld"
+                        print(json.dumps(record), flush=True)
+                continue
             if (
                 self.active()
                 and len(frame) > 3
@@ -502,6 +514,10 @@ async def pipe(
             # The request-opened reply stall: the request itself keeps
             # passing; the stall opens on it and withholds the replies.
             stall.observe_request(connection)
+            records = trace.feed(connection, data)
+            if trace_enabled():
+                for record in records:
+                    print(json.dumps(record), flush=True)
             if window.close_active():
                 # The close-window fault: the client has put a request in
                 # flight (on a live link the next fetch or probe, on a
@@ -516,10 +532,6 @@ async def pipe(
                 continue
             writer.write(data)
             await writer.drain()
-            records = trace.feed(connection, data)
-            if trace_enabled():
-                for record in records:
-                    print(json.dumps(record), flush=True)
     except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError):
         pass
     finally:
@@ -565,72 +577,48 @@ async def handle(
         nonlocal drop_after_n, close_after_n, stall_after_n
         seen = 0
         trace = FrameTrace(FRAME_OUT_START)
-        withheld = FrameTrace(FRAME_OUT_START)
         try:
             while True:
                 data = await server_reader.read(65536)
                 if not data:
                     break
                 seen += 1
-                if drop_after_n > 0 and seen <= drop_after_n:
-                    STATS["server_chunks_dropped"] += 1
-                    continue
                 if close_after_n > 0 and seen >= close_after_n:
                     STATS["closed_by_fault"] += 1
-                    print(
-                        json.dumps(
-                            {"event": "closed_by_fault", "connection": connection}
-                        ),
-                        flush=True,
-                    )
+                    print(json.dumps({"event": "closed_by_fault", "connection": connection}), flush=True)
                     break
+
+                def discard_reason() -> str | None:
+                    if window.stall_s2c_active():
+                        window.announce("reply_stall_window", connection)
+                        STATS["stall_window_chunks_dropped"] += 1
+                        return "window"
+                    window.disarm_announcement("reply_stall_window", connection)
+                    if stall.withholds_replies():
+                        STATS["request_stall_chunks_withheld"] += 1
+                        return "request"
+                    if blackhole.drops("stall_server_to_client", connection, "stalled_server_to_client"):
+                        return "blackhole"
+                    return None
+
+                discard = discard_reason()
+                if drop_after_n > 0 and seen <= drop_after_n:
+                    STATS["server_chunks_dropped"] += 1
+                    discard = discard or "scripted"
                 if stall_after_n > 0 and seen >= stall_after_n:
                     STATS["stalled"] += 1
-                    print(
-                        json.dumps({"event": "stalled", "connection": connection}),
-                        flush=True,
-                    )
-                    # Hold the connection open but send nothing further.
-                    continue
-                if window.stall_s2c_active():
-                    # The reply-stall window: every server->client frame -
-                    # a handshake reply, a liveness-probe reply, a fetched
-                    # message frame - is swallowed like any other frame,
-                    # on every connection inside the window.
-                    window.announce("reply_stall_window", connection)
-                    STATS["stall_window_chunks_dropped"] += 1
-                    continue
-                window.disarm_announcement("reply_stall_window", connection)
-                if stall.withholds_replies():
-                    # The request-opened reply stall: the reply is
-                    # withheld while the stall holds (re-read per chunk,
-                    # so clearing the flag restores forwarding at once).
-                    STATS["request_stall_chunks_withheld"] += 1
-                    if trace_enabled():
-                        for record in withheld.feed(connection, data):
-                            record["event"] = "request_stall_frame_withheld"
-                            print(json.dumps(record), flush=True)
-                    continue
-                withheld.buf = b""
-                if blackhole.drops(
-                    "stall_server_to_client",
-                    connection,
-                    "stalled_server_to_client",
-                ):
-                    continue
-                selective = dropper.active()
-                # Maintain frame boundaries across policy changes.
-                data = dropper.feed(data, connection)
-                if not data:
-                    continue
-                # The startup setting applies throughout a manual run.
-                # A case can separately arm the same delay on an attached link.
-                live_delay_ms = read_dynamic_fault(fault_file).get(
-                    "live_delay_ms", delay_ms
-                )
-                if type(live_delay_ms) is int and live_delay_ms > 0:
+                    print(json.dumps({"event": "stalled", "connection": connection}), flush=True)
+                    discard = discard or "scripted"
+                # Delay complete input processing, not a partially classified frame.
+                live_delay_ms = read_dynamic_fault(fault_file).get("live_delay_ms", delay_ms)
+                if discard is None and type(live_delay_ms) is int and live_delay_ms > 0:
                     STATS["delayed_ms_total"] += live_delay_ms
                     await asyncio.sleep(live_delay_ms / 1000)
+                    discard = discard_reason()
+                selective = dropper.active()
+                data = dropper.feed(data, connection, discard=discard)
+                if not data:
+                    continue
                 client_writer.write(data)
                 await client_writer.drain()
                 STATS["server_chunks_forwarded"] += 1
@@ -665,6 +653,11 @@ async def handle(
         client_writer.close()
         server_writer.close()
         await asyncio.gather(*tasks, return_exceptions=True)
+        for writer in (server_writer, client_writer):
+            try:
+                await asyncio.wait_for(writer.wait_closed(), timeout=5)
+            except (TimeoutError, OSError):
+                writer.transport.abort()
         print(
             json.dumps({"event": "connection_close", "connection": connection}),
             flush=True,
@@ -699,7 +692,10 @@ async def main() -> None:
     args = parser.parse_args()
     if args.fault_file:
         try:
-            fault = json.loads(open(args.fault_file, encoding="utf-8").read())
+            with open(args.fault_file, encoding="utf-8") as stream:
+                fault = json.load(stream)
+            if not isinstance(fault, dict):
+                raise ValueError("fault settings must be an object")
         except (OSError, ValueError) as exc:
             print(
                 json.dumps({"event": "fault_file_unreadable", "error": str(exc)}),
@@ -716,27 +712,27 @@ async def main() -> None:
             await asyncio.sleep(5)
             payload = dict(STATS)
             payload["observed_at"] = time.time()
-            with open(args.stats_file, "w", encoding="utf-8") as handle:
-                json.dump(payload, handle)
+            try:
+                with open(args.stats_file, "w", encoding="utf-8") as handle:
+                    json.dump(payload, handle)
+            except OSError as exc:
+                print(json.dumps({"event": "stats_write_failed", "error": str(exc)}), flush=True)
 
     asyncio.create_task(report())
     stall = RequestStall(args.fault_file)
-    server = await asyncio.start_server(
-        lambda r, w: handle(
-            r,
-            w,
-            args.upstream_host,
-            args.upstream_port,
-            args.delay_ms,
-            args.drop_after_n,
-            args.close_after_n,
-            args.stall_after_n,
-            args.fault_file,
-            stall,
-        ),
-        args.listen_host,
-        args.listen_port,
-    )
+    slot = asyncio.Lock()
+
+    async def single_client(reader, writer):
+        if slot.locked():
+            writer.close()
+            await writer.wait_closed()
+            return
+        async with slot:
+            await handle(reader, writer, args.upstream_host, args.upstream_port,
+                         args.delay_ms, args.drop_after_n, args.close_after_n,
+                         args.stall_after_n, args.fault_file, stall)
+
+    server = await asyncio.start_server(single_client, args.listen_host, args.listen_port)
     print(
         json.dumps(
             {

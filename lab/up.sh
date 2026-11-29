@@ -126,14 +126,14 @@ fi
 source .env
 : "${LAB_SOURCE_MANIFEST:?Run medre-lab docker prepare first}"
 BRINGUP_LOCK_SHA256="$(python3 -c 'import hashlib; from pathlib import Path; print(hashlib.sha256(Path("sources.lock.json").read_bytes()).hexdigest())')"
+[[ ${LAB_SOURCE_LOCK_SHA256:-} == "${BRINGUP_LOCK_SHA256}" ]] ||
+	die "Prepared sources differ from sources.lock.json; run medre-lab docker prepare"
 if ((WITH_OPENHOP || WITH_OPENHOP_RADIO)); then
-	[[ ${LAB_SOURCE_LOCK_SHA256:-} == "${BRINGUP_LOCK_SHA256}" ]] ||
-		die "Prepared sources differ from sources.lock.json; run medre-lab docker prepare"
 	: "${LAB_SOURCE_MANIFEST_OPENHOP:?Run medre-lab docker prepare first}"
-	python3 lab/check_source_mounts.py "${LAB_SOURCE_MANIFEST_OPENHOP}" --host-only ||
+	python3 lab/check_source_mounts.py "${LAB_SOURCE_MANIFEST_OPENHOP}" --host-only --lock sources.lock.json ||
 		die "openHop source provenance check failed"
 fi
-python3 lab/check_source_mounts.py "${LAB_SOURCE_MANIFEST}" --host-only
+python3 lab/check_source_mounts.py "${LAB_SOURCE_MANIFEST}" --host-only --lock sources.lock.json
 export MMRELAY_SRC="${MMRELAY_SRC:-${LAB_ROOT}/sources/mmrelay}"
 
 if [[ ! -d "${MMRELAY_SRC}/src/mmrelay" ]]; then
@@ -196,7 +196,17 @@ RELAYS=(a b)
 # Derived images are local build artifacts, not registry images. Fail before
 # stopping running services or resetting durable state when reuse is impossible.
 if ((SKIP_BUILD)); then
-	for image in medre-lab/synapse-lab:latest medre-lab/meshtasticd-lab:latest; do
+	if ((WITH_OPENHOP_RADIO)); then
+		images=(medre-lab/openhop-radio-relay:latest medre-lab/openhop-repeater:latest medre-lab/medre-openhop-dev:latest)
+	elif ((WITH_OPENHOP)); then
+		images=(medre-lab/meshtasticd-lab:latest medre-lab/openhop-repeater:latest medre-lab/medre-openhop-dev:latest)
+	else
+		images=(medre-lab/synapse-lab:latest medre-lab/meshtasticd-lab:latest medre-lab/mmrelay-dev:latest medre-lab/lab-tools:latest)
+        if ((WITH_MEDRE || WITH_NORMAL)); then
+            images+=(medre-lab/medre-dev:latest)
+        fi
+	fi
+	for image in "${images[@]}"; do
 		docker image inspect "${image}" >/dev/null 2>&1 ||
 			die "Missing local wrapper ${image}; rerun without --skip-build"
 	done
@@ -286,7 +296,10 @@ log "Ensuring previous MEDRE owners are DOWN (single-instance rule)"
 # containers, so the cleanup semantics are unchanged.
 docker compose --profile openhop-bridge --profile openhop-fault stop medre-openhop-fault >/dev/null
 docker compose --profile openhop-bridge stop medre-openhop-bridge >/dev/null
-docker compose --profile openhop stop medre-openhop >/dev/null
+docker compose --profile openhop stop medre-openhop openhop-repeater openhop-mesh-c-medre >/dev/null
+docker compose --profile openhop-bridge stop openhop-mesh-c-peer >/dev/null
+docker compose --profile openhop-bridge --profile openhop-fault stop openhop-fault-proxy >/dev/null
+docker compose --profile openhop-radio stop openhop-repeater-a openhop-repeater-b openhop-radio-relay >/dev/null
 docker compose --profile medre stop medre-relay >/dev/null
 docker compose --profile medre stop meshtasticd-a-medre meshtasticd-b-medre >/dev/null
 docker compose --profile normal stop medre-normal >/dev/null
@@ -324,15 +337,14 @@ if ((WITH_OPENHOP)); then
 	MEDRE_MESHCORE_SRC="${MEDRE_MESHCORE_SRC:-${LAB_ROOT}/sources/medre-adapter-meshcore}"
 	MEDRE_MESHTASTIC_OPENHOP_SRC="${MEDRE_MESHTASTIC_OPENHOP_SRC:-${LAB_ROOT}/sources/medre-adapter-meshtastic-openhop}"
 	for src in \
-		"${OPENHOP_CORE_SRC}:openhop_core" \
-		"${OPENHOP_REPEATER_SRC}:openhop_repeater" \
-		"${MEDRE_OPENHOP_SRC}:medre" \
-		"${MEDRE_MESHCORE_SRC}:medre-adapter-meshcore" \
-		"${MEDRE_MESHTASTIC_OPENHOP_SRC}:medre-adapter-meshtastic"; do
-		dir="${src%%:*}"
-		label="${src##*:}"
+		"${OPENHOP_CORE_SRC}" \
+		"${OPENHOP_REPEATER_SRC}" \
+		"${MEDRE_OPENHOP_SRC}" \
+		"${MEDRE_MESHCORE_SRC}" \
+		"${MEDRE_MESHTASTIC_OPENHOP_SRC}"; do
+		dir="${src}"
 		[[ -d ${dir} ]] ||
-			die "openHop source ${dir} (${label}) is missing; run 'medre-lab sources fetch'"
+			die "openHop source ${dir} is missing; run 'medre-lab sources fetch'"
 	done
 	export OPENHOP_CORE_SRC OPENHOP_REPEATER_SRC MEDRE_OPENHOP_SRC \
 		MEDRE_MESHCORE_SRC MEDRE_MESHTASTIC_OPENHOP_SRC
@@ -357,7 +369,7 @@ if ((WITH_OPENHOP)); then
 	# --- Build -------------------------------------------------------------
 	if ((! SKIP_BUILD)); then
 		log "Building images (openhop repeater + medre openhop)"
-		"${COMPOSE[@]}" build openhop-repeater medre-openhop
+		"${COMPOSE[@]}" build openhop-repeater medre-openhop openhop-mesh-c-medre
 	else
 		log "Skipping image build"
 	fi
@@ -371,87 +383,20 @@ if ((WITH_OPENHOP)); then
 	# companion keeps the SAME identity across restarts (persistence
 	# evidence).
 	log "Generating openHop configs into lab/state/config/"
-	mkdir -p lab/state/openhop
-	OPENHOP_SECRETS="lab/state/openhop/secrets.env"
-	if [[ ! -f ${OPENHOP_SECRETS} ]]; then
-		python3 - "${OPENHOP_SECRETS}" <<'PYSECRETS'
-import os
-import secrets
-import sys
-
-path = sys.argv[1]
-if os.path.exists(path):
-    raise SystemExit(f"refusing to overwrite {path}")
-values = {
-    "OPENHOP_COMPANION_IDENTITY_KEY": secrets.token_bytes(32).hex(),
-    "OPENHOP_ADMIN_PASSWORD": secrets.token_urlsafe(24),
-    "OPENHOP_GUEST_PASSWORD": secrets.token_urlsafe(24),
-    "OPENHOP_JWT_SECRET": secrets.token_hex(32),
-}
-with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as handle:
-    for key, value in values.items():
-        handle.write(f"{key}={value}\n")
-os.chmod(path, 0o600)
-print(f"  generated {path} (mode 0600, gitignored)")
-PYSECRETS
-	else
-		echo "  ${OPENHOP_SECRETS} present, reusing it (identity persists across restarts)"
-	fi
-	# shellcheck disable=SC1090
-	source "${OPENHOP_SECRETS}"
-	export OPENHOP_COMPANION_IDENTITY_KEY OPENHOP_ADMIN_PASSWORD \
-		OPENHOP_GUEST_PASSWORD OPENHOP_JWT_SECRET
-	python3 - <<'PYGEN'
-import os
-import sys
-
-pairs = (
-    ("__OPENHOP_COMPANION_IDENTITY_KEY__", "OPENHOP_COMPANION_IDENTITY_KEY"),
-    ("__OPENHOP_ADMIN_PASSWORD__", "OPENHOP_ADMIN_PASSWORD"),
-    ("__OPENHOP_GUEST_PASSWORD__", "OPENHOP_GUEST_PASSWORD"),
-    ("__OPENHOP_JWT_SECRET__", "OPENHOP_JWT_SECRET"),
-)
-for template, target, placeholders in (
-    (
-        "lab/config/openhop-repeater.yaml",
-        "lab/state/config/openhop-repeater.yaml",
-        pairs,
-    ),
-    (
-        "lab/config/medre-openhop.yaml",
-        "lab/state/config/medre-openhop.yaml",
-        (),
-    ),
-):
-    with open(template, encoding="utf-8") as handle:
-        text = handle.read()
-    for placeholder, env_key in placeholders:
-        text = text.replace(placeholder, os.environ[env_key])
-    for placeholder, _ in placeholders:
-        if placeholder in text:
-            raise SystemExit(f"unsubstituted placeholder remains in {template}: {placeholder}")
-    with open(target, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    print(f"  {target} generated")
-PYGEN
-	chmod 0600 lab/state/config/openhop-repeater.yaml
-	# The repeater container reads this as uid 1000; grant it a POSIX ACL
-	# entry when the invoking user has another uid (refuses otherwise).
-	python3 lab/tools/openhop_config_access.py grant \
-		lab/state/config/openhop-repeater.yaml
+	python3 lab/tools/openhop_config_render.py openhop
 
 	# --- Bring-up ----------------------------------------------------------
 	log "Starting the MeshC sim node (meshtasticd-c-medre)"
-	"${COMPOSE[@]}" up -d meshtasticd-c-medre
+	"${COMPOSE[@]}" up -d --no-build openhop-mesh-c-medre
 	log "Starting the openHop repeater (radio_type: null)"
-	"${COMPOSE[@]}" up -d --force-recreate openhop-repeater
+	"${COMPOSE[@]}" up -d --no-build --force-recreate openhop-repeater
 	log "Starting medre-openhop (meshcore adapter -> openhop-repeater:5000)"
-	"${COMPOSE[@]}" up -d --force-recreate medre-openhop
+	"${COMPOSE[@]}" up -d --no-build --force-recreate medre-openhop
 
 	openhop_wait_healthy() {
 		local container=$1 limit=$2 waited=0 state
 		while ((waited < limit)); do
-			state="$(docker inspect -f '{{.State.Health.Status}}' "${container}" 2>/dev/null || echo missing)"
+			state="$(timeout 5s docker inspect -f '{{.State.Health.Status}}' "${container}" 2>/dev/null || echo missing)"
 			case "${state}" in
 			healthy)
 				echo "  ${container}: healthy (${waited}s)"
@@ -466,7 +411,7 @@ PYGEN
 		done
 		die "${container} did not become healthy within ${limit}s"
 	}
-	openhop_wait_healthy medre-lab-mesh-c-medre 240
+	openhop_wait_healthy medre-lab-openhop-mesh-c-medre 240
 	openhop_wait_healthy medre-lab-openhop-repeater 240
 	openhop_wait_healthy medre-lab-medre-openhop 240
 	python3 lab/openhop_image_pins.py --running --repeater medre-lab-openhop-repeater --medre medre-lab-medre-openhop
@@ -504,7 +449,7 @@ EOF
 	cat <<EOF
   openhop-repeater: medre-lab-openhop-repeater (companion TCP 5000, private network only)
   medre-openhop:     medre-lab-medre-openhop (meshcore -> openhop-repeater:5000, meshtastic -> meshtasticd-c-medre)
-  MeshC sim node:    medre-lab-mesh-c-medre
+  MeshC sim node:    medre-lab-openhop-mesh-c-medre
   Logs:              ${LOG_DIR}/openhop-repeater-${TS}.log, ${LOG_DIR}/medre-openhop-${TS}.log
   Lifecycle check:   lab/openhop/lifecycle_check.sh
   Teardown:          lab/down.sh
@@ -529,13 +474,12 @@ if ((WITH_OPENHOP_RADIO)); then
 	OPENHOP_REPEATER_SRC="${OPENHOP_REPEATER_SRC:-${LAB_ROOT}/sources/openhop-repeater}"
 	MEDRE_MESHCORE_SRC="${MEDRE_MESHCORE_SRC:-${LAB_ROOT}/sources/medre-adapter-meshcore}"
 	for src in \
-		"${OPENHOP_CORE_SRC}:openhop_core" \
-		"${OPENHOP_REPEATER_SRC}:openhop_repeater" \
-		"${MEDRE_MESHCORE_SRC}:medre-adapter-meshcore"; do
-		dir="${src%%:*}"
-		label="${src##*:}"
+		"${OPENHOP_CORE_SRC}" \
+		"${OPENHOP_REPEATER_SRC}" \
+		"${MEDRE_MESHCORE_SRC}"; do
+		dir="${src}"
 		[[ -d ${dir} ]] ||
-			die "openHop radio source ${dir} (${label}) is missing; run 'medre-lab sources fetch'"
+			die "openHop radio source ${dir} is missing; run 'medre-lab sources fetch'"
 	done
 	export OPENHOP_CORE_SRC OPENHOP_REPEATER_SRC MEDRE_MESHCORE_SRC
 	OPENHOP_CORE_REF_HEAD="$(git -C "${OPENHOP_CORE_SRC}" rev-parse HEAD)"
@@ -561,82 +505,18 @@ if ((WITH_OPENHOP_RADIO)); then
 	# nodes must never share an identity. Everything is generated into the
 	# GITIGNORED lab/state/ tree and substituted into the committed template.
 	log "Generating openHop radio configs into lab/state/config/"
-	mkdir -p lab/state/openhop-radio
-	RADIO_SECRETS="lab/state/openhop-radio/secrets.env"
-	if [[ ! -f ${RADIO_SECRETS} ]]; then
-		python3 - "${RADIO_SECRETS}" <<'PYSECRETS'
-import os
-import secrets
-import sys
-
-path = sys.argv[1]
-if os.path.exists(path):
-    raise SystemExit(f"refusing to overwrite {path}")
-values = {}
-for instance in ("a", "b"):
-    values[f"RADIO_{instance.upper()}_COMPANION_IDENTITY_KEY"] = secrets.token_bytes(32).hex()
-    values[f"RADIO_{instance.upper()}_ADMIN_PASSWORD"] = secrets.token_urlsafe(24)
-    values[f"RADIO_{instance.upper()}_GUEST_PASSWORD"] = secrets.token_urlsafe(24)
-    values[f"RADIO_{instance.upper()}_JWT_SECRET"] = secrets.token_hex(32)
-with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as handle:
-    for key, value in values.items():
-        handle.write(f"{key}={value}\n")
-os.chmod(path, 0o600)
-print(f"  generated {path} (mode 0600, gitignored)")
-PYSECRETS
-	else
-		echo "  ${RADIO_SECRETS} present, reusing it (identities persist across restarts)"
-	fi
-	# shellcheck disable=SC1090
-	source "${RADIO_SECRETS}"
-	export RADIO_A_COMPANION_IDENTITY_KEY RADIO_A_ADMIN_PASSWORD \
-		RADIO_A_GUEST_PASSWORD RADIO_A_JWT_SECRET
-	export RADIO_B_COMPANION_IDENTITY_KEY RADIO_B_ADMIN_PASSWORD \
-		RADIO_B_GUEST_PASSWORD RADIO_B_JWT_SECRET
-	python3 - <<'PYGEN'
-import os
-import sys
-
-template = "lab/config/openhop-radio-repeater.yaml"
-for instance in ("a", "b"):
-    prefix = f"RADIO_{instance.upper()}_"
-    replacements = {
-        "__RADIO_INSTANCE__": instance,
-        "__RADIO_COMPANION_IDENTITY_KEY__": os.environ[prefix + "COMPANION_IDENTITY_KEY"],
-        "__RADIO_ADMIN_PASSWORD__": os.environ[prefix + "ADMIN_PASSWORD"],
-        "__RADIO_GUEST_PASSWORD__": os.environ[prefix + "GUEST_PASSWORD"],
-        "__RADIO_JWT_SECRET__": os.environ[prefix + "JWT_SECRET"],
-    }
-    with open(template, encoding="utf-8") as handle:
-        text = handle.read()
-    for placeholder, value in replacements.items():
-        text = text.replace(placeholder, value)
-    for placeholder in replacements:
-        if placeholder in text:
-            raise SystemExit(f"unsubstituted placeholder remains in {template}: {placeholder}")
-    target = f"lab/state/config/openhop-radio-repeater-{instance}.yaml"
-    with open(target, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    os.chmod(target, 0o600)
-    print(f"  {target} generated")
-PYGEN
-	# The repeater containers read these as uid 1000; grant them a POSIX
-	# ACL entry when the invoking user has another uid (refuses otherwise).
-	python3 lab/tools/openhop_config_access.py grant \
-		lab/state/config/openhop-radio-repeater-a.yaml
-	python3 lab/tools/openhop_config_access.py grant \
-		lab/state/config/openhop-radio-repeater-b.yaml
+	python3 lab/tools/openhop_config_render.py openhop-radio
 
 	# --- Bring-up ----------------------------------------------------------
 	log "Starting the virtual radio relay"
-	"${COMPOSE[@]}" up -d openhop-radio-relay
+	"${COMPOSE[@]}" up -d --no-build openhop-radio-relay
 	log "Starting the two openHop repeaters (radio_type: modem_tcp -> the relay)"
-	"${COMPOSE[@]}" up -d --force-recreate openhop-repeater-a openhop-repeater-b
+	"${COMPOSE[@]}" up -d --no-build --force-recreate openhop-repeater-a openhop-repeater-b
 
 	openhop_radio_wait_healthy() {
 		local container=$1 limit=$2 waited=0 state
 		while ((waited < limit)); do
-			state="$(docker inspect -f '{{.State.Health.Status}}' "${container}" 2>/dev/null || echo missing)"
+			state="$(timeout 5s docker inspect -f '{{.State.Health.Status}}' "${container}" 2>/dev/null || echo missing)"
 			case "${state}" in
 			healthy)
 				echo "  ${container}: healthy (${waited}s)"
@@ -830,16 +710,16 @@ OVERRIDES_OUT="$("${COMPOSE[@]}" run --rm --entrypoint sh \
 echo "  ${OVERRIDES_OUT:-overrides unchanged}"
 if grep -q "reapplied" <<<"${OVERRIDES_OUT}"; then
 	log "Synapse: recreating container to load new overrides"
-	"${COMPOSE[@]}" up -d --force-recreate synapse
+	"${COMPOSE[@]}" up -d --no-build --force-recreate synapse
 fi
 
 log "Starting synapse"
-"${COMPOSE[@]}" up -d synapse
+"${COMPOSE[@]}" up -d --no-build synapse
 wait_healthy "${SYNAPSE_CONTAINER}" 240
 
 # --- Provisioning ---------------------------------------------------------------
 log "Starting lab-tools (long-running utility container)"
-"${COMPOSE[@]}" up -d lab-tools
+"${COMPOSE[@]}" up -d --no-build lab-tools
 
 log "Provisioning users and rooms"
 if ((WITH_NORMAL)); then
@@ -999,7 +879,7 @@ if ((WITH_NORMAL)); then
 	# tooling injection/witness surface.
 	NODES+=("${NORMAL_NODES[@]}")
 fi
-"${COMPOSE[@]}" up -d "${NODES[@]}"
+"${COMPOSE[@]}" up -d --no-build "${NODES[@]}"
 for node in "${NODES[@]}"; do
 	wait_healthy "medre-lab-mesh-${node#meshtasticd-}" 240
 done
@@ -1090,7 +970,7 @@ RELAY_SERVICES=()
 for relay in "${RELAYS[@]}"; do
 	RELAY_SERVICES+=("mmrelay-${relay}")
 done
-"${COMPOSE[@]}" up -d "${RELAY_SERVICES[@]}"
+"${COMPOSE[@]}" up -d --no-build "${RELAY_SERVICES[@]}"
 for relay in "${RELAYS[@]}"; do
 	wait_healthy "medre-lab-mmrelay-${relay}" 240
 done
@@ -1100,7 +980,7 @@ done
 # --- MEDRE relay ---------------------------------------------------------------------
 if ((WITH_MEDRE)); then
 	log "Starting medre relay (matrix + radio-a + radio-b in one runtime)"
-	"${COMPOSE[@]}" up -d medre-relay
+	"${COMPOSE[@]}" up -d --no-build medre-relay
 	wait_healthy "medre-lab-medre-relay" 240
 	log "Verifying medre bot joined the four bridged rooms"
 	"${COMPOSE[@]}" run --rm \
@@ -1149,7 +1029,7 @@ fi
 # --- MEDRE normal relay -------------------------------------------------------------
 if ((WITH_NORMAL)); then
 	log "Starting medre-normal (matrix + radio-c + lxmf loopback in one runtime)"
-	"${COMPOSE[@]}" up -d medre-normal
+	"${COMPOSE[@]}" up -d --no-build medre-normal
 	wait_healthy "medre-lab-medre-normal" 240
 	log "Verifying medre bot joined the shared bridge rooms"
 	"${COMPOSE[@]}" run --rm \
@@ -1345,6 +1225,7 @@ PYLXMFSEND
 import json
 import os
 import sys
+import tempfile
 
 result = json.loads(os.environ["RESULT_LINE"])
 problems = []

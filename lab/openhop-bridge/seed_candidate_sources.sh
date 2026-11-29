@@ -155,7 +155,7 @@ for entry in "${CANDIDATES[@]}"; do
 	if ((created)); then
 		git -C "${target}" checkout --detach --force "${sha}"
 	else
-		git -C "${target}" checkout --detach "${sha}"
+		git -C "${target}" checkout --no-overwrite-ignore --detach "${sha}"
 	fi
 	if [[ "$(git -C "${target}" rev-parse HEAD)" != "${sha}" || -n "$(git -C "${target}" status --porcelain)" ]]; then
 		echo "ERROR: ${key} did not land on ${sha}" >&2

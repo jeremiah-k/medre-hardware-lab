@@ -16,7 +16,7 @@ Modes
 
 ``listen``
     Connect to companion B and drain the companion queue the way a real
-    client does (the SDK's own auto-fetch path), counting the frames that
+    client does (a single SDK fetch owner), counting the frames that
     carry a needle.  Used to count far-side arrivals and echoes.
 
 Both modes report the GET_MSG commands the client issued and how many of
@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -46,52 +47,32 @@ def utcnow() -> str:
 
 
 class MCDrain:
-    """Drains the MC peer's companion message queue the way a REAL client does.
+    """One owner of destructive fetches on a qualification client.
 
-    The SDK's own auto-fetch path (``start_auto_message_fetching``) issues
-    the GET_MSG commands when the companion announces that messages are
-    waiting, and it calls ``get_msg()`` with **no timeout**.  A
-    ``get_msg(timeout=...)`` that times out leaves its GET_MSG command
-    PENDING at the companion, so a polling loop can stack two commands at
-    the server and the server can serve the same message to both.
-
-    The counters below make that distinction visible: ``get_msg_calls`` is
-    how many GET_MSG commands the client issued and
-    ``max_in_flight_get_msg`` is how many were in flight at once.
+    The SDK auto-fetch path can overlap its initial request with a waiting
+    notification. A local timeout also does not cancel a remote command.
+    Keep all SDK commands on this client serialized, stop at the first
+    ambiguous response, and count dispatcher events rather than SDK returns.
+    An initial wake drains pre-existing history; notifications wake the same
+    worker, and bounded polling checks the queue even without a notification.
     """
 
     def __init__(self) -> None:
         self.messages: list[dict] = []
         self.get_msg_calls = 0
         self.max_in_flight_get_msg = 0
-        self._in_flight = 0
+        self.failed = False
+        self._lock = asyncio.Lock()
+        self._wake = asyncio.Event()
         self._subscriptions: list = []
+        self._task: asyncio.Task | None = None
+        self._closing = False
 
     async def start(self, client) -> None:
         import meshcore
 
-        original_get_msg = client.commands.get_msg
-
-        async def counted_get_msg(*args, **kwargs):
-            self.get_msg_calls += 1
-            self._in_flight += 1
-            self.max_in_flight_get_msg = max(
-                self.max_in_flight_get_msg, self._in_flight
-            )
-            try:
-                return await original_get_msg(*args, **kwargs)
-            finally:
-                self._in_flight -= 1
-
-        client.commands.get_msg = counted_get_msg
-
         def on_event(event):
             event_type = str(getattr(event, "type", ""))
-            if event_type not in (
-                str(meshcore.EventType.CHANNEL_MSG_RECV),
-                str(meshcore.EventType.CONTACT_MSG_RECV),
-            ):
-                return
             payload = getattr(event, "payload", None) or {}
             self.messages.append(
                 {
@@ -102,21 +83,85 @@ class MCDrain:
                 }
             )
 
+        def on_disconnect(_event):
+            if not self._closing:
+                self.failed = True
+            self._wake.set()
+
         for event_type in (
             meshcore.EventType.CHANNEL_MSG_RECV,
             meshcore.EventType.CONTACT_MSG_RECV,
         ):
             self._subscriptions.append(client.subscribe(event_type, on_event))
+        self._subscriptions.append(
+            client.subscribe(meshcore.EventType.MESSAGES_WAITING, lambda _event: self._wake.set())
+        )
+        self._subscriptions.append(
+            client.subscribe(meshcore.EventType.DISCONNECTED, on_disconnect)
+        )
+        self._wake.set()
+        self._task = asyncio.create_task(self._run(client))
 
-        await client.start_auto_message_fetching()
+    async def _run(self, client) -> None:
+        import meshcore
 
-    def stop(self, client) -> None:
+        try:
+            while not self._closing and not self.failed:
+                self._wake.clear()
+                async with self._lock:
+                    if self._closing or self.failed:
+                        return
+                    self.get_msg_calls += 1
+                    self.max_in_flight_get_msg = 1
+                    event = await client.commands.get_msg()
+                    if getattr(event, "type", None) not in (
+                        meshcore.EventType.CHANNEL_MSG_RECV,
+                        meshcore.EventType.CONTACT_MSG_RECV,
+                        meshcore.EventType.NO_MORE_MSGS,
+                    ):
+                        self.failed = True
+                        return
+                if event.type == meshcore.EventType.NO_MORE_MSGS:
+                    try:
+                        await asyncio.wait_for(self._wake.wait(), timeout=0.25)
+                    except TimeoutError:
+                        pass
+                else:
+                    # Give a queued send the chance to acquire the gate.
+                    await asyncio.sleep(0)
+        except Exception:
+            self.failed = True
+
+    async def send(self, client, channel: int, text: str):
+        import meshcore
+
+        async with self._lock:
+            if self.failed or self._closing:
+                raise RuntimeError("companion command observation failed")
+            try:
+                event = await asyncio.wait_for(
+                    client.commands.send_chan_msg(channel, text),
+                    timeout=COMMAND_TIMEOUT_SECONDS,
+                )
+            except BaseException:
+                self.failed = True
+                raise
+            if getattr(event, "type", None) != meshcore.EventType.OK:
+                self.failed = True
+            return event
+
+    async def stop(self, client) -> None:
+        self._closing = True
+        if self._task is not None:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+            self._task = None
         for subscription in self._subscriptions:
             try:
-                subscription.unsubscribe()
-            except Exception:  # pragma: no cover - best effort
+                client.unsubscribe(subscription)
+            except Exception:  # best effort during disconnect
                 pass
-        self._subscriptions = []
+        self._subscriptions.clear()
 
     def count(self, needle: str) -> int:
         return sum(
@@ -166,20 +211,13 @@ async def run_send(args) -> dict:
     drain = MCDrain()
     try:
         await drain.start(client)
-    except Exception as exc:  # pragma: no cover - defensive
-        result["failures"].append(f"could not start the client drain: {exc!r}")
-
-    try:
         for index in range(args.count):
             nonce = f"{args.prefix}-{index}-{uuid.uuid4().hex[:8]}"
 
             result["nonces"].append(nonce)
             entry: dict = {"nonce": nonce, "started_at": utcnow()}
             try:
-                event = await asyncio.wait_for(
-                    client.commands.send_chan_msg(args.channel, nonce),
-                    timeout=COMMAND_TIMEOUT_SECONDS,
-                )
+                event = await drain.send(client, args.channel, nonce)
                 entry["send_event"] = str(getattr(event, "type", ""))
                 entry["finished_at"] = utcnow()
                 if entry["send_event"] != "EventType.OK":
@@ -195,18 +233,29 @@ async def run_send(args) -> dict:
                 entry["finished_at"] = utcnow()
                 result["failures"].append(f"send of {nonce} failed: {exc!r}")
             result["sends"].append(entry)
+            if not entry["accepted"]:
+                entry["outcome"] = "unknown-or-refused"
+                break
 
         # Give the radio path time to carry the frames while the client is
         # still attached, so an echo at companion B would be counted.
         await asyncio.sleep(args.settle)
+    except Exception as exc:
+        result["failures"].append(f"peer observation failed: {exc!r}")
     finally:
-        drain.stop(client)
+        await drain.stop(client)
         try:
             await asyncio.wait_for(client.disconnect(), timeout=5.0)
         except Exception:  # pragma: no cover - best effort
             pass
 
-    result["echo_at_b"] = drain.count(args.prefix)
+    result["echo_at_b"] = sum(
+        any(nonce in str(entry.get("text") or "") for nonce in result["nonces"])
+        for entry in drain.messages
+        if entry.get("channel_idx") == args.channel
+    )
+    if drain.failed:
+        result["failures"].append("companion command observation failed")
     result["get_msg_commands"] = drain.get_msg_calls
     result["max_in_flight_get_msg"] = drain.max_in_flight_get_msg
     result["frames_received"] = len(drain.messages)
@@ -275,8 +324,11 @@ async def run_listen(args) -> dict:
         return result
     finally:
         if subscription is not None:
-            client.unsubscribe(subscription)
-        drain.stop(client)
+            try:
+                client.unsubscribe(subscription)
+            except Exception:
+                pass
+        await drain.stop(client)
         try:
             await asyncio.wait_for(client.disconnect(), timeout=5.0)
         except Exception:  # pragma: no cover - best effort
@@ -296,7 +348,9 @@ async def run_listen(args) -> dict:
     result["frames_received"] = len(drain.messages)
     result["disconnected_before_window_end"] = disconnected.is_set()
     result["finished_at"] = utcnow()
-    result["pass"] = True
+    result["pass"] = not disconnected.is_set() and not drain.failed
+    if not result["pass"]:
+        result["failures"] = ["companion observation ended before the listen window"]
     return result
 
 
@@ -315,6 +369,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--settle", type=float, default=DEFAULT_SETTLE_SECONDS)
     args = parser.parse_args(argv)
 
+    if args.count < 1 or not math.isfinite(args.window) or args.window <= 0 or not math.isfinite(args.settle) or args.settle < 0:
+        parser.error("count and window must be positive; settle must be finite and nonnegative")
     if args.mode == "listen" and not args.needle:
         parser.error("--mode listen requires --needle")
 

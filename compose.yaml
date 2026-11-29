@@ -91,8 +91,8 @@ x-openhop-repeater-build: &openhop-repeater-build
     context: .
     dockerfile: lab/openhop/Dockerfile
     additional_contexts:
-      openhop-core-src: ${OPENHOP_CORE_SRC:?run medre-lab docker prepare}
-      openhop-repeater-src: ${OPENHOP_REPEATER_SRC:?run medre-lab docker prepare}
+      openhop-core-src: ${OPENHOP_CORE_SRC:-./sources/openhop-core}
+      openhop-repeater-src: ${OPENHOP_REPEATER_SRC:-./sources/openhop-repeater}
     args:
       # Exact HEAD SHAs, exported by lab/up.sh from the checkouts.
       OPENHOP_CORE_REF: ${OPENHOP_CORE_REF:-main}
@@ -113,9 +113,9 @@ x-medre-openhop-build: &medre-openhop-build
     context: .
     dockerfile: lab/medre-openhop/Dockerfile
     additional_contexts:
-      medre-openhop-src: ${MEDRE_OPENHOP_SRC:?run medre-lab docker prepare}
-      medre-meshcore-src: ${MEDRE_MESHCORE_SRC:?run medre-lab docker prepare}
-      medre-meshtastic-openhop-src: ${MEDRE_MESHTASTIC_OPENHOP_SRC:?run medre-lab docker prepare}
+      medre-openhop-src: ${MEDRE_OPENHOP_SRC:-./sources/medre-openhop}
+      medre-meshcore-src: ${MEDRE_MESHCORE_SRC:-./sources/medre-adapter-meshcore}
+      medre-meshtastic-openhop-src: ${MEDRE_MESHTASTIC_OPENHOP_SRC:-./sources/medre-adapter-meshtastic-openhop}
     labels:
       io.medre.lab.pin.medre-openhop: ${MEDRE_OPENHOP_REF:-}
       io.medre.lab.pin.medre-adapter-meshcore: ${MEDRE_MESHCORE_REF:-}
@@ -424,11 +424,7 @@ services:
   # -------------------------------------------------------------------------
   meshtasticd-c-medre:
     <<: *meshtasticd-common
-    # `normal` owns this node for medre-normal; `openhop` owns it for
-    # medre-openhop. The two profiles are mutually exclusive (lab/up.sh
-    # refuses to run them together), so the one-api-client-per-node rule
-    # holds: exactly one MEDRE instance connects to this node at a time.
-    profiles: [normal, openhop, openhop-bridge]
+    profiles: [normal]
     container_name: medre-lab-mesh-c-medre
     command: ["meshtasticd", "--fsdir=/data", "-p", "4403", "-h", "63"]
     ports:
@@ -443,7 +439,7 @@ services:
 
   meshtasticd-c-peer:
     <<: *meshtasticd-common
-    profiles: [normal, openhop-bridge]
+    profiles: [normal]
     container_name: medre-lab-mesh-c-peer
     command: ["meshtasticd", "--fsdir=/data", "-p", "4403", "-h", "74"]
     ports:
@@ -455,6 +451,38 @@ services:
         read_only: true
       - mesh-c-peer-node:/data
     networks: [mesh-c]
+
+  # The same MeshC identities/volumes, but no published API ports in
+  # qualification. The launchers stop the other owners before starting these.
+  openhop-mesh-c-medre:
+    <<: *meshtasticd-common
+    profiles: [openhop, openhop-bridge]
+    container_name: medre-lab-openhop-mesh-c-medre
+    command: ["meshtasticd", "--fsdir=/data", "-p", "4403", "-h", "63"]
+    volumes:
+      - type: bind
+        source: ./lab/config/meshtasticd-config.yaml
+        target: /etc/meshtasticd/config.yaml
+        read_only: true
+      - mesh-c-medre-node:/data
+    networks:
+      mesh-c:
+        aliases: [meshtasticd-c-medre]
+
+  openhop-mesh-c-peer:
+    <<: *meshtasticd-common
+    profiles: [openhop-bridge]
+    container_name: medre-lab-openhop-mesh-c-peer
+    command: ["meshtasticd", "--fsdir=/data", "-p", "4403", "-h", "74"]
+    volumes:
+      - type: bind
+        source: ./lab/config/meshtasticd-config.yaml
+        target: /etc/meshtasticd/config.yaml
+        read_only: true
+      - mesh-c-peer-node:/data
+    networks:
+      mesh-c:
+        aliases: [meshtasticd-c-peer]
 
   # One medre runtime for the NORMAL deployment: ONE matrix adapter
   # (@medre:lab.test, bot account shared with the stress profile's relay —
@@ -676,13 +704,13 @@ services:
       # install via PYTHONPATH (same dev-shadowing pattern as the MEDRE
       # image): the running code IS the pinned checkout.
       - type: bind
-        source: ${OPENHOP_CORE_SRC:?run medre-lab docker prepare}
+        source: ${OPENHOP_CORE_SRC:-./sources/openhop-core}
         target: /src/openhop-core
         bind:
           create_host_path: false
         read_only: true
       - type: bind
-        source: ${OPENHOP_REPEATER_SRC:?run medre-lab docker prepare}
+        source: ${OPENHOP_REPEATER_SRC:-./sources/openhop-repeater}
         target: /src/openhop-repeater
         bind:
           create_host_path: false
@@ -724,19 +752,19 @@ services:
         target: /config
         read_only: true
       - type: bind
-        source: ${MEDRE_OPENHOP_SRC:?run medre-lab docker prepare}
+        source: ${MEDRE_OPENHOP_SRC:-./sources/medre-openhop}
         target: /src/core
         bind:
           create_host_path: false
         read_only: true
       - type: bind
-        source: ${MEDRE_MESHCORE_SRC:?run medre-lab docker prepare}
+        source: ${MEDRE_MESHCORE_SRC:-./sources/medre-adapter-meshcore}
         target: /src/meshcore
         bind:
           create_host_path: false
         read_only: true
       - type: bind
-        source: ${MEDRE_MESHTASTIC_OPENHOP_SRC:?run medre-lab docker prepare}
+        source: ${MEDRE_MESHTASTIC_OPENHOP_SRC:-./sources/medre-adapter-meshtastic-openhop}
         target: /src/meshtastic
         bind:
           create_host_path: false
@@ -758,7 +786,7 @@ services:
     depends_on:
       openhop-repeater:
         condition: service_healthy
-      meshtasticd-c-medre:
+      openhop-mesh-c-medre:
         condition: service_healthy
 
   # -------------------------------------------------------------------------
@@ -851,13 +879,13 @@ services:
         target: /etc/openhop_repeater/config.yaml
         read_only: true
       - type: bind
-        source: ${OPENHOP_CORE_SRC:?run medre-lab docker prepare}
+        source: ${OPENHOP_CORE_SRC:-./sources/openhop-core}
         target: /src/openhop-core
         bind:
           create_host_path: false
         read_only: true
       - type: bind
-        source: ${OPENHOP_REPEATER_SRC:?run medre-lab docker prepare}
+        source: ${OPENHOP_REPEATER_SRC:-./sources/openhop-repeater}
         target: /src/openhop-repeater
         bind:
           create_host_path: false
@@ -905,13 +933,13 @@ services:
         target: /etc/openhop_repeater/config.yaml
         read_only: true
       - type: bind
-        source: ${OPENHOP_CORE_SRC:?run medre-lab docker prepare}
+        source: ${OPENHOP_CORE_SRC:-./sources/openhop-core}
         target: /src/openhop-core
         bind:
           create_host_path: false
         read_only: true
       - type: bind
-        source: ${OPENHOP_REPEATER_SRC:?run medre-lab docker prepare}
+        source: ${OPENHOP_REPEATER_SRC:-./sources/openhop-repeater}
         target: /src/openhop-repeater
         bind:
           create_host_path: false
@@ -1021,19 +1049,19 @@ services:
         target: /config
         read_only: true
       - type: bind
-        source: ${MEDRE_OPENHOP_SRC:?run medre-lab docker prepare}
+        source: ${MEDRE_OPENHOP_SRC:-./sources/medre-openhop}
         target: /src/core
         bind:
           create_host_path: false
         read_only: true
       - type: bind
-        source: ${MEDRE_MESHCORE_SRC:?run medre-lab docker prepare}
+        source: ${MEDRE_MESHCORE_SRC:-./sources/medre-adapter-meshcore}
         target: /src/meshcore
         bind:
           create_host_path: false
         read_only: true
       - type: bind
-        source: ${MEDRE_MESHTASTIC_OPENHOP_SRC:?run medre-lab docker prepare}
+        source: ${MEDRE_MESHTASTIC_OPENHOP_SRC:-./sources/medre-adapter-meshtastic-openhop}
         target: /src/meshtastic
         bind:
           create_host_path: false
@@ -1055,7 +1083,7 @@ services:
     depends_on:
       openhop-repeater-a:
         condition: service_healthy
-      meshtasticd-c-medre:
+      openhop-mesh-c-medre:
         condition: service_healthy
 
   # -------------------------------------------------------------------------
@@ -1087,19 +1115,19 @@ services:
         target: /config
         read_only: true
       - type: bind
-        source: ${MEDRE_OPENHOP_SRC:?run medre-lab docker prepare}
+        source: ${MEDRE_OPENHOP_SRC:-./sources/medre-openhop}
         target: /src/core
         bind:
           create_host_path: false
         read_only: true
       - type: bind
-        source: ${MEDRE_MESHCORE_SRC:?run medre-lab docker prepare}
+        source: ${MEDRE_MESHCORE_SRC:-./sources/medre-adapter-meshcore}
         target: /src/meshcore
         bind:
           create_host_path: false
         read_only: true
       - type: bind
-        source: ${MEDRE_MESHTASTIC_OPENHOP_SRC:?run medre-lab docker prepare}
+        source: ${MEDRE_MESHTASTIC_OPENHOP_SRC:-./sources/medre-adapter-meshtastic-openhop}
         target: /src/meshtastic
         bind:
           create_host_path: false
@@ -1203,11 +1231,15 @@ services:
         source: ./lab/tools/openhop_bridge_probe.py
         target: /opt/openhop-bridge/openhop_bridge_probe.py
         read_only: true
+      - type: bind
+        source: ./lab/tools/openhop_peer_probe.py
+        target: /opt/openhop-bridge/openhop_peer_probe.py
+        read_only: true
     networks: [openhop-radio, mesh-c]
     depends_on:
       medre-openhop-bridge:
         condition: service_healthy
-      meshtasticd-c-peer:
+      openhop-mesh-c-peer:
         condition: service_healthy
 
   lab-tools:

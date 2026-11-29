@@ -25,6 +25,7 @@ set -euo pipefail
 
 LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${LAB_ROOT}"
+umask 077
 
 SKIP_BUILD=0
 if [[ ${1:-} == "--skip-build" ]]; then
@@ -50,15 +51,8 @@ CURRENT_LOCK_SHA256="$(python3 -c 'import hashlib; from pathlib import Path; pri
 	die "Prepared sources differ from sources.lock.json; run medre-lab docker prepare"
 : "${LAB_SOURCE_MANIFEST_OPENHOP:?Run medre-lab docker prepare first}"
 
-for pair in \
-	"${OPENHOP_CORE_SRC}:openhop_core" \
-	"${OPENHOP_REPEATER_SRC}:openhop_repeater" \
-	"${MEDRE_OPENHOP_SRC}:medre" \
-	"${MEDRE_MESHCORE_SRC}:medre-adapter-meshcore" \
-	"${MEDRE_MESHTASTIC_OPENHOP_SRC}:medre-adapter-meshtastic"; do
-	dir="${pair%%:*}"
-	label="${pair##*:}"
-	[[ -d ${dir} ]] || die "source checkout ${dir} (${label}) is missing"
+for dir in "${OPENHOP_CORE_SRC}" "${OPENHOP_REPEATER_SRC}" "${MEDRE_OPENHOP_SRC}" "${MEDRE_MESHCORE_SRC}" "${MEDRE_MESHTASTIC_OPENHOP_SRC}"; do
+    [[ -d ${dir} ]] || die "source checkout ${dir} is missing"
 done
 
 OPENHOP_CORE_REF_HEAD="$(git -C "${OPENHOP_CORE_SRC}" rev-parse HEAD)"
@@ -78,98 +72,28 @@ echo "  medre (openhop):    ${MEDRE_OPENHOP_REF}"
 echo "  adapter_meshcore:   ${MEDRE_MESHCORE_REF}"
 echo "  adapter_meshtastic: ${MEDRE_MESHTASTIC_OPENHOP_REF}"
 
-python3 lab/check_source_mounts.py "${LAB_SOURCE_MANIFEST_OPENHOP}" --host-only ||
+python3 lab/check_source_mounts.py "${LAB_SOURCE_MANIFEST_OPENHOP}" --host-only --lock sources.lock.json ||
 	die "openHop source provenance check failed"
 
 # --- Build ------------------------------------------------------------------
 if ((! SKIP_BUILD)); then
 	log "Building images (openhop repeater + medre openhop)"
-	"${COMPOSE[@]}" build openhop-repeater medre-openhop-bridge
+	"${COMPOSE[@]}" build openhop-radio-relay openhop-repeater medre-openhop-bridge openhop-mesh-c-medre
 
 fi
 python3 lab/openhop_image_pins.py --repeater medre-lab/openhop-repeater:latest \
 	--medre medre-lab/medre-openhop-dev:latest
 
 # --- Generated configs ------------------------------------------------------
+# Refuse to contend with any existing single-client owner.
+for holder in medre-lab-medre-openhop-bridge medre-lab-medre-openhop-fault medre-lab-medre-openhop medre-lab-medre-normal medre-lab-mesh-c-medre medre-lab-mesh-c-peer; do
+    if [[ $(docker inspect -f '{{.State.Running}}' "${holder}" 2>/dev/null || true) == true ]]; then
+        die "${holder} is running; bring the existing rig down first"
+    fi
+done
+rm -f lab/state/last-bringup.json
 log "Generating the bridge configs into lab/state/config/"
-mkdir -p lab/state/config lab/state/openhop-radio
-
-# The repeater identities/credentials are the Phase 3A ones (per-instance
-# secrets in the gitignored tree); generate them the same way if absent.
-RADIO_SECRETS="lab/state/openhop-radio/secrets.env"
-if [[ ! -f ${RADIO_SECRETS} ]]; then
-	python3 - "${RADIO_SECRETS}" <<'PYSECRETS'
-import os
-import secrets
-import sys
-
-os.umask(0o077)
-path = sys.argv[1]
-if os.path.exists(path):
-    raise SystemExit(f"refusing to overwrite {path}")
-values = {}
-for instance in ("a", "b"):
-    values[f"RADIO_{instance.upper()}_COMPANION_IDENTITY_KEY"] = secrets.token_bytes(32).hex()
-    values[f"RADIO_{instance.upper()}_ADMIN_PASSWORD"] = secrets.token_urlsafe(24)
-    values[f"RADIO_{instance.upper()}_GUEST_PASSWORD"] = secrets.token_urlsafe(24)
-    values[f"RADIO_{instance.upper()}_JWT_SECRET"] = secrets.token_hex(32)
-with open(path, "x", encoding="utf-8") as handle:
-    for key, value in values.items():
-        handle.write(f"{key}={value}\n")
-os.chmod(path, 0o600)
-print(f"  generated {path} (mode 0600, gitignored)")
-PYSECRETS
-else
-	echo "  ${RADIO_SECRETS} present, reusing it"
-fi
-# shellcheck disable=SC1090
-source "${RADIO_SECRETS}"
-export RADIO_A_COMPANION_IDENTITY_KEY RADIO_A_ADMIN_PASSWORD \
-	RADIO_A_GUEST_PASSWORD RADIO_A_JWT_SECRET
-export RADIO_B_COMPANION_IDENTITY_KEY RADIO_B_ADMIN_PASSWORD \
-	RADIO_B_GUEST_PASSWORD RADIO_B_JWT_SECRET
-
-python3 - <<'PYGEN'
-import os
-import sys
-
-os.umask(0o077)
-template = "lab/config/openhop-radio-repeater.yaml"
-for instance in ("a", "b"):
-    prefix = f"RADIO_{instance.upper()}_"
-    replacements = {
-        "__RADIO_INSTANCE__": instance,
-        "__RADIO_COMPANION_IDENTITY_KEY__": os.environ[prefix + "COMPANION_IDENTITY_KEY"],
-        "__RADIO_ADMIN_PASSWORD__": os.environ[prefix + "ADMIN_PASSWORD"],
-        "__RADIO_GUEST_PASSWORD__": os.environ[prefix + "GUEST_PASSWORD"],
-        "__RADIO_JWT_SECRET__": os.environ[prefix + "JWT_SECRET"],
-    }
-    with open(template, encoding="utf-8") as handle:
-        text = handle.read()
-    for placeholder, value in replacements.items():
-        text = text.replace(placeholder, value)
-    for placeholder in replacements:
-        if placeholder in text:
-            raise SystemExit(f"unsubstituted placeholder remains in {template}: {placeholder}")
-    target = f"lab/state/config/openhop-radio-repeater-{instance}.yaml"
-    with open(target, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    os.chmod(target, 0o600)
-    print(f"  {target} generated")
-PYGEN
-
-# The repeater containers read these configs as uid 1000; grant them a
-# POSIX ACL entry when the invoking user has another uid (refuses
-# otherwise). A failed grant stops the bring-up here.
-python3 lab/tools/openhop_config_access.py grant \
-	lab/state/config/openhop-radio-repeater-a.yaml
-python3 lab/tools/openhop_config_access.py grant \
-	lab/state/config/openhop-radio-repeater-b.yaml
-
-# The MEDRE bridge config carries no secret: it is copied verbatim.
-cp lab/config/medre-openhop-bridge.yaml lab/state/config/medre-openhop-bridge.yaml
-chmod 0644 lab/state/config/medre-openhop-bridge.yaml
-echo "  lab/state/config/medre-openhop-bridge.yaml generated"
+python3 lab/tools/openhop_config_render.py openhop-bridge
 
 # The expected openHop wire prefix on the direction-2 arrival is repeater
 # A's COMPANION node name (the sending side stamps it on the wire).
@@ -188,10 +112,10 @@ export OPENHOP_BRIDGE_EXPECT_PREFIX="${EXPECT_PREFIX}"
 
 # --- Bring-up ---------------------------------------------------------------
 log "Starting the virtual radio relay and the two openHop repeaters"
-"${COMPOSE[@]}" up -d openhop-radio-relay openhop-repeater-a openhop-repeater-b
+"${COMPOSE[@]}" up -d --no-build openhop-radio-relay openhop-repeater-a openhop-repeater-b
 
 log "Starting the MeshC sim nodes"
-"${COMPOSE[@]}" up -d meshtasticd-c-medre meshtasticd-c-peer
+"${COMPOSE[@]}" up -d --no-build openhop-mesh-c-medre openhop-mesh-c-peer
 
 # --- MeshC channel configuration --------------------------------------------
 # The MeshC sim nodes must share a channel-0 secret so MEDRE's relayed text
@@ -223,7 +147,7 @@ for node in meshtasticd-c-medre meshtasticd-c-peer; do
 done
 
 log "Starting MEDRE (meshcore -> openhop-repeater-a, meshtastic -> meshtasticd-c-medre)"
-"${COMPOSE[@]}" up -d medre-openhop-bridge
+"${COMPOSE[@]}" up -d --no-build medre-openhop-bridge
 
 wait_healthy() {
 	local container=$1 limit=$2 waited=0 state
@@ -247,8 +171,8 @@ wait_healthy() {
 wait_healthy medre-lab-openhop-radio-relay 120
 wait_healthy medre-lab-openhop-repeater-a 240
 wait_healthy medre-lab-openhop-repeater-b 240
-wait_healthy medre-lab-mesh-c-medre 240
-wait_healthy medre-lab-mesh-c-peer 240
+wait_healthy medre-lab-openhop-mesh-c-medre 240
+wait_healthy medre-lab-openhop-mesh-c-peer 240
 wait_healthy medre-lab-medre-openhop-bridge 240
 python3 lab/openhop_image_pins.py --running --repeater medre-lab-openhop-repeater-a \
 	--repeater medre-lab-openhop-repeater-b --medre medre-lab-medre-openhop-bridge
@@ -259,10 +183,10 @@ python3 lab/check_source_mounts.py "${LAB_SOURCE_MANIFEST_OPENHOP}" \
 # from the current process, and wait for both endpoints to connect.
 log "Waiting for the MEDRE adapter sessions to attach"
 bridge=medre-lab-medre-openhop-bridge
-started_at="$(docker inspect -f '{{.State.StartedAt}}' "${bridge}")"
 ready=0
 deadline=$((SECONDS + 240))
 while ((SECONDS < deadline)); do
+	started_at="$(timeout 5s docker inspect -f '{{.State.StartedAt}}' "${bridge}")" || { sleep 1; continue; }
 	if startup="$(timeout 5s docker logs --since "${started_at}" "${bridge}" 2>&1)" &&
 		PYTHONPATH=lab/tools python3 -c 'import sys; from openhop_observe import bridge_adapters_ready; sys.exit(not bridge_adapters_ready(sys.stdin.read()))' <<<"${startup}" &&
 		[[ "$(timeout 5s docker inspect -f '{{.State.Running}} {{.State.StartedAt}}' "${bridge}")" == "true ${started_at}" ]]; then
@@ -274,6 +198,7 @@ done
 ((ready)) || die "MEDRE did not connect both adapters within 240s"
 
 mkdir -p "${LOG_DIR}"
+chmod 0700 "${LOG_DIR}"
 docker logs medre-lab-openhop-radio-relay >"${LOG_DIR}/relay-${TS}.log" 2>&1 || true
 docker logs medre-lab-openhop-repeater-a >"${LOG_DIR}/repeater-a-${TS}.log" 2>&1 || true
 docker logs medre-lab-openhop-repeater-b >"${LOG_DIR}/repeater-b-${TS}.log" 2>&1 || true
@@ -302,8 +227,8 @@ python3 lab/version_record.py set openhop_bridge <<EOF
   image_medre: medre-lab/medre-openhop-dev:latest (${MEDRE_IMAGE_ID}; lab/medre-openhop/Dockerfile; medre 0.2.3 + meshcore 0.2.0 + meshtastic 0.2.1)
   image_relay: medre-lab/openhop-radio-relay:latest (${RELAY_IMAGE_ID}; lab/openhop-radio/Dockerfile; lab-owned asyncio service speaking the openHop Modem protocol)
   build_args: OPENHOP_CORE_REF=${OPENHOP_CORE_REF} OPENHOP_REPEATER_REF=${OPENHOP_REPEATER_REF} (the exact HEAD SHAs of the checkouts named in openhop_sources)
-  topology: MEDRE (meshcore -> openhop-repeater-a:5000, meshtastic -> meshtasticd-c-medre:4403) on the openhop-radio + mesh-c networks (MeshC simulators also publish to host loopback)
-  route: openhop-a <-> radio-c, bidirectional, enabled ONLY in lab/config/medre-openhop-bridge.yaml
+  topology: MEDRE (meshcore -> openhop-repeater-a:5000, meshtastic -> meshtasticd-c-medre:4403) on the openhop-radio + mesh-c networks (no host-published MeshC API ports)
+  route: openhop-a <-> radio-c, bidirectional, enabled in the direct bridge config and its fault-spliced variant
   radio: VIRTUAL (the lab relay simulates the RF medium; the MeshCore packets crossing it are real)
   evidence: lab/logs/openhop-bridge/ (bridge-proof.json, evidence-mc-to-mesh.json, evidence-mesh-to-mc.json, verdict.json)
 EOF
@@ -318,7 +243,7 @@ cat <<EOF
   repeater B:   medre-lab-openhop-repeater-b (the virtual MC peer is its only companion client)
   relay:        medre-lab-openhop-radio-relay (openHop Modem protocol, private network only)
   MEDRE:        medre-lab-medre-openhop-bridge
-  MeshC nodes:  medre-lab-mesh-c-medre (MEDRE's API client), medre-lab-mesh-c-peer (observer)
+  MeshC nodes:  medre-lab-openhop-mesh-c-medre (MEDRE's API client), medre-lab-openhop-mesh-c-peer (observer)
   Proof:        lab/openhop-bridge/bridge_proof.sh
   Teardown:     lab/down.sh
 EOF

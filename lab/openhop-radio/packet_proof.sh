@@ -48,6 +48,7 @@ while (($# > 0)); do
 done
 umask 077
 mkdir -p "${EVIDENCE_DIR}"
+chmod 0700 "${EVIDENCE_DIR}"
 rm -f "${EVIDENCE_DIR}/verdict.json"
 
 COMPOSE=(docker compose --profile openhop-radio)
@@ -88,22 +89,11 @@ for holder in medre-lab-medre-openhop-bridge medre-lab-medre-openhop-fault; do
 	fi
 done
 
-# The relay logs every transmission it forwards and keeps running across
-# proofs, so the crossing count is measured as a DELTA over the proof
-# window: the log line count before the proof is the baseline.
+# Scope radio observations to this proof rather than subtracting counts
+# from rotating log history. A failed read is never a zero count.
 RELAY_LOG="${EVIDENCE_DIR}/relay.log"
-docker logs "${RELAY_CONTAINER}" >"${RELAY_LOG}" 2>&1 ||
-	fail "cannot read required logs from ${RELAY_CONTAINER}"
-RELAY_BASELINE="$(grep -c "transmitted" "${RELAY_LOG}" || true)"
-echo "  relay transmission baseline: ${RELAY_BASELINE}"
-
-# Repeater A's reception count is measured the same way: a baseline taken
-# BEFORE the proof, so the delta covers the proof window only.
 A_LOG="${EVIDENCE_DIR}/repeater-a.log"
-docker logs "${REPEATER_A}" >"${A_LOG}" 2>&1 ||
-	fail "cannot read required logs from ${REPEATER_A}"
-A_RX_BASELINE="$(grep -c "RX GRP_TXT" "${A_LOG}" || true)"
-echo "  repeater A reception baseline: ${A_RX_BASELINE}"
+PROOF_LOG_SINCE="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
 
 log "Phase 1: packet proof (channel-0 nonce B -> A)"
 PROOF_JSON="${EVIDENCE_DIR}/packet-proof.json"
@@ -127,14 +117,14 @@ if data.get("delivered_count_at_a") != 1:
     raise SystemExit(
         f"expected exactly one delivery at A, got {data.get('delivered_count_at_a')!r}"
     )
-if data.get("echo_count_at_b"):
+if type(data.get("echo_count_at_b")) is not int or data["echo_count_at_b"] != 0:
     raise SystemExit(f"the packet echoed back to B: {data.get('echo_count_at_b')!r}")
 # The client-level duplicate count is a REGRESSION counter on the candidate
 # pins: openHop's companion could hand the same queued message to a client
 # twice (in-memory queue AND SQLite at the same time). That race is pinned
 # shut in the candidate sources this profile runs on, so a duplicate is a
 # REGRESSION and fails the proof instead of being reported and hidden.
-if data.get("duplicate_client_events_at_a"):
+if type(data.get("duplicate_client_events_at_a")) is not int or data["duplicate_client_events_at_a"] != 0:
     raise SystemExit(
         "the client received the same message more than once: "
         f"{data.get('duplicate_client_events_at_a')!r}"
@@ -143,15 +133,14 @@ print("  packet proof PASSED")
 PY
 
 log "Phase 2: capturing relay and repeater logs"
-docker logs "${RELAY_CONTAINER}" >"${EVIDENCE_DIR}/relay.log" 2>&1
-docker logs "${REPEATER_A}" >"${EVIDENCE_DIR}/repeater-a.log" 2>&1
-docker logs "${REPEATER_B}" >"${EVIDENCE_DIR}/repeater-b.log" 2>&1
+docker logs --since "${PROOF_LOG_SINCE}" "${RELAY_CONTAINER}" >"${EVIDENCE_DIR}/relay.log" 2>&1
+docker logs --since "${PROOF_LOG_SINCE}" "${REPEATER_A}" >"${EVIDENCE_DIR}/repeater-a.log" 2>&1
+docker logs --since "${PROOF_LOG_SINCE}" "${REPEATER_B}" >"${EVIDENCE_DIR}/repeater-b.log" 2>&1
 
 log "Phase 3: exactly ONE packet crossed the medium (relay transmission log)"
 # The relay logs every transmission it forwards. The proof's nonce crossed
 # once: the radio path must carry one packet, not two.
 CROSSINGS="$(grep -c "transmitted" "${RELAY_LOG}" || true)"
-CROSSINGS=$((CROSSINGS - RELAY_BASELINE))
 echo "  relay transmissions: ${CROSSINGS}"
 if [[ ${CROSSINGS} != "1" ]]; then
 	fail "expected exactly one packet to cross the virtual radio, got ${CROSSINGS}"
@@ -161,7 +150,6 @@ fi
 # crossed the medium a second time (mode: monitor suppresses it) and would
 # have been echoed back to B.
 A_RX_COUNT="$(grep -c "RX GRP_TXT" "${A_LOG}" || true)"
-A_RX_COUNT=$((A_RX_COUNT - A_RX_BASELINE))
 echo "  repeater A receptions: ${A_RX_COUNT}"
 if [[ ${A_RX_COUNT} != "1" ]]; then
 	fail "expected exactly one packet to be received by repeater A, got ${A_RX_COUNT}"
@@ -171,7 +159,7 @@ cat >"${EVIDENCE_DIR}/verdict.json" <<EOF
 {
   "case": "openhop-virtual-radio-packet-path",
   "pass": true,
-  "scope": "MEDRE<->openHop virtual radio packet path",
+  "scope": "openHop repeater B to repeater A virtual radio packet path",
   "legs": {
     "repeater_b_tx_to_relay": "pass",
     "relay_to_repeater_a_rx": "pass",

@@ -155,7 +155,8 @@ async def probe(host: str, port: int) -> dict:
                 "reason": f"channel 0 read returned {event_type!r}",
             }
     except Exception as exc:
-        return {**evidence, "reason": f"protocol exchange failed: {exc!r}"}
+        evidence["reason"] = f"protocol exchange failed: {exc!r}"
+        return evidence
     finally:
         if client is not None:
             try:

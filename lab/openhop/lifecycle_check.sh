@@ -53,10 +53,12 @@ while (($# > 0)); do
 		;;
 	esac
 done
+umask 077
 mkdir -p "${EVIDENCE_DIR}"
+chmod 0700 "${EVIDENCE_DIR}"
 rm -f "${EVIDENCE_DIR}/verdict.json"
 
-COMPOSE=(docker compose --profile openhop)
+COMPOSE=(docker compose -f "${LAB_COMPOSE_FILE:-${LAB_ROOT}/compose.yaml}" --profile openhop)
 REPEATER_SERVICE="openhop-repeater"
 MEDRE_SERVICE="medre-openhop"
 REPEATER_CONTAINER="medre-lab-openhop-repeater"
@@ -217,7 +219,8 @@ log "Phase 3: reconnect after a repeater restart (MEDRE keeps running)"
 # Phase-scoped reconnect evidence: only the log lines produced AFTER the
 # restart count. A reconnect line left over from an earlier phase would
 # otherwise be read as this phase's proof.
-LOG_MARK="$(docker logs "${MEDRE_CONTAINER}" 2>&1 | wc -l)"
+MEDRE_PROCESS="$(docker inspect -f '{{.State.StartedAt}} {{.RestartCount}}' "${MEDRE_CONTAINER}")" || fail "cannot inspect MEDRE identity"
+LOG_MARK="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 "${COMPOSE[@]}" restart "${REPEATER_SERVICE}" >/dev/null
 wait_healthy "${REPEATER_CONTAINER}" "${REPEATER_WAIT_SECONDS}"
@@ -226,8 +229,9 @@ log "Phase 3a: waiting for MEDRE's adapter to reconnect"
 waited=0
 reconnected=0
 while ((waited < RECONNECT_WAIT_SECONDS)); do
-	if docker logs "${MEDRE_CONTAINER}" 2>&1 | tail -n "+$((LOG_MARK + 1))" |
+	if docker logs --since "${LOG_MARK}" "${MEDRE_CONTAINER}" 2>&1 |
 		grep "MeshCoreSession openhop-companion: reconnected successfully" >/dev/null; then
+		[[ $(docker inspect -f '{{.State.StartedAt}} {{.RestartCount}}' "${MEDRE_CONTAINER}") == "${MEDRE_PROCESS}" ]] || fail "MEDRE restarted during reconnect"
 		reconnected=1
 		echo "  MEDRE reconnected after ${waited}s"
 		break

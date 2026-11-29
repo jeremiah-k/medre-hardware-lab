@@ -42,14 +42,10 @@ def test_default_profiles_are_untouched(compose):
     assert services["medre-relay"]["profiles"] == ["medre"]
     assert services["medre-normal"]["profiles"] == ["normal"]
     assert services["meshtasticd-a-medre"]["profiles"] == ["medre"]
-    # meshtasticd-c-medre gains the openhop profile so medre-openhop has a
-    # sim endpoint, and the openhop-bridge profile so the Phase 3B bridge has
-    # one too; `normal` keeps it as well.
-    assert set(services["meshtasticd-c-medre"]["profiles"]) == {
-        "normal",
-        "openhop",
-        "openhop-bridge",
-    }
+    assert services["meshtasticd-c-medre"]["profiles"] == ["normal"]
+    assert set(services["openhop-mesh-c-medre"]["profiles"]) == {"openhop", "openhop-bridge"}
+    assert "ports" not in services["openhop-mesh-c-medre"]
+    assert services["meshtasticd-c-medre"]["ports"] == ["127.0.0.1:4409:4403"]
 
 
 def test_openhop_repeater_publishes_no_ports(compose):

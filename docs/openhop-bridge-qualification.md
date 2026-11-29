@@ -87,7 +87,7 @@ The Phase 2 `openhop` profile keeps its own route **disabled**
 route at all.
 
 Both adapters carry an **empty `relay_prefix`** so the relayed bytes stay
-byte-exact: what MEDRE forwards is exactly the canonical body.
+exact decoded text: what MEDRE forwards is exactly the canonical body.
 
 ---
 
@@ -201,8 +201,8 @@ The candidate source pins (see §6) are seeded by
 
 | Leg                                        | Assertion                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Direction 1 (MC peer → MEDRE → MeshC peer) | A fresh channel-0 nonce submitted through companion B crosses the virtual radio to repeater A, is decoded by MEDRE's meshcore adapter into **one** canonical event, is relayed over the enabled route to the meshtastic adapter, and reaches the **independent** observer on `meshtasticd-c-peer` **once**, with byte-exact text.                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| Direction 2 (MeshC peer → MEDRE → MC peer) | A fresh channel-0 nonce injected at `meshtasticd-c-peer` reaches MEDRE over MeshC, is relayed by the **reverse** route leg to the meshcore adapter, is transmitted by repeater A, and reaches the virtual MeshCore peer on companion B **once**, with byte-exact text.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Direction 1 (MC peer → MEDRE → MeshC peer) | A fresh channel-0 nonce submitted through companion B crosses the virtual radio to repeater A, is decoded by MEDRE's meshcore adapter into **one** canonical event, is relayed over the enabled route to the meshtastic adapter, and reaches the **independent** observer on `meshtasticd-c-peer` **once**, with exact decoded text text.                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Direction 2 (MeshC peer → MEDRE → MC peer) | A fresh channel-0 nonce injected at `meshtasticd-c-peer` reaches MEDRE over MeshC, is relayed by the **reverse** route leg to the meshcore adapter, is transmitted by repeater A, and reaches the virtual MeshCore peer on companion B **once**, with exact decoded text text.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | No duplicate (bridge level)                | MEDRE's own mapping store holds **one** canonical event per direction, one delivery outbox row per direction and one `sent` receipt per direction.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | No duplicate (radio level)                 | Over the proof window the relay forwarded **two** transmissions (one per direction) and each repeater logged **one** group-text reception. The medium carried each bridged packet once.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | No echo                                    | Companion B received **nothing** back during direction 1 (the repeater's `monitor` mode suppresses the repeat).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -216,8 +216,8 @@ The Phase 3B evidence was re-run against the **strict** assertions (zero
 duplicate client events, `arrival_count == distinct_arrival_count` in
 both directions) with **fresh nonces**:
 
-- **Direction 1** — 1 arrival, 1 distinct, **0 duplicate client events**, byte-exact.
-- **Direction 2** — 1 arrival, 1 distinct, **0 duplicate client events**, byte-exact
+- **Direction 1** — 1 arrival, 1 distinct, **0 duplicate client events**, exact decoded text.
+- **Direction 2** — 1 arrival, 1 distinct, **0 duplicate client events**, exact decoded text
   (openHop's wire prefix accounted for).
 - **Client commands vs frames** — 3 GET_MSG commands issued, **1** frame received:
   the companion answered the bridged message **once**.
@@ -249,27 +249,24 @@ bridged message arrived, the companion served it to **both** commands —
 once from the memory queue, once from the persisted row — and the client
 saw the same text twice, ~1.8 ms apart.
 
-The SDK's own **real-client** path does not do this:
-`start_auto_message_fetching()` fetches when the companion announces
-that messages are waiting and calls `get_msg()` with **no timeout**, so
-no command is ever left pending.
-
-The probe now uses that real-client path — auto message fetching plus a
-dispatcher subscription — and counts both sides so the evidence
-separates the two possibilities:
+The SDK's automatic fetching path subscribes to notifications before its
+initial fetch completes. Omitting the timeout selects the SDK default; it
+neither cancels a remote request on timeout nor guarantees serialization.
+The qualification probes now use one command owner per connection for
+initial and subsequent fetches and sends. An ambiguous reply ends observation
+rather than permitting another destructive fetch on that connection.
 
 | Counter                 | Meaning                                     |
 | ----------------------- | ------------------------------------------- |
 | `get_msg_commands`      | the GET_MSG commands the client issued      |
 | `max_in_flight_get_msg` | how many of those were in flight at once    |
-| `frames_received`       | the frames the companion actually sent back |
+| `frames_received`       | the observed channel-message events         |
 
-**Sweep result (fresh nonces each run, the SDK path with no extra
-lock): 10 of 10 completed runs passed**, every one with the same
-counters — 1 arrival, 1 distinct, **0 duplicate client events**, 3
-GET_MSG commands, `max_in_flight_get_msg` = 1, 1 frame received. The
-SDK's auto-fetch path never had two GET_MSG commands in flight on this
-rig, so no extra serialization is needed.
+**Historical sweep result:** 10 of 10 completed runs passed with the
+previous SDK auto-fetch path, 1 arrival, 0 duplicate client events, 3
+GET_MSG commands and `max_in_flight_get_msg` = 1. This is evidence about
+those runs, not a guarantee of serialization for arbitrary executions.
+The corrected command owner requires a fresh live qualification.
 
 Supporting evidence from the companion itself during a run: repeater B
 logged **exactly one** `RX GRP_TXT`, the persisted

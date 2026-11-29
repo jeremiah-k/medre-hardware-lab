@@ -73,3 +73,30 @@ def select_nonce_events(state: dict, nonces) -> dict:
             if row.get("event_id") in event_ids
         ],
     }
+
+
+def store_failures(selection: dict, directions: dict[str, tuple[str, str, str]]) -> list[str]:
+    """Bind each nonce to its source, route and target, not just row counts."""
+    failures = []
+    if len(directions) != 2 or len(selection["events"]) != 2:
+        failures.append("expected two distinct direction events")
+    for nonce, (source, route, target) in directions.items():
+        events = [row for row in selection["events"] if nonce_in_row(nonce, row)]
+        if len(events) != 1 or events[0].get("source_adapter") != source:
+            failures.append(f"{source}: expected exactly one canonical event for its nonce")
+            continue
+        event = events[0]
+        event_id = event["event_id"]
+        if event.get("source_native_message_id") in (None, ""):
+            failures.append(f"{source}: canonical event has no native message identity")
+        for section in ("outbox", "receipts"):
+            matching = [row for row in selection[section] if row.get("event_id") == event_id]
+            if section == "receipts":
+                matching = [row for row in matching if row.get("status") == "sent"]
+            if len(matching) != 1:
+                failures.append(f"{source}: expected one {section} row, got {len(matching)}")
+            elif any(matching[0].get(key) != value for key, value in (
+                ("route_id", route), ("target_adapter", target), ("status", "sent")
+            )):
+                failures.append(f"{source}: {section} row disagrees with the direction")
+    return failures

@@ -140,19 +140,5 @@ docker inspect -f '{{.State.Running}}' "${REPEATER_A}" 2>/dev/null | grep -qx tr
 # at the companion directly, so the splice is applied by pointing a
 # dedicated MEDRE instance at the proxy instead: the proxy's upstream is
 # the companion.  MEDRE stays the only client of the companion.
-log "Phase 1: the splice"
-# The splice reads its fault arguments from a file in the state directory,
-# and compose creates a missing bind-mount source as root, which would lock
-# the host-side tool out. Pre-create BOTH as the invoking user, with an
-# empty fault (no fault armed) so the splice's first read succeeds.
-mkdir -p lab/state/openhop-fault
-printf '{}\n' >lab/state/openhop-fault/fault.json
-# Compose owns the SERVICE key (openhop-fault-proxy); the container name it
-# creates is PROXY_CONTAINER. Only the service key is valid to `compose up`.
-"${COMPOSE[@]}" up -d --no-deps openhop-fault-proxy
-docker inspect -f '{{.State.Running}}' "${PROXY_CONTAINER}" 2>/dev/null | grep -qx true ||
-	fail "the fault proxy did not start"
-echo "  ${PROXY_CONTAINER}: running"
-
 log "Phase 2: the fault matrix"
 exec python3 lab/tools/openhop_fault_matrix.py --evidence-dir "${EVIDENCE_DIR}" --case "${CASE}" ${PASSTHROUGH}

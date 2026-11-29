@@ -64,6 +64,7 @@ while (($# > 0)); do
 done
 umask 077
 mkdir -p "${EVIDENCE_DIR}"
+chmod 0700 "${EVIDENCE_DIR}"
 # Clear the artifacts this run rewrites, so a FAILED run never leaves the
 # previous run's verdict.json behind: a stale "pass" would misreport the
 # current state.
@@ -120,8 +121,10 @@ import yaml
 
 with open("lab/state/config/openhop-radio-repeater-a.yaml", encoding="utf-8") as handle:
     config = yaml.safe_load(handle)
-for companion in config["identities"]["companions"]:
-    print(f"{companion['settings']['node_name']}: ")
+companions = config["identities"]["companions"]
+if len(companions) != 1 or not companions[0]["settings"].get("node_name"):
+    raise SystemExit("expected one named companion in repeater A configuration")
+print(f"{companions[0]['settings']['node_name']}: ")
 PYPREFIX
 )"
 echo "  expected direction-2 wire prefix: ${EXPECT_PREFIX}"
@@ -135,15 +138,11 @@ log "Phase 0b: baselining the radio-path counters"
 RELAY_LOG="${EVIDENCE_DIR}/relay.log"
 A_LOG="${EVIDENCE_DIR}/repeater-a.log"
 B_LOG="${EVIDENCE_DIR}/repeater-b.log"
-docker logs medre-lab-openhop-radio-relay >"${RELAY_LOG}" 2>&1 || true
-docker logs medre-lab-openhop-repeater-a >"${A_LOG}" 2>&1 || true
-docker logs medre-lab-openhop-repeater-b >"${B_LOG}" 2>&1 || true
-RELAY_BASELINE="$(grep -c "transmitted" "${RELAY_LOG}" || true)"
-A_RX_BASELINE="$(grep -c "RX GRP_TXT" "${A_LOG}" || true)"
-B_RX_BASELINE="$(grep -c "RX GRP_TXT" "${B_LOG}" || true)"
-echo "  relay transmissions baseline: ${RELAY_BASELINE}"
-echo "  repeater A receptions baseline: ${A_RX_BASELINE}"
-echo "  repeater B receptions baseline: ${B_RX_BASELINE}"
+# Anchor the log window at the proof start; retain only run-scoped traffic.
+PROOF_LOG_SINCE="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+RELAY_BASELINE=0
+A_RX_BASELINE=0
+B_RX_BASELINE=0
 
 log "Phase 1: the two-direction bridge proof"
 PROOF_JSON="${EVIDENCE_DIR}/bridge-proof.json"
@@ -154,7 +153,6 @@ PROOF_JSON="${EVIDENCE_DIR}/bridge-proof.json"
 PROBE_RC=0
 "${COMPOSE[@]}" run --rm --no-deps \
 	-e "OPENHOP_BRIDGE_EXPECT_PREFIX=${EXPECT_PREFIX}" \
-	-e "OPENHOP_BRIDGE_GET_MSG_LOCK=${OPENHOP_BRIDGE_GET_MSG_LOCK:-0}" \
 	openhop-bridge-probe >"${PROOF_JSON}" 2>"${PROOF_JSON}.err" || PROBE_RC=$?
 if [[ ${PROBE_RC} != "0" ]]; then
 	echo "  the probe reported a failure (exit ${PROBE_RC}); the evidence below says why"
@@ -322,8 +320,33 @@ PY
 log "Phase 2: MEDRE's own mapping store (canonical events, native ids, receipts)"
 MEDRE_STATE="${EVIDENCE_DIR}/medre-state.json"
 docker cp lab/tools/openhop_bridge_medre_state.py "${MEDRE_CONTAINER}:/tmp/openhop_bridge_medre_state.py" >/dev/null
-docker exec "${MEDRE_CONTAINER}" python3 /tmp/openhop_bridge_medre_state.py >"${MEDRE_STATE}" 2>&1 ||
-	fail "could not read MEDRE's mapping store"
+mapfile -t PROOF_NONCES < <(python3 - "${PROOF_JSON}" <<'PYNONCES'
+import json, sys
+proof = json.load(open(sys.argv[1]))
+for key in ("direction_mc_to_mesh", "direction_mesh_to_mc"):
+    nonce = (proof.get(key) or {}).get("nonce")
+    if nonce:
+        print(nonce)
+PYNONCES
+)
+((${#PROOF_NONCES[@]} > 0)) || fail "no proof nonces to select"
+# Native receipt publication can lag peer observation. Retry the same
+# scoped transaction, with a finite budget, then judge the final snapshot.
+for attempt in {1..10}; do
+	timeout 10 docker exec "${MEDRE_CONTAINER}" python3 /tmp/openhop_bridge_medre_state.py "${PROOF_NONCES[@]}" >"${MEDRE_STATE}" 2>&1 ||
+		fail "could not read MEDRE's mapping store"
+	if python3 - "${MEDRE_STATE}" <<'PYREADY'
+import json, sys
+state = json.load(open(sys.argv[1]))
+ids = {row["event_id"] for row in state["canonical_events"]}
+sent = {row["event_id"] for row in state["delivery_receipts"] if row["status"] == "sent"}
+raise SystemExit(0 if len(ids) == 2 and ids <= sent else 1)
+PYREADY
+	then
+		break
+	fi
+	sleep 1
+done
 
 python3 - "${MEDRE_STATE}" "${EVIDENCE_DIR}" "${PROOF_JSON}" <<'PY'
 import json
@@ -359,7 +382,13 @@ refs = selection["refs"]
 # Exactly ONE canonical event per bridged direction: no duplicate client
 # event at companion A, and no double-bridged event. The failures are
 # COLLECTED, not raised, so the rest of the evidence is still captured.
-store_failures: list[str] = []
+store_failures = store_select.store_failures(
+    selection,
+    {
+        (proof.get("direction_mc_to_mesh") or {}).get("nonce", ""): ("openhop-a", "openhop-bridge", "radio-c"),
+        (proof.get("direction_mesh_to_mc") or {}).get("nonce", ""): ("radio-c", "openhop-bridge__rev_0", "openhop-a"),
+    },
+)
 if len(nonces) != 2 or any(
     count != 1 for count in selection["events_per_nonce"].values()
 ):
@@ -448,9 +477,9 @@ PY
 
 log "Phase 3: capturing the MEDRE and repeater logs"
 docker logs "${MEDRE_CONTAINER}" >"${EVIDENCE_DIR}/medre-openhop-bridge.log" 2>&1 || true
-docker logs medre-lab-openhop-repeater-a >"${A_LOG}" 2>&1 || true
-docker logs medre-lab-openhop-repeater-b >"${B_LOG}" 2>&1 || true
-docker logs medre-lab-openhop-radio-relay >"${RELAY_LOG}" 2>&1 || true
+docker logs --since "${PROOF_LOG_SINCE}" medre-lab-openhop-repeater-a >"${A_LOG}" 2>&1 || fail "could not read repeater A log"
+docker logs --since "${PROOF_LOG_SINCE}" medre-lab-openhop-repeater-b >"${B_LOG}" 2>&1 || fail "could not read repeater B log"
+docker logs --since "${PROOF_LOG_SINCE}" medre-lab-openhop-radio-relay >"${RELAY_LOG}" 2>&1 || fail "could not read relay log"
 
 log "Phase 4: the medium carried each bridged packet once"
 RELAY_AFTER="$(grep -c "transmitted" "${RELAY_LOG}" || true)"

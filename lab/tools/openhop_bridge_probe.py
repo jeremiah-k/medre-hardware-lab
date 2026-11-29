@@ -50,12 +50,15 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import sys
 import threading
 import time
 import uuid
 from datetime import datetime, timezone
+
+from openhop_peer_probe import MCDrain
 
 CONNECT_TIMEOUT_SECONDS = 20.0
 COMMAND_TIMEOUT_SECONDS = 20.0
@@ -169,112 +172,6 @@ class MeshCObserver:
             pass
 
 
-class MCDrain:
-    """Drains the MC peer's companion message queue the way a REAL client does.
-
-    The SDK's own auto-fetch path (``start_auto_message_fetching``) issues the
-    GET_MSG commands when the companion announces that messages are waiting,
-    and it calls ``get_msg()`` with **no timeout**. This matters: a
-    ``get_msg(timeout=...)`` that times out leaves its GET_MSG command
-    PENDING at the companion. A drain loop that then issues another GET_MSG
-    stacks two commands at the server, and the server can serve the same
-    message to both - once from the memory queue, once from the persisted
-    row. That is a client-side artefact of the polling loop, not the
-    companion's behaviour.
-
-    So the drain here uses the SDK's auto-fetch path and collects the
-    messages the DISPATCHER delivers - one entry per frame the companion
-    actually sent. ``get_msg_calls`` counts the GET_MSG commands that were
-    issued, so the evidence distinguishes "the companion sent the frame
-    twice" from "the client asked twice".
-    """
-
-    def __init__(self) -> None:
-        self.messages: list[dict] = []
-        self.get_msg_calls = 0
-        self.max_in_flight_get_msg = 0
-        self._in_flight = 0
-        self._lock = asyncio.Lock()
-        # The serialization lock is OPTIONAL: the sweep compares the SDK's
-        # real auto-fetch path as it is (no lock) against the same path with
-        # a single-consumer lock. Set OPENHOP_BRIDGE_GET_MSG_LOCK=1 to
-        # serialize the GET_MSG commands.
-        self._serialize = os.environ.get("OPENHOP_BRIDGE_GET_MSG_LOCK") == "1"
-        self._subscriptions: list = []
-
-    async def start(self, client) -> None:
-        import meshcore
-
-        # Count the GET_MSG commands the SDK issues and record how many were
-        # in flight at once.
-        #
-        # The SDK's auto-fetch path registers its "messages waiting"
-        # subscription BEFORE its initial get_msg(), so a waiting
-        # notification can start the fetch loop while the initial command
-        # is still in flight - two concurrent GET_MSG commands. The
-        # companion can then serve the same message to both (once from the
-        # memory queue, once from the persisted row) and the client sees it
-        # twice. A single-consumer client never has two commands in flight,
-        # which is what the optional lock below reproduces.
-        original_get_msg = client.commands.get_msg
-
-        async def counted_get_msg(*args, **kwargs):
-            self.get_msg_calls += 1
-            self._in_flight += 1
-            self.max_in_flight_get_msg = max(
-                self.max_in_flight_get_msg, self._in_flight
-            )
-            try:
-                return await original_get_msg(*args, **kwargs)
-            finally:
-                self._in_flight -= 1
-
-        async def serialized_get_msg(*args, **kwargs):
-            async with self._lock:
-                return await counted_get_msg(*args, **kwargs)
-
-        client.commands.get_msg = (
-            serialized_get_msg if self._serialize else counted_get_msg
-        )
-
-        def on_event(event):
-            event_type = str(getattr(event, "type", ""))
-            if event_type not in (
-                str(meshcore.EventType.CHANNEL_MSG_RECV),
-                str(meshcore.EventType.CONTACT_MSG_RECV),
-            ):
-                return
-            payload = getattr(event, "payload", None) or {}
-            self.messages.append(
-                {
-                    "received_at": utcnow(),
-                    "event_type": event_type,
-                    "channel_idx": payload.get("channel_idx"),
-                    "text": payload.get("text"),
-                }
-            )
-
-        for event_type in (
-            meshcore.EventType.CHANNEL_MSG_RECV,
-            meshcore.EventType.CONTACT_MSG_RECV,
-        ):
-            self._subscriptions.append(client.subscribe(event_type, on_event))
-
-        # The real-client path: fetch on the companion's "messages waiting"
-        # announcement, with no timed-out command left pending.
-        await client.start_auto_message_fetching()
-
-    def stop(self, client) -> None:
-        for subscription in self._subscriptions:
-            try:
-                subscription.unsubscribe()
-            except Exception:  # pragma: no cover - best effort
-                pass
-        self._subscriptions = []
-        try:
-            asyncio.get_event_loop().create_task(client.stop_auto_message_fetching())
-        except Exception:  # pragma: no cover - best effort
-            pass
 
 
 async def run_bridge(args) -> dict:
@@ -324,10 +221,10 @@ async def run_bridge(args) -> dict:
     }
 
     drain = MCDrain()
-    await drain.start(client)
     loop = asyncio.get_running_loop()
 
     try:
+        await drain.start(client)
         # ---------------- direction 1: MC peer -> MEDRE -> MeshC peer -------
         nonce_mc_to_mesh = f"openhop-bridge-mc2mesh-{uuid.uuid4().hex}"
         d1: dict = {
@@ -335,18 +232,14 @@ async def run_bridge(args) -> dict:
             "nonce": nonce_mc_to_mesh,
             "started_at": utcnow(),
         }
-        sent = await asyncio.wait_for(
-            client.commands.send_chan_msg(args.channel, nonce_mc_to_mesh),
-            timeout=COMMAND_TIMEOUT_SECONDS,
-        )
+        evidence["direction_mc_to_mesh"] = d1
+        sent = await drain.send(client, args.channel, nonce_mc_to_mesh)
         d1["send_event"] = str(getattr(sent, "type", ""))
         d1["send_finished_at"] = utcnow()
         if d1["send_event"] != str(meshcore.EventType.OK):
             d1["pass"] = False
             d1["reason"] = f"companion B refused the channel send: {d1['send_event']}"
             evidence["direction_mc_to_mesh"] = d1
-            drain.stop(client)
-            observer.close()
             return evidence
 
         hits = await loop.run_in_executor(
@@ -394,23 +287,33 @@ async def run_bridge(args) -> dict:
             "nonce": nonce_mesh_to_mc,
             "started_at": utcnow(),
         }
+        evidence["direction_mesh_to_mc"] = d2
         d2["injection"] = observer.inject(nonce_mesh_to_mc, args.channel)
         expected_text = f"{args.expect_prefix}{nonce_mesh_to_mc}"
         d2["expected_text"] = expected_text
         deadline2 = time.monotonic() + args.window
-        while time.monotonic() < deadline2:
+        first_arrived = False
+        while time.monotonic() < deadline2 and not drain.failed:
             hits2 = [m for m in drain.messages if m.get("text") == expected_text]
             if hits2:
+                first_arrived = True
                 break
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(min(0.25, max(0, deadline2 - time.monotonic())))
         # Settle: a duplicate client delivery arrives within milliseconds of
         # the first one, so keep draining for the settle window before
         # counting. Without it the single-delivery assertion could not see a
         # duplicate that arrives late.
         settle_deadline = time.monotonic() + args.settle
-        while time.monotonic() < settle_deadline:
-            await asyncio.sleep(0.1)
-        d2["mc_peer_arrivals"] = list(drain.messages)
+        while first_arrived and not drain.failed and time.monotonic() < settle_deadline:
+            await asyncio.sleep(min(0.1, max(0, settle_deadline - time.monotonic())))
+        d2["mc_peer_arrivals"] = [
+            m for m in drain.messages if nonce_mesh_to_mc in str(m.get("text") or "")
+        ]
+        d1["echo_at_b"] = [
+            m for m in drain.messages if nonce_mc_to_mesh in str(m.get("text") or "")
+        ]
+        if d1["echo_at_b"]:
+            d1["pass"] = False
         # The GET_MSG commands the client issued, and the frames the
         # companion sent back. These two numbers separate "the companion
         # delivered the message twice" from "the client asked twice".
@@ -425,7 +328,10 @@ async def run_bridge(args) -> dict:
         d2["finished_at"] = utcnow()
         # Exactly ONE arrival of the bridged text, with no duplicate.
         d2["pass"] = (
-            len(distinct2) == 1 and expected_text in distinct2 and len(hits2) == 1
+            first_arrived and not drain.failed and len(distinct2) == 1
+            and expected_text in distinct2 and len(hits2) == 1
+            and len(d2["mc_peer_arrivals"]) == 1
+            and hits2[0].get("channel_idx") == args.channel
         )
         if not d2["pass"]:
             d2["reason"] = (
@@ -433,8 +339,12 @@ async def run_bridge(args) -> dict:
                 f"{len(hits2)} arrival(s) of {sorted(distinct2)!r}"
             )
         evidence["direction_mesh_to_mc"] = d2
+    except Exception as exc:
+        evidence["reason"] = f"bridge observation failed: {exc!r}"
+        evidence["finished_at"] = utcnow()
+        return evidence
     finally:
-        drain.stop(client)
+        await drain.stop(client)
         try:
             await asyncio.wait_for(client.disconnect(), timeout=5.0)
         except Exception:  # pragma: no cover - best effort
@@ -443,7 +353,7 @@ async def run_bridge(args) -> dict:
 
     d1 = evidence.get("direction_mc_to_mesh") or {}
     d2 = evidence.get("direction_mesh_to_mc") or {}
-    evidence["pass"] = bool(d1.get("pass")) and bool(d2.get("pass"))
+    evidence["pass"] = not drain.failed and bool(d1.get("pass")) and bool(d2.get("pass"))
     evidence["reason"] = (
         "both bridge directions delivered the exact nonce once each, with no "
         "duplicate or echo"
@@ -489,6 +399,8 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     args = parser.parse_args(argv)
+    if not math.isfinite(args.window) or args.window <= 0 or not math.isfinite(args.settle) or args.settle < 0:
+        parser.error("window must be finite and positive; settle finite and nonnegative")
     result = asyncio.run(run_bridge(args))
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0 if result.get("pass") else 1

@@ -40,4 +40,10 @@ jobs:
           export MEDRE_MESHTASTIC_OPENHOP_SRC="$PWD/sources/medre-adapter-meshtastic-openhop"
           export OPENHOP_CORE_SRC="$PWD/sources/openhop-core"
           export OPENHOP_REPEATER_SRC="$PWD/sources/openhop-repeater"
-          docker compose --profile normal --profile medre --profile openhop config --quiet
+          docker compose config --quiet
+          docker compose --profile normal config --quiet
+          docker compose --profile medre config --quiet
+          docker compose --profile openhop config --quiet
+          docker compose --profile openhop-radio config --quiet
+          docker compose --profile openhop-bridge config --quiet
+          docker compose --profile openhop-bridge --profile openhop-fault config --quiet
