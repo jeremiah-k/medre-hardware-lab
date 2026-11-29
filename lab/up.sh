@@ -118,8 +118,62 @@ TS="$(date +%Y%m%d-%H%M%S)"
 LOG_DIR="lab/logs"
 
 log() { printf '\n=== %s ===\n' "$*"; }
+
+# --- Failure handling ----------------------------------------------------------
+# A failed bring-up must not leave a half-started rig behind. The services
+# THIS run started are released and their logs are captured for the record;
+# the containers that were already running when the bring-up began are left
+# untouched, so a failed re-run never tears down a rig it did not start.
+PRE_EXISTING_CONTAINERS=""
+
+record_pre_existing_containers() {
+	PRE_EXISTING_CONTAINERS="$(docker ps --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-medre-lab}" --format '{{.Names}}' 2>/dev/null || true)"
+}
+
+# The containers this run started: the ones that were not running before.
+started_by_this_run() {
+	local candidate
+	while read -r candidate; do
+		[[ -n ${candidate} ]] || continue
+		if ! grep -qxF "${candidate}" <<<"${PRE_EXISTING_CONTAINERS}"; then
+			printf '%s\n' "${candidate}"
+		fi
+	done
+}
+
+capture_failure_diagnostics() {
+	local reason=${1:-} dir="${LOG_DIR}/bringup-failure-${TS}" name names
+	mkdir -p "${dir}" 2>/dev/null || return 0
+	chmod 0700 "${dir}" 2>/dev/null || true
+	if [[ -n ${reason} ]]; then
+		printf '%s\n' "${reason}" >"${dir}/reason.txt"
+	fi
+	names="$(started_by_this_run)"
+	if [[ -z ${names} ]]; then
+		return 0
+	fi
+	printf '%s\n' "${names}" >"${dir}/containers.txt"
+	while read -r name; do
+		[[ -n ${name} ]] || continue
+		docker logs "${name}" >"${dir}/${name}.log" 2>&1 || true
+	done <<<"${names}"
+	while read -r name; do
+		[[ -n ${name} ]] || continue
+		docker rm -f "${name}" >/dev/null 2>&1 || true
+	done <<<"${names}"
+}
+
+on_unexpected_failure() {
+	local status=$?
+	trap - ERR
+	capture_failure_diagnostics "command failed with status ${status}"
+	exit "${status}"
+}
+trap on_unexpected_failure ERR
+
 die() {
 	echo "ERROR: $*" >&2
+	capture_failure_diagnostics "ERROR: $*"
 	exit 1
 }
 
@@ -319,6 +373,58 @@ if ((WITH_NORMAL)); then
 	echo "  lxmf:       ${MEDRE_LXMF_SRC} ($(git -C "${MEDRE_LXMF_SRC}" rev-parse --short HEAD)) READ-ONLY"
 fi
 
+# --- Bounded health waits ------------------------------------------------------
+# Every health wait has an exact total budget: the Docker request itself is
+# bounded, and the wait cannot run past the deadline it was given, however
+# long the daemon takes to answer.
+# The exit status names the outcome: 0 healthy, 2 unhealthy, 3 absent,
+# 1 the budget ran out.
+wait_healthy_container() {
+	local container=$1 limit=$2 deadline state remaining
+	deadline=$((SECONDS + limit))
+	while ((SECONDS < deadline)); do
+		remaining=$((deadline - SECONDS))
+		if ((remaining > 5)); then
+			remaining=5
+		fi
+		state="$(timeout "${remaining}s" docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}starting{{end}}' "${container}" 2>/dev/null || echo missing)"
+		case "${state}" in
+		healthy)
+			echo "  ${container}: healthy"
+			return 0
+			;;
+		unhealthy)
+			return 2
+			;;
+		missing|absent)
+			return 3
+			;;
+		esac
+		sleep 5
+	done
+	return 1
+}
+
+# Every health wait reports the same way: the outcome decides the message.
+report_health_wait() {
+	local container=$1 limit=$2 status=0
+	wait_healthy_container "${container}" "${limit}" || status=$?
+	case "${status}" in
+	0) return 0 ;;
+	2) die "${container} became unhealthy" ;;
+	3) die "${container} container is absent (crashed?)" ;;
+	*) die "${container} did not become healthy within ${limit}s" ;;
+	esac
+}
+
+openhop_wait_healthy() {
+	report_health_wait "$1" "$2"
+}
+
+openhop_radio_wait_healthy() {
+	report_health_wait "$1" "$2"
+}
+
 # --- Single medre-instance enforcement ----------------------------------------
 # EVERY up.sh-orchestrated path (plain, --with-medre, --normal) stops BOTH
 # modes' medre containers before anything else: both modes run @medre:lab.test
@@ -329,6 +435,7 @@ fi
 # profiles active is NOT guarded here - this enforcement is an up.sh
 # orchestration guarantee, not a compose-level one.)
 rm -f lab/state/last-bringup.json
+record_pre_existing_containers
 log "Ensuring previous MEDRE owners are DOWN (single-instance rule)"
 # The fault rig only ever exists alongside the bridge rig (the fault
 # driver starts its MEDRE with BOTH profiles), and the fault services
@@ -436,24 +543,6 @@ if ((WITH_OPENHOP)); then
 	log "Starting medre-openhop (meshcore adapter -> openhop-repeater:5000)"
 	"${COMPOSE[@]}" up -d --no-build --force-recreate medre-openhop
 
-	openhop_wait_healthy() {
-		local container=$1 limit=$2 waited=0 state
-		while ((waited < limit)); do
-			state="$(timeout 5s docker inspect -f '{{.State.Health.Status}}' "${container}" 2>/dev/null || echo missing)"
-			case "${state}" in
-			healthy)
-				echo "  ${container}: healthy (${waited}s)"
-				return 0
-				;;
-			unhealthy)
-				die "${container} became unhealthy"
-				;;
-			esac
-			sleep 5
-			waited=$((waited + 5))
-		done
-		die "${container} did not become healthy within ${limit}s"
-	}
 	openhop_wait_healthy medre-lab-openhop-mesh-c-medre 240
 	openhop_wait_healthy medre-lab-openhop-repeater 240
 	openhop_wait_healthy medre-lab-medre-openhop 240
@@ -556,24 +645,6 @@ if ((WITH_OPENHOP_RADIO)); then
 	log "Starting the two openHop repeaters (radio_type: modem_tcp -> the relay)"
 	"${COMPOSE[@]}" up -d --no-build --force-recreate openhop-repeater-a openhop-repeater-b
 
-	openhop_radio_wait_healthy() {
-		local container=$1 limit=$2 waited=0 state
-		while ((waited < limit)); do
-			state="$(timeout 5s docker inspect -f '{{.State.Health.Status}}' "${container}" 2>/dev/null || echo missing)"
-			case "${state}" in
-			healthy)
-				echo "  ${container}: healthy (${waited}s)"
-				return 0
-				;;
-			unhealthy)
-				die "${container} became unhealthy"
-				;;
-			esac
-			sleep 5
-			waited=$((waited + 5))
-		done
-		die "${container} did not become healthy within ${limit}s"
-	}
 	openhop_radio_wait_healthy medre-lab-openhop-radio-relay 120
 	openhop_radio_wait_healthy medre-lab-openhop-repeater-a 240
 	openhop_radio_wait_healthy medre-lab-openhop-repeater-b 240
@@ -697,22 +768,7 @@ fi
 wait_healthy() {
 	local name=$1
 	local timeout=${2:-240}
-	local deadline=$((SECONDS + timeout))
-	while true; do
-		local status
-		status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}starting{{end}}' "${name}" 2>/dev/null || echo absent)"
-		case "${status}" in
-		healthy)
-			echo "  ${name} healthy"
-			return 0
-			;;
-		absent) die "${name} container is absent (crashed?)" ;;
-		esac
-		if ((SECONDS >= deadline)); then
-			die "${name} not healthy after ${timeout}s (status=${status})"
-		fi
-		sleep 3
-	done
+	report_health_wait "${name}" "${timeout}"
 }
 
 # require_config_fresh CONTAINER CONFIG

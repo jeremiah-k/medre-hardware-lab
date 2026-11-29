@@ -80,8 +80,62 @@ LOG_DIR="lab/logs/openhop-bridge"
 TS="$(date +%Y%m%d-%H%M%S)"
 
 log() { printf '\n=== %s ===\n' "$*"; }
+
+# --- Failure handling ----------------------------------------------------------
+# A failed bridge bring-up must not leave a half-started rig behind: the
+# services THIS run started are released and their logs are captured for the
+# record. The containers that were already running when the bring-up began
+# are left untouched.
+PRE_EXISTING_CONTAINERS=""
+
+record_pre_existing_containers() {
+	PRE_EXISTING_CONTAINERS="$(docker ps --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-medre-lab}" --format '{{.Names}}' 2>/dev/null || true)"
+}
+
+# The containers this run started: the ones that were not running before.
+started_by_this_run() {
+	local candidate
+	while read -r candidate; do
+		[[ -n ${candidate} ]] || continue
+		if ! grep -qxF "${candidate}" <<<"${PRE_EXISTING_CONTAINERS}"; then
+			printf '%s\n' "${candidate}"
+		fi
+	done
+}
+
+capture_failure_diagnostics() {
+	local reason=${1:-} dir="${LOG_DIR}/failure-${TS}" name names
+	mkdir -p "${dir}" 2>/dev/null || return 0
+	chmod 0700 "${dir}" 2>/dev/null || true
+	if [[ -n ${reason} ]]; then
+		printf '%s\n' "${reason}" >"${dir}/reason.txt"
+	fi
+	names="$(started_by_this_run)"
+	if [[ -z ${names} ]]; then
+		return 0
+	fi
+	printf '%s\n' "${names}" >"${dir}/containers.txt"
+	while read -r name; do
+		[[ -n ${name} ]] || continue
+		docker logs "${name}" >"${dir}/${name}.log" 2>&1 || true
+	done <<<"${names}"
+	while read -r name; do
+		[[ -n ${name} ]] || continue
+		docker rm -f "${name}" >/dev/null 2>&1 || true
+	done <<<"${names}"
+}
+
+on_unexpected_failure() {
+	local status=$?
+	trap - ERR
+	capture_failure_diagnostics "command failed with status ${status}"
+	exit "${status}"
+}
+trap on_unexpected_failure ERR
+
 die() {
 	echo "ERROR: $*" >&2
+	capture_failure_diagnostics "ERROR: $*"
 	exit 1
 }
 
@@ -135,6 +189,7 @@ for holder in medre-lab-medre-openhop-bridge medre-lab-medre-openhop-fault medre
 	fi
 done
 rm -f lab/state/last-bringup.json
+record_pre_existing_containers
 log "Generating the bridge configs into lab/state/config/"
 python3 lab/tools/openhop_config_render.py openhop-bridge
 
@@ -192,23 +247,39 @@ done
 log "Starting MEDRE (meshcore -> openhop-repeater-a, meshtastic -> meshtasticd-c-medre)"
 "${COMPOSE[@]}" up -d --no-build medre-openhop-bridge
 
+# Every health wait has an exact total budget: the Docker request itself is
+# bounded, and the wait cannot run past the deadline it was given.
 wait_healthy() {
-	local container=$1 limit=$2 waited=0 state
-	while ((waited < limit)); do
-		state="$(docker inspect -f '{{.State.Health.Status}}' "${container}" 2>/dev/null || echo missing)"
+	local container=$1 limit=$2 deadline state remaining status=0
+	deadline=$((SECONDS + limit))
+	while ((SECONDS < deadline)); do
+		remaining=$((deadline - SECONDS))
+		if ((remaining > 5)); then
+			remaining=5
+		fi
+		state="$(timeout "${remaining}s" docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}starting{{end}}' "${container}" 2>/dev/null || echo missing)"
 		case "${state}" in
 		healthy)
-			echo "  ${container}: healthy (${waited}s)"
+			echo "  ${container}: healthy"
 			return 0
 			;;
 		unhealthy)
-			die "${container} became unhealthy"
+			status=2
+			break
+			;;
+		missing)
+			status=3
+			break
 			;;
 		esac
 		sleep 5
-		waited=$((waited + 5))
 	done
-	die "${container} did not become healthy within ${limit}s"
+	case "${status}" in
+	0) return 0 ;;
+	2) die "${container} became unhealthy" ;;
+	3) die "${container} container is absent (crashed?)" ;;
+	*) die "${container} did not become healthy within ${limit}s" ;;
+	esac
 }
 
 wait_healthy medre-lab-openhop-radio-relay 120
