@@ -63,6 +63,11 @@ def test_pin_status_classifies_only_cached_origin_refs(tmp_path: Path):
         "user.name=Test",
         "-c",
         "user.email=test@example.invalid",
+        # The fixture commit must not depend on the machine's signing
+        # setup: a configured signing key would fail a commit that has
+        # nothing to sign for.
+        "-c",
+        "commit.gpgsign=false",
         "commit",
         "--allow-empty",
         "-m",

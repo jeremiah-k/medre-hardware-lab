@@ -31,6 +31,10 @@ scenario_evidence = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(scenario_evidence)
 
 GIT_IDENTITY = ("-c", "user.name=Lab Test", "-c", "user.email=lab@example.invalid")
+# The fixture commits must not depend on the machine's signing setup: a
+# configured signing key would fail a commit that has nothing to sign
+# for.
+GIT_COMMIT = ("-c", "commit.gpgsign=false")
 
 
 def run_git(repo: Path, *args: str) -> str:
@@ -43,7 +47,7 @@ def run_git(repo: Path, *args: str) -> str:
 
 def commit_all(repo: Path, message: str = "base") -> str:
     run_git(repo, "add", "-A")
-    run_git(repo, "commit", "-q", "-m", message)
+    run_git(repo, *GIT_COMMIT, "commit", "-q", "-m", message)
     return run_git(repo, "rev-parse", "HEAD").strip()
 
 
