@@ -64,14 +64,14 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Track the committed Docker source pins in the lock and both rig presets from the GitHub mains of their repositories, so one grouped update moves the lock and the presets together",
+      "description": "Track the medre family source pins in the lock and both rig presets from the GitHub mains of their repositories, so one grouped update moves the lock and the presets together; the relay and the openHop core and repeater qualification pins sit outside the manager and move only with a requalification round",
       "managerFilePatterns": [
         "/^sources\\.lock\\.json$/",
         "/^lab[/]presets[/]base\\.json$/",
         "/^lab[/]presets[/]openhop-companion\\.json$/"
       ],
       "matchStrings": [
-        "\"url\": \"(?<packageName>https://github\\.com/(?<depName>[^\\\"]+))\\.git\",\\s*\"ref\": \"(?<currentDigest>[0-9a-f]{40})\""
+        "\"url\": \"(?<packageName>https://github\\.com/(?<depName>jeremiah-k/(?:medre-adapter-(?:matrix|meshtastic|lxmf|meshcore)|medre)))\\.git\",\\s*\"ref\": \"(?<currentDigest>[0-9a-f]{40})\""
       ],
       "datasourceTemplate": "git-refs",
       "currentValueTemplate": "main"

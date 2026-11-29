@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -29,37 +30,91 @@ def test_committed_sources_are_complete_and_exact():
     assert len(SOURCES) == 10
 
 
-def test_default_family_pins_track_the_promoted_heads():
-    """The default rig's family pins sit at the promoted family heads; the
-    relay is a separate project and keeps its own qualified pin."""
-    data = lock(ROOT)
-    assert data["medre"]["ref"] == "57625959547b7eb478d4025cb560fa9a715ecd88"
-    assert data["medre-adapter-matrix"]["ref"] == (
-        "c3249ed2316c93539f43836c0268a0d2793f233d"
+FAMILY_REPOS = frozenset(
+    f"https://github.com/jeremiah-k/{repo}.git"
+    for repo in (
+        "medre",
+        "medre-adapter-matrix",
+        "medre-adapter-meshtastic",
+        "medre-adapter-lxmf",
+        "medre-adapter-meshcore",
     )
+)
+
+
+def _renovate_config() -> dict:
+    return json.loads((ROOT / "renovate.json").read_text())
+
+
+def _source_pin_manager() -> dict:
+    return next(
+        manager
+        for manager in _renovate_config()["customManagers"]
+        if any("presets" in p for p in manager["managerFilePatterns"])
+    )
+
+
+def _js_named_groups(pattern: str) -> str:
+    """Renovate patterns use JS group syntax; python's re wants ?P<...>."""
+    return re.sub(r"\(\?<([A-Za-z][A-Za-z0-9_]*)>", r"(?P<\1>", pattern)
+
+
+def test_family_pins_move_with_one_grouped_update():
+    """The family entries are managed data: the grouped Renovate update
+    moves them, so the guard asserts invariants, not frozen heads. Every
+    family ref is a full commit id, the paired medre and meshtastic
+    entries share one digest, and the lock's family is exactly the
+    family the renovate config names."""
+    data = lock(ROOT)
+    rule = next(
+        r
+        for r in _renovate_config()["packageRules"]
+        if r.get("groupName") == "medre family"
+    )
+    grouped = {f"https://github.com/{name}.git" for name in rule["matchDepNames"]}
+    assert grouped == FAMILY_REPOS
+    family = {k: v for k, v in data.items() if v["url"] in grouped}
+    assert len(family) == 7
+    assert all(re.fullmatch(r"[0-9a-f]{40}", v["ref"]) for v in family.values())
+    assert data["medre"]["ref"] == data["medre-openhop"]["ref"]
     assert data["medre-adapter-meshtastic"]["ref"] == (
-        "fee59add50ea094066c328a3605a3bdffabe9d16"
+        data["medre-adapter-meshtastic-openhop"]["ref"]
     )
-    assert data["medre-adapter-lxmf"]["ref"] == (
-        "96afea4ec20f36481ee19f170816ac6b6f97eb40"
-    )
-    assert data["mmrelay"]["ref"] == ("427cd13fc5518f9ad0dd52f1c31964d3b5ce754c")
 
 
-def test_openhop_pins_are_exact():
-    """The openHop profile rides the same promoted family heads as the
-    default rig; its core and repeater builds keep the companion
-    frame-admission and queue-ownership qualification pins."""
+def test_the_source_pin_manager_extracts_exactly_the_family():
+    """The committed regex runs against all three pinned files: it must
+    surface the seven family entries and nothing else, so the relay and
+    the qualified openHop core/repeater pins stay outside the grouped
+    update by construction, not by convention."""
+    pattern = _js_named_groups(_source_pin_manager()["matchStrings"][0])
+    expected = sorted(
+        [
+            "jeremiah-k/medre",
+            "jeremiah-k/medre",
+            "jeremiah-k/medre-adapter-matrix",
+            "jeremiah-k/medre-adapter-meshtastic",
+            "jeremiah-k/medre-adapter-meshtastic",
+            "jeremiah-k/medre-adapter-lxmf",
+            "jeremiah-k/medre-adapter-meshcore",
+        ]
+    )
+    for rel in (
+        "sources.lock.json",
+        "lab/presets/base.json",
+        "lab/presets/openhop-companion.json",
+    ):
+        text = (ROOT / rel).read_text()
+        found = sorted(m.group("depName") for m in re.finditer(pattern, text))
+        assert found == expected, rel
+
+
+def test_qualified_pins_move_only_with_a_requalification_round():
+    """The relay and the openHop core/repeater pins are qualification
+    pins: the exact revisions the rigs were qualified against, asserted
+    literally so nothing but a requalification round moves them."""
     data = lock(ROOT)
-    assert data["medre-openhop"]["ref"] == "57625959547b7eb478d4025cb560fa9a715ecd88"
-    assert data["medre-adapter-meshcore"]["ref"] == (
-        "0125d5f336c97d877b1b67a3af2cdf5930cf1175"
-    )
-    assert data["medre-adapter-meshtastic-openhop"]["ref"] == (
-        "fee59add50ea094066c328a3605a3bdffabe9d16"
-    )
-    # The openHop core/repeater builds carry the companion frame-admission
-    # and queue-ownership revisions.
+    assert data["mmrelay"]["ref"] == "427cd13fc5518f9ad0dd52f1c31964d3b5ce754c"
     assert data["openhop-core"]["ref"] == ("7eb2b9ea44de6ae2b7a02993a93e75d7cb8c49a6")
     assert data["openhop-repeater"]["ref"] == (
         "a261da7d834fe6ea8f638772654b25b98828d9b1"
