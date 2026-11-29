@@ -19,6 +19,7 @@ def isolated_lock_path(tmp_path, monkeypatch):
     """Point the module's default lock at the test's tree: no test may
     depend on the state of the checkout's real lock file, which a
     running campaign holds."""
+    monkeypatch.setattr(qualify, "ROOT", tmp_path)
     monkeypatch.setattr(qualify, "LOCK_PATH", tmp_path / "openhop-qualification.lock")
 
 
@@ -164,7 +165,8 @@ def test_an_unreadable_repeater_config_refuses_before_any_stage(tmp_path, monkey
 def test_a_readable_or_absent_repeater_config_does_not_refuse(tmp_path, monkeypatch):
     config = tmp_path / "lab/state/config/openhop-radio-repeater-a.yaml"
     config.parent.mkdir(parents=True)
-    config.write_text("credentials\n", encoding="utf-8")  # owner-readable
+    config.write_text("credentials\n", encoding="utf-8")
+    config.chmod(0o644)
     monkeypatch.setattr(qualify, "ROOT", tmp_path)
     stage = fresh_qualification(tmp_path, monkeypatch)
     assert (

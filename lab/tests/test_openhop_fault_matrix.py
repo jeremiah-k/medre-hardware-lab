@@ -738,6 +738,7 @@ def test_start_proxy_passes_the_trace_environment(tmp_path, monkeypatch):
         fault_matrix, "container_logs", lambda name: '{"event": "listening"}'
     )
     monkeypatch.setattr(fault_matrix.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(fault_matrix, "LAB_ROOT", tmp_path)
     matrix = fault_matrix.FaultMatrix(tmp_path)
     matrix.start_proxy({"drop_message_frames": True})
     run_cmd = next(cmd for cmd in commands if cmd[:2] == ["docker", "run"])

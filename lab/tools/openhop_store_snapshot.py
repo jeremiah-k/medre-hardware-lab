@@ -42,7 +42,7 @@ def rows(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> list[dict]:
 
 
 def open_ro(db: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=5)
+    conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
     conn.execute("BEGIN")
     conn.row_factory = sqlite3.Row
     return conn
@@ -51,7 +51,7 @@ def open_ro(db: Path) -> sqlite3.Connection:
 def repeater_state(args) -> dict:
     db = Path(args.db) if getattr(args, "db", "") else REPEATER_DB
     out: dict = {"mode": "repeater", "label": "protocol-simulated"}
-    if REPEATER_IDENTITY.exists():
+    if db.resolve() == REPEATER_DB.resolve() and REPEATER_IDENTITY.exists():
         out["identity_key_sha256"] = hashlib.sha256(
             REPEATER_IDENTITY.read_bytes()
         ).hexdigest()

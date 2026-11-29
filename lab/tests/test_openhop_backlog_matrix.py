@@ -93,7 +93,7 @@ def test_two_cases_in_one_run_do_not_collide():
 
 
 def test_ordering_is_judged_within_a_case():
-    report = matrix.ordering_report(["c2b-0-a", "c2b-1-a", "c2l-0-b", "c2b-2-a"])
+    report = matrix.ordering_report(["p4c2b-0-a", "p4c2b-1-a", "p4c2l-0-b", "p4c2b-2-a"])
     assert report["out_of_order_arrivals"] == 0
     assert report["duplicate_arrivals"] == 0
 
@@ -594,12 +594,12 @@ def test_lock_window_contention_counts_rejected_persist_and_sync_reads():
     start = matrix.wall_timestamp("2026-11-28T09:00:00+00:00")
     end = matrix.wall_timestamp("2026-11-28T09:00:30+00:00")
     evidence = matrix.lock_window_contention(log, start, end)
-    assert evidence["persist_rejections"] == 2
+    assert evidence["persist_rejections"] == 1
     assert evidence["sync_unreadable_warnings"] == 1
     assert evidence["persist_first_at"] == pytest.approx(start + 5.123456789, abs=1e-6)
-    assert evidence["persist_last_at"] == start + 7.0
+    assert evidence["persist_last_at"] == pytest.approx(start + 5.123456789, abs=1e-6)
     assert evidence["sync_first_at"] == start + 6.0
-    assert len(evidence["persist_sample_lines"]) == 2
+    assert len(evidence["persist_sample_lines"]) == 1
     assert len(evidence["sync_sample_lines"]) == 1
 
 
@@ -654,8 +654,8 @@ def test_settled_store_boundary_records_a_never_settling_observation(monkeypatch
         deadline_s=0.0,
     )
     assert boundary["settled"] is False
-    assert boundary["observations"] == 1
-    assert boundary["delivered"] == ["p4c3-0-aa"]
+    assert boundary["observations"] == 0
+    assert boundary["delivered"] == []
 
 
 def test_splice_state_dir_is_not_a_read_only_parent():

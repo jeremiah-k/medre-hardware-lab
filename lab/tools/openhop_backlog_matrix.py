@@ -423,7 +423,9 @@ def lock_window_contention(log: str, window_start: float, window_end: float) -> 
         stamp = docker_line_time(line)
         if stamp is None or not window_start <= stamp <= window_end:
             continue
-        if PERSIST_REJECT_LINE in line:
+        if PERSIST_REJECT_LINE in line and any(
+            reason in line.lower() for reason in ("database is locked", "database table is locked", "database is busy")
+        ):
             persist.append(stamp)
             if len(persist_lines) < 5:
                 persist_lines.append(line)
@@ -469,25 +471,20 @@ def settled_store_boundary(
     preserved: list[str] = []
     observations = 0
     settled = False
-    previous_consistent = False
-    deadline = time.monotonic() + deadline_s
-    while True:
+    previous_consistent = None
+    def observed() -> bool:
+        nonlocal delivered, preserved, observations, previous_consistent
         delivered = list(deliver_read())
         preserved = list(persist_read())
         observations += 1
-        delivered_set = set(delivered)
-        preserved_set = set(preserved)
-        consistent = (
-            delivered_set | preserved_set == markers
-            and not delivered_set & preserved_set
-        )
-        if consistent and previous_consistent:
-            settled = True
-            break
-        previous_consistent = consistent
-        if time.monotonic() >= deadline:
-            break
-        time.sleep(2.0)
+        delivered_set, preserved_set = set(delivered), set(preserved)
+        partition = (delivered, preserved)
+        consistent = delivered_set | preserved_set == markers and not delivered_set & preserved_set
+        same = consistent and partition == previous_consistent
+        previous_consistent = partition if consistent else None
+        return same
+
+    settled = wait_until(observed, deadline_s, 2.0)
     return {
         "delivered": delivered,
         "preserved": preserved,
@@ -1519,11 +1516,10 @@ class Matrix:
                     "no companion persist operation was rejected by the "
                     "locked store inside the lock window"
                 )
-            if not contention["sync_unreadable_warnings"]:
-                failures.append(
-                    "no client sync operation reached the locked store "
-                    "inside the lock window"
-                )
+            if not boundary["settled"]:
+                failures.append("the two stores did not reach a settled accounting boundary")
+            if len(persisted) != len(set(persisted)):
+                failures.append("duplicate markers remained in the companion queue")
             if set(markers) | set(persisted) != mine:
                 failures.append(
                     "delivered and preserved messages do not cover the accepted batch"
@@ -1788,6 +1784,9 @@ class Matrix:
             send = peer_send(self.profile, count, prefix, settle=5.0)
             mine = sent_markers(send)
             accepted = int(send.get("accepted_count") or 0)
+            if send.get("pass") is not True or accepted != count or len(mine) != count:
+                self.not_run(name, "the complete requested C5 batch was not accepted")
+                return
             # The hold: with the first fetch's reply withheld, the companion
             # has popped exactly one message whose frame never left the
             # splice.  Messages may still be propagating when peer_send

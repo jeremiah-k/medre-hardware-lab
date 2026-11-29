@@ -287,8 +287,10 @@ def late_insert_failure(
     if (
         watermark_before_drain is None
         or watermark_after_drain is None
-        or watermark_after_drain <= watermark_before_drain
+        or watermark_after_drain < watermark_before_drain
     ):
+        return "companion row-id watermark is missing or regressed"
+    if watermark_after_drain == watermark_before_drain:
         return None
     return (
         f"the companion's row-id watermark advanced from "
@@ -374,6 +376,10 @@ class OrderingMatrix:
         count, markers = backlog.count_nonce_rows(rows, only=mine)
         return count, markers
 
+    def persisted_exactly(self, mine: set[str], count: int) -> bool:
+        rows, markers = self.persisted_markers(mine)
+        return rows == count == len(mine) and set(markers) == mine
+
     def rowid_watermark(self, snapshot: dict) -> int | None:
         """The companion store's insert watermark from one snapshot."""
         value = snapshot.get("companion_message_rowid_watermark")
@@ -445,7 +451,7 @@ class OrderingMatrix:
             old_send = self.peer_send(older, old_prefix, settle=5.0)
             old_markers_sent = backlog.sent_markers(old_send)
             if not self.wait_for(
-                lambda: self.persisted_markers(old_markers_sent)[0] >= older, 60
+                lambda: self.persisted_exactly(old_markers_sent, older), 60
             ):
                 self.not_run(
                     name,
@@ -755,12 +761,12 @@ class OrderingMatrix:
             # the drain.
             new_send = self.peer_send(newer, new_prefix, settle=5.0)
             new_markers_sent = backlog.sent_markers(new_send)
-            rows_older_before_drain, snap_before_drain = self.repeater_queue(old_prefix)
+            rows_older_before_drain, snap_before_drain = self.repeater_queue("")
             older_persisted_before_drain, _ = backlog.count_nonce_rows(
                 rows_older_before_drain, only=old_markers_sent
             )
-            rows_newer_before_drain, _ = self.repeater_queue(new_prefix)
-            newer_persisted_before_drain, _ = backlog.count_nonce_rows(
+            rows_newer_before_drain = rows_older_before_drain
+            newer_persisted_before_drain, newer_markers_before_drain = backlog.count_nonce_rows(
                 rows_newer_before_drain, only=new_markers_sent
             )
             watermark_while_locked = self.rowid_watermark(snap_while_locked)
@@ -774,6 +780,8 @@ class OrderingMatrix:
             ) or no_persist_rejection_failure(
                 rejections["persist_rejections"], old_send.get("accepted_count")
             )
+            if set(newer_markers_before_drain) != new_markers_sent:
+                premise_failure = premise_failure or "the exact newer marker set was not persisted before drain"
             mine = old_markers_sent | new_markers_sent
             drain_started = time.monotonic()
             self.start_medre()
@@ -959,7 +967,7 @@ class OrderingMatrix:
             back_send = self.peer_send(backlog_count, back_prefix, settle=5.0)
             back_markers_sent = backlog.sent_markers(back_send)
             if not self.wait_for(
-                lambda: self.persisted_markers(back_markers_sent)[0] >= backlog_count,
+                lambda: self.persisted_exactly(back_markers_sent, backlog_count),
                 60,
             ):
                 self.not_run(
@@ -971,7 +979,7 @@ class OrderingMatrix:
             backlog.restart_repeater(REPEATER_A)
             time.sleep(3)
             rows_after_restart, _ = self.repeater_queue(back_prefix)
-            persisted_after_restart, _ = backlog.count_nonce_rows(
+            persisted_after_restart, restart_markers = backlog.count_nonce_rows(
                 rows_after_restart, only=back_markers_sent
             )
             live_send = self.peer_send(1, live_prefix, settle=3.0)
@@ -1007,7 +1015,7 @@ class OrderingMatrix:
                 failures.append(
                     "the peer did not accept the backlog and the live message"
                 )
-            if persisted_after_restart != len(back_markers_sent):
+            if persisted_after_restart != len(back_markers_sent) or set(restart_markers) != back_markers_sent:
                 failures.append(
                     f"the persisted backlog changed across the restart: "
                     f"{persisted_after_restart} of {len(back_markers_sent)} "
@@ -1123,6 +1131,8 @@ class OrderingMatrix:
                 failures.append(
                     "the peer sent no accepted message while the store was locked"
                 )
+            if persisted_while_locked:
+                failures.append("the workload was persisted during the claimed write lock")
             if served_while_locked == 0:
                 failures.append(
                     "nothing was served from memory while the store was locked"

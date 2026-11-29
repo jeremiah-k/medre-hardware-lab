@@ -236,7 +236,7 @@ def _stub_rig(monkeypatch, *, store_order: list[str], queue_rows):
 
     def fake_repeater_queue(self, needle):
         rows = queue_rows(needle, state["drained"])
-        return [{"text": row} for row in rows], {}
+        return [{"text": row} for row in rows], {"companion_message_rowid_watermark": 41}
 
     def fake_markers_from_store(self, needle, only=None):
         return [row for row in store_order if only is None or row in only]
@@ -265,7 +265,7 @@ def _stub_rig(monkeypatch, *, store_order: list[str], queue_rows):
     monkeypatch.setattr(
         ordering.OrderingMatrix,
         "wait_for",
-        lambda self, predicate, timeout, interval=1.0: True,
+        lambda self, predicate, timeout, interval=1.0: predicate(),
     )
     monkeypatch.setattr(ordering.OrderingMatrix, "peer_send", fake_peer_send)
     monkeypatch.setattr(ordering.OrderingMatrix, "repeater_queue", fake_repeater_queue)
@@ -299,6 +299,8 @@ def test_case_o1_locks_past_the_retry_budget_and_passes_with_clean_counts(
     ]
 
     def queue_rows(needle, drained):
+        if needle == "" and not drained:
+            return [marker("o1a", i, f"{i:02x}") for i in range(5)]
         return []
 
     lock, _ = _stub_rig(monkeypatch, store_order=store_order, queue_rows=queue_rows)
@@ -327,6 +329,8 @@ def test_case_o1_fails_when_a_newer_row_lands_on_disk_during_the_drain(
     late_row = marker("o1b", 4, "04")
 
     def queue_rows(needle, drained):
+        if needle == "" and not drained:
+            return store_order[:5]
         return [late_row] if needle == "p4o1b" and drained else []
 
     lock, _ = _stub_rig(monkeypatch, store_order=store_order, queue_rows=queue_rows)
@@ -349,6 +353,8 @@ def test_case_o1_is_not_run_when_a_newer_row_was_persisted_before_the_drain(
     reads = {"p4o1b": 0}
 
     def queue_rows(needle, drained):
+        if needle == "" and not drained:
+            return store_order[:5]
         # The two pre-drain reads: while the lock held nothing was on
         # disk; between the lift and the drain a retry landed.
         if needle == "p4o1b" and not drained:
@@ -392,7 +398,7 @@ def _o4_queue(newer_rows_before_drain, *, older_after_drain=None):
     def queue_rows(needle, drained):
         if needle == "p4o4a" and drained:
             return list(older_after_drain or [])
-        if needle == "p4o4b" and not drained:
+        if needle in ("", "p4o4b") and not drained:
             return newer_markers
         return []
 
@@ -407,7 +413,7 @@ def test_case_o4_locks_past_the_retry_budget_and_passes_with_clean_counts(
     ]
 
     def queue_rows(needle, drained):
-        if needle == "p4o4b" and not drained:
+        if needle in ("", "p4o4b") and not drained:
             return [marker("o4b", i, f"{i:02x}") for i in range(5)]
         return []
 
@@ -546,7 +552,7 @@ def test_case_o2_records_the_live_count_without_a_lock_or_a_premise(
     store_order = backlog_markers + [live_marker]
 
     def queue_rows(needle, drained):
-        if needle == "p4o2a":
+        if needle in ("", "p4o2a") and not drained:
             return backlog_markers
         if needle == "p4o2b":
             # The live message sits in the store before the drain, as
@@ -611,15 +617,15 @@ def test_a_watermark_advance_names_the_late_insert():
     assert "after the pre-drain snapshot" in reason
 
 
-def test_a_stable_or_regressing_watermark_is_no_late_insert():
+def test_a_stable_watermark_is_no_late_insert():
     assert ordering.late_insert_failure(41, 41) is None
-    assert ordering.late_insert_failure(43, 41) is None
+    assert "regressed" in ordering.late_insert_failure(43, 41)
 
 
 def test_unreadable_watermarks_do_not_invent_a_late_insert():
-    assert ordering.late_insert_failure(None, 43) is None
-    assert ordering.late_insert_failure(41, None) is None
-    assert ordering.late_insert_failure(None, None) is None
+    assert "missing" in ordering.late_insert_failure(None, 43)
+    assert "missing" in ordering.late_insert_failure(41, None)
+    assert "missing" in ordering.late_insert_failure(None, None)
 
 
 def test_case_o1_is_not_run_when_the_locked_store_rejected_nothing(
@@ -631,7 +637,7 @@ def test_case_o1_is_not_run_when_the_locked_store_rejected_nothing(
     ]
 
     def queue_rows(needle, drained):
-        return []
+        return store_order[:5] if needle == "" and not drained else []
 
     lock, _ = _stub_rig(monkeypatch, store_order=store_order, queue_rows=queue_rows)
     monkeypatch.setattr(

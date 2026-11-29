@@ -649,6 +649,11 @@ def wake_batch_arrived_whole(batch: dict, delivered_markers: set[str]) -> bool:
     return bool(markers) and markers <= delivered_markers
 
 
+def exact_batch_queued(rows: list[dict], mine: set[str]) -> bool:
+    matches = [marker for row in rows if (marker := nonce_marker(row.get("text") or "")) in mine]
+    return bool(mine) and len(matches) == len(mine) and set(matches) == mine
+
+
 def this_run_rows(rows: list[dict], mine: set[str]) -> tuple[int, int]:
     """Split prefix-scoped companion rows into this run's and foreign.
 
@@ -1070,12 +1075,12 @@ def selective_order_failures(events: list[dict]) -> list[str]:
         connection = event["connection"]
         credit = credits.setdefault(connection, 1)
         if event["event"] == "probe_reply_forwarded":
-            credits[connection] = credit + 1
+            credits[connection] = 1
         elif (
             event["event"] == "message_frame_dropped"
             and event.get("packet_type") in MESSAGE_CARRYING_TYPES
         ):
-            credits[connection] = credit - 1
+            credits[connection] = 0
             if credit <= 0:
                 failures.append(
                     f"connection {connection}: message dropped before a probe credit"
@@ -1482,8 +1487,8 @@ class FaultMatrix:
         if deadline_s is None:
             deadline_s = 2 * PROBE_INTERVAL_S
 
-        def counts() -> tuple[int, int]:
-            delivered = len(
+        def counts() -> tuple[frozenset[str], frozenset[str]]:
+            delivered = frozenset(
                 {
                     marker
                     for event in state_in(MEDRE_FAULT, "medre", prefix)[
@@ -1496,7 +1501,7 @@ class FaultMatrix:
             rows = (
                 state_in(REPEATER_A, "repeater", prefix).get("companion_messages") or []
             )
-            preserved = len(
+            preserved = frozenset(
                 {
                     marker
                     for row in rows
@@ -1506,15 +1511,15 @@ class FaultMatrix:
             return delivered, preserved
 
         previous = None
-        deadline = time.monotonic() + deadline_s
-        while True:
+
+        def stable() -> bool:
+            nonlocal previous
             current = counts()
-            if current == previous:
-                return True
+            same = current == previous and not current[0] & current[1]
             previous = current
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(2.0)
+            return same
+
+        return wait_until(stable, deadline_s, 2.0)
 
     def freeze_fault_medre(self, prefix: str) -> tuple[float, str, list[dict]]:
         """Stop the client and keep its volume available for a final read."""
@@ -1942,7 +1947,9 @@ class FaultMatrix:
                     # delivery-or-preservation. Let the two stores settle
                     # so a transfer still in flight cannot skew the
                     # counts, then judge them as measured.
-                    self.settle_fault_accounting(prefix, mine)
+                    if not self.settle_fault_accounting(prefix, mine):
+                        self.not_run(name, "store accounting did not settle within the observation budget")
+                        return
                     drain_completed = False
                 else:
                     drain_completed = True
@@ -1969,14 +1976,7 @@ class FaultMatrix:
                 # the clean-queue drain).
                 mine = sent_markers(send)
                 batch_queued = self.wait_for(
-                    lambda: this_run_rows(
-                        state_in(REPEATER_A, "repeater", prefix).get(
-                            "companion_messages"
-                        )
-                        or [],
-                        mine,
-                    )[0]
-                    >= accepted,
+                    lambda: exact_batch_queued(state_in(REPEATER_A, "repeater", prefix).get("companion_messages") or [], mine),
                     180,
                     interval=2.0,
                 )
@@ -2211,6 +2211,10 @@ class FaultMatrix:
                     reconnect_attempts=churn["reconnect_attempts"],
                     expect_recovery=expect_recovery,
                 )
+                if set(indices) | set(persisted_indices) != mine or set(indices) & set(persisted_indices):
+                    failures.append("delivered and preserved markers are not a disjoint cover of the accepted batch")
+                if len(persisted_indices) != len(set(persisted_indices)):
+                    failures.append("duplicate preserved markers")
                 if expect_recovery:
                     verdict_rule = (
                         "healthy-link verdict: no duplicate wakes; every accepted "
