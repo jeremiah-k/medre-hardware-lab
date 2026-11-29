@@ -29,36 +29,34 @@ def test_committed_sources_are_complete_and_exact():
     assert len(SOURCES) == 10
 
 
-def test_default_pins_are_untouched():
-    """The openHop work must not move the default rig's five pins."""
+def test_default_family_pins_track_the_promoted_heads():
+    """The default rig's family pins sit at the promoted family heads; the
+    relay is a separate project and keeps its own qualified pin."""
     data = lock(ROOT)
-    assert data["medre"]["ref"] == "fd2927d1a518c792f85bf8c31c297dbe6e7e7cb8"
+    assert data["medre"]["ref"] == "57625959547b7eb478d4025cb560fa9a715ecd88"
     assert data["medre-adapter-matrix"]["ref"] == (
-        "d39212bc0c3c2e021c9427bc0e958870baaa1afa"
+        "c3249ed2316c93539f43836c0268a0d2793f233d"
     )
     assert data["medre-adapter-meshtastic"]["ref"] == (
-        "8e59552cd32bc43147d873c991ded7c5f082756f"
+        "fee59add50ea094066c328a3605a3bdffabe9d16"
     )
     assert data["medre-adapter-lxmf"]["ref"] == (
-        "935faefd3d67be13a6fab445846338c8fc2f150d"
+        "96afea4ec20f36481ee19f170816ac6b6f97eb40"
     )
     assert data["mmrelay"]["ref"] == ("427cd13fc5518f9ad0dd52f1c31964d3b5ce754c")
 
 
 def test_openhop_pins_are_exact():
-    """The openHop profile's five pins are the qualification SHAs."""
+    """The openHop profile rides the same promoted family heads as the
+    default rig; its core and repeater builds keep the companion
+    frame-admission and queue-ownership qualification pins."""
     data = lock(ROOT)
-    assert data["medre-openhop"]["ref"] == ("60f79a4797b86dfbf785ca2809329ce933a1aa12")
-    # The receive-pump revision with its callbacks fenced to their SDK
-    # connection: the idle-link liveness probe on top of the
-    # receive-ownership fix, the park-on-silent-window rule with its
-    # answered-probe re-arm, the stop-and-wait drain, and the accounted
-    # binary channel-data pop.
+    assert data["medre-openhop"]["ref"] == "57625959547b7eb478d4025cb560fa9a715ecd88"
     assert data["medre-adapter-meshcore"]["ref"] == (
-        "b09cdbb55a585be10e05e4fe7d15d8099b20f2cd"
+        "0125d5f336c97d877b1b67a3af2cdf5930cf1175"
     )
     assert data["medre-adapter-meshtastic-openhop"]["ref"] == (
-        "711c65afa7b2baf79f69d93f95f40624ef1cecc1"
+        "fee59add50ea094066c328a3605a3bdffabe9d16"
     )
     # The openHop core/repeater builds carry the companion frame-admission
     # and queue-ownership revisions.
