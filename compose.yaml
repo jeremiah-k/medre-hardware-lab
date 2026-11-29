@@ -1235,6 +1235,13 @@ services:
         source: ./lab/tools/openhop_peer_probe.py
         target: /opt/openhop-bridge/openhop_peer_probe.py
         read_only: true
+      # The probe's OWN exit verdict comes from the proof checker, so the
+      # checker must be beside it in the container: the two verdicts must
+      # not be two implementations of the same rules.
+      - type: bind
+        source: ./lab/tools/openhop_bridge_check.py
+        target: /opt/openhop-bridge/openhop_bridge_check.py
+        read_only: true
     networks: [openhop-radio, mesh-c]
     depends_on:
       medre-openhop-bridge:

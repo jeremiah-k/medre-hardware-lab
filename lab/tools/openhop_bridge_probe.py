@@ -58,6 +58,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 
+from openhop_bridge_check import check_measurements
 from openhop_peer_probe import MCDrain
 
 CONNECT_TIMEOUT_SECONDS = 20.0
@@ -354,14 +355,20 @@ async def run_bridge(args) -> dict:
 
     d1 = evidence.get("direction_mc_to_mesh") or {}
     d2 = evidence.get("direction_mesh_to_mc") or {}
-    evidence["pass"] = (
-        not drain.failed and bool(d1.get("pass")) and bool(d2.get("pass"))
-    )
+    # The probe's OWN verdict comes from the proof checker, the same
+    # implementation the shell proof uses.  A parallel implementation
+    # here could disagree with the proof's verdict, so the two would
+    # report different outcomes for the same run.
+    failures = check_measurements(evidence)
+    if drain.failed:
+        failures.append("a peer queue observation failed during the run")
+    evidence["failures"] = failures
+    evidence["pass"] = not failures
     evidence["reason"] = (
         "both bridge directions delivered the exact nonce once each, with no "
         "duplicate or echo"
         if evidence["pass"]
-        else "one or both bridge directions failed"
+        else "; ".join(failures)
     )
     evidence["finished_at"] = utcnow()
     return evidence

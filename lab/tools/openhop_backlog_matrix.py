@@ -106,6 +106,7 @@ from openhop_fault_settings import write_fault  # noqa: E402
 from openhop_observe import (  # noqa: E402
     command_budget,
     empty_reply_after,
+    private_evidence_dir,
     scoped_log_line,
     wait_until,
     withheld_markers,
@@ -1291,12 +1292,10 @@ class RepeaterRowReader:
 class Matrix:
     def __init__(self, evidence_dir: Path, profile: str) -> None:
         self.dir = evidence_dir
-        self.dir.mkdir(parents=True, exist_ok=True)
         # The evidence holds the measurements of this run, and it lives
         # outside Git by repo policy: it must not be readable by another
-        # user.  The mode is set on the directory itself, because the
-        # umask only covers files created AFTER it is set.
-        self.dir.chmod(0o700)
+        # user.
+        self.evidence_dir_mode = private_evidence_dir(self.dir)
         self.profile = profile
         self.results: list[dict] = []
         # The containers this run started, by name and container id.  A

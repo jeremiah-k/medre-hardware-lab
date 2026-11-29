@@ -3,11 +3,33 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 from collections.abc import Callable
 from contextvars import ContextVar
 from datetime import datetime
+from pathlib import Path
+
+
+def private_evidence_dir(path: Path) -> int:
+    """Create the evidence directory so no other user can read it.
+
+    The evidence holds this run's measurements and lives outside Git by
+    repo policy, so it must not be readable by another user: the
+    directory is created with a restrictive umask AND its own mode is
+    set, because the umask only covers the entries created AFTER it is
+    set - a directory that already existed would keep its old mode.
+
+    The mode is returned so the caller can record it.
+    """
+    previous = os.umask(0o077)
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    finally:
+        os.umask(previous)
+    path.chmod(0o700)
+    return path.stat().st_mode & 0o777
 
 
 def log_time(line: str) -> float | None:
