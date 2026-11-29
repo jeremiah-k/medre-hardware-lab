@@ -1845,6 +1845,7 @@ class Matrix:
             # restarted by the daemon on a kill, which would race the
             # controlled restart below.
             checked_docker("update", "--restart=no", MEDRE_FAULT, timeout=120)
+            kill_requested_at = time.time()
             checked_docker("kill", MEDRE_FAULT, timeout=120)
             killed_at = time.time()
             if (
@@ -1898,7 +1899,7 @@ class Matrix:
             withheld = withheld_markers(
                 container_logs(PROXY, timestamps=True),
                 armed_at=armed_at,
-                killed_at=killed_at,
+                killed_at=kill_requested_at,
             )
             if len(missing) != 1 or withheld != missing:
                 failures.append(

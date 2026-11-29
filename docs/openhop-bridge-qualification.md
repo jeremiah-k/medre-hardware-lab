@@ -281,10 +281,8 @@ kept — it is what surfaced the artefact — and the probe now measures the
 way a real client behaves, so the number it reports is the number the
 companion actually delivered.
 
-A GET_MSG serialization lock is available behind
-`OPENHOP_BRIDGE_GET_MSG_LOCK=1` for clients that want the
-single-consumer guarantee explicitly; it is **off by default**, so the
-SDK's own path is what the proof exercises.
+Command serialization is mandatory in the corrected probe; the previous
+optional `OPENHOP_BRIDGE_GET_MSG_LOCK` experiment is retired.
 
 ### What a failed run leaves behind
 
@@ -495,9 +493,9 @@ A stamp that records identifiers only (lab revision, lock digest,
 profile) is reconstructed from the recorded lab revision and compared
 by content; it is never rewritten. `--verify-selection` carries a
 recorded pass forward when the content is unchanged and appends its
-record to `selection-carry-forward.json`; a changed pin, a changed
-tooling digest or a different profile names itself and requires a new
-evidence directory.
+record to `selection-carry-forward.json`. A changed selected source
+content digest, tooling digest or profile requires a new evidence directory;
+identical-content re-pins retain the content identity.
 
 ### The version record
 

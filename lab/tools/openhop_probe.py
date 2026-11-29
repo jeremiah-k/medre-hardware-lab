@@ -150,10 +150,8 @@ async def probe(host: str, port: int) -> dict:
             or type(payload.get("channel_idx")) is not int
             or payload["channel_idx"] != 0
         ):
-            return {
-                **evidence,
-                "reason": f"channel 0 read returned {event_type!r}",
-            }
+            evidence["reason"] = f"channel 0 read returned {event_type!r}"
+            return evidence
     except Exception as exc:
         evidence["reason"] = f"protocol exchange failed: {exc!r}"
         return evidence

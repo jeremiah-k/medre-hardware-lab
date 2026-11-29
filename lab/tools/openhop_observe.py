@@ -142,7 +142,7 @@ def bridge_adapters_ready(log: str) -> bool:
 def withheld_markers(log: str, *, armed_at: float, killed_at: float) -> list[str]:
     """Return markers in fully withheld replies on a request-stalled connection."""
     opened: set[int] = set()
-    markers: list[str] = []
+    markers: list[tuple[int, str]] = []
     for line in log.splitlines():
         at = log_time(line)
         if at is None or not armed_at <= at <= killed_at:
@@ -165,5 +165,5 @@ def withheld_markers(log: str, *, armed_at: float, killed_at: float) -> list[str
             and frame.get("packet_type") in {"0x07", "0x08", "0x10", "0x11"}
             and isinstance(frame.get("marker"), str)
         ):
-            markers.append(frame["marker"])
-    return markers
+            markers.append((connection, frame["marker"]))
+    return [marker for connection, marker in markers if connection in opened]
