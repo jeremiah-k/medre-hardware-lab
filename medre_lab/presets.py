@@ -240,11 +240,70 @@ def read_last_bringup(root: Path) -> dict:
     return record
 
 
+# Which topology each marked scenario family needs. A scenario whose
+# family belongs to another topology cannot run on this one, so a preset
+# of this topology does not claim it.
+SCENARIO_FAMILY = {
+    "medre-": "stress",
+    "normal-": "normal",
+}
+
+
+def scenario_names(root: Path) -> tuple[str, ...]:
+    """The scenario names the runner knows, read from the runner itself.
+
+    The runner is the only place that lists the scenarios; a preset that
+    names them derives that list from the runner, so the two cannot drift.
+    """
+    path = Path(root) / "lab" / "run-scenarios.sh"
+    if not path.is_file():
+        return ()
+    text = path.read_text(encoding="utf-8")
+    match = re.search(r"ALL_SCENARIOS=\((.*?)\n\)", text, re.DOTALL)
+    if match is None:
+        return ()
+    names = []
+    for line in match.group(1).splitlines():
+        entry = line.strip()
+        if not entry or entry.startswith("#"):
+            continue
+        names.append(entry.strip("\"'"))
+    return tuple(name for name in names if name)
+
+
+def compatible_suite(root: Path, topology: str) -> list[str]:
+    """The scenarios one topology can actually run, named one by one.
+
+    A topology that cannot run a scenario family does not record it: the
+    broad "scenarios" entry would claim the whole suite, including the
+    parts this rig cannot execute.
+    """
+    names = scenario_names(root)
+    if not names:
+        return [SUITE_RUNNER_ENTRY]
+    selected = []
+    for name in names:
+        family = next(
+            (belongs_to for marker, belongs_to in SCENARIO_FAMILY.items() if name.startswith(marker)),
+            None,
+        )
+        if family is not None and family != topology:
+            continue
+        selected.append(f"{SCENARIO_PREFIX}{name}")
+    return selected or [SUITE_RUNNER_ENTRY]
+
+
 def detected_suite(root: Path, topology: str) -> list[str]:
-    """The suite a topology runs by default."""
+    """The suite a topology runs by default.
+
+    The MEDRE rig topologies run the compose scenarios their own rig can
+    execute, named one by one; the openHop topologies are qualified by the
+    driver, which sequences its own up/down transitions across both -- so a
+    preset of either openHop topology records the driver's full stage list.
+    """
     if topology in ("openhop", "openhop-radio"):
         return [f"{QUAL_PREFIX}{stage}" for stage in qualify_stage_names(root)]
-    return [SUITE_RUNNER_ENTRY]
+    return compatible_suite(root, topology)
 
 
 def save_preset(root: Path, name: str, description: str | None, force: bool) -> int:

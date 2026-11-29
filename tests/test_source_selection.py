@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -145,7 +146,14 @@ def test_seed_presets_record_the_ruled_choices():
     base = presets.read_preset(ROOT, "base")
     companion = presets.read_preset(ROOT, "openhop-companion")
     assert base["topology"] == "base"
-    assert base["suite"] == ["scenarios"]
+    # The base rig records the scenarios it can actually run, named one by
+    # one: the broad "scenarios" entry would claim the families the plain
+    # rig cannot execute.
+    assert base["suite"] == [
+        f"scenario:{name}"
+        for name in presets.scenario_names(ROOT)
+        if not name.startswith(("medre-", "normal-"))
+    ]
     assert companion["topology"] == "openhop"
     assert companion["suite"] == [
         f"qual:{stage}" for stage in presets.qualify_stage_names(ROOT)
@@ -162,6 +170,9 @@ def test_an_empty_preset_library_is_a_failure(tmp_path):
 def test_a_library_without_the_current_pins_is_a_failure(tmp_path):
     (tmp_path / "lab" / "presets").mkdir(parents=True)
     (tmp_path / "lab" / "run-scenarios.sh").write_text("")
+    # The preset names the scenarios it can run, so the fixtures they name
+    # must exist for the library to load at all.
+    shutil.copytree(ROOT / "scenarios", tmp_path / "scenarios")
     (tmp_path / "sources.lock.json").write_text(
         (ROOT / "sources.lock.json").read_text()
     )

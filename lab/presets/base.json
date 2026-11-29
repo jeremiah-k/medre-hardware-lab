@@ -1,6 +1,6 @@
 {
   "name": "base",
-  "description": "the default two-relay rig (no MEDRE profile); the compose scenario suite via lab/run-scenarios.sh",
+  "description": "the default two-relay rig (no MEDRE profile); the compose scenarios that rig can run, named one by one",
   "topology": "base",
   "sources": {
     "medre": {
@@ -44,5 +44,15 @@
       "ref": "a261da7d834fe6ea8f638772654b25b98828d9b1"
     }
   },
-  "suite": ["scenarios"]
+  "suite": [
+    "scenario:smoke",
+    "scenario:reply-correlation",
+    "scenario:reaction-exact-key",
+    "scenario:untargeted-emote",
+    "scenario:untrusted-forged-envelope",
+    "scenario:blank-reply-plugin",
+    "scenario:cross-room-rejection",
+    "scenario:channel-matrix",
+    "scenario:human-interactions"
+  ]
 }

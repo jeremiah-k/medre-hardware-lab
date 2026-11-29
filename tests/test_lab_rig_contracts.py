@@ -225,3 +225,15 @@ def test_the_qualification_driver_holds_the_authority_for_the_whole_run(
         "a stage ran without the project-wide authority"
     )
     assert str(driver.rig_lock_path()) == str(rig_lock.lock_path())
+
+
+def test_the_base_preset_records_the_scenarios_its_rig_can_run():
+    """The plain rig records its own scenarios, not the whole suite."""
+    base = presets.read_preset(ROOT, "base")
+    names = presets.scenario_names(ROOT)
+    assert base["suite"] == [
+        f"scenario:{name}"
+        for name in names
+        if not name.startswith(("medre-", "normal-"))
+    ]
+    assert "scenarios" not in base["suite"]
