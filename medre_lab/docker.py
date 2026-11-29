@@ -173,6 +173,23 @@ RUNTIME_STATE_PATHS = (
     "profiles",
     "sources",
 )
+# The openHop recipe pins its base image by digest and its build tools by
+# exact version. The digest below is the one a cold build verified: the
+# APT sources of that image serve the git version below, so a fresh build
+# installs it. Changing either one invalidates that verification, and the
+# cold build must be run again.
+COLD_BASE_IMAGE = (
+    "python:3.12-slim-bookworm@sha256:"
+    "935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df"
+)
+COLD_VERIFIED_APT_GIT = "git=1:2.39.5-0+deb12u2"
+# The repeater starts its TCP modem radio from the radio layer of the
+# openHop core, so the recipe must copy the pinned local checkout of that
+# core. That modem path speaks over a socket and needs no hardware
+# capability; the serial transport the sibling radio paths import is part
+# of the runtime dependency set.
+COLD_RADIO_SOURCE = "COPY --from=openhop-core-src src/ /app/core/src/"
+COLD_RADIO_TRANSPORT = "pyserial>=3.5"
 
 
 def unique_json_object(pairs):
@@ -338,6 +355,46 @@ def _move_to_pin(root: Path, name: str, entry: dict, target: Path) -> bool:
     return checkout.returncode == 0
 
 
+def check_cold_build_inputs(root: Path) -> None:
+    """Fail closed unless the openHop recipe still matches its cold build.
+
+    A cold build installs the pinned build tools from the APT sources of
+    the pinned base image and starts the TCP modem radio, which needs the
+    serial transport. The recorded facts are the ones a cold build
+    verified against the digest below; a recipe that moves either of them
+    invalidates that verification, so the cold build must be run again.
+    """
+    recipe = root / "lab/openhop/Dockerfile"
+    if not recipe.exists():
+        raise RuntimeError(
+            f"{recipe} is missing: the openHop image cannot be built, so the "
+            f"cold build facts cannot be checked"
+        )
+    text = recipe.read_text(encoding="utf-8")
+    if COLD_BASE_IMAGE not in text:
+        raise RuntimeError(
+            f"{recipe}: the base image is not the digest whose APT sources "
+            f"served {COLD_VERIFIED_APT_GIT}; run the cold build again and "
+            f"record the digest that works"
+        )
+    if COLD_VERIFIED_APT_GIT not in text:
+        raise RuntimeError(
+            f"{recipe}: the git version is not the one the cold build "
+            f"installed ({COLD_VERIFIED_APT_GIT}); run the cold build again "
+            f"and record the version that installs"
+        )
+    if COLD_RADIO_SOURCE not in text:
+        raise RuntimeError(
+            f"{recipe}: the radio layer the TCP modem radio starts from is "
+            f"not copied from the pinned openHop core"
+        )
+    if COLD_RADIO_TRANSPORT not in text:
+        raise RuntimeError(
+            f"{recipe}: the serial transport the radio layer imports "
+            f"({COLD_RADIO_TRANSPORT}) is not installed"
+        )
+
+
 def check_build_inputs(root: Path, pins: dict) -> None:
     """Fail closed unless every build input is the committed tree at its pin.
 
@@ -481,6 +538,8 @@ def prepare(root):
     # bytes the build will consume.
     reconcile_checkouts(root, pins)
     check_build_inputs(root, pins)
+    if (root / ".git").exists():
+        check_cold_build_inputs(root)
     selected = entries(root, pins)
     spec = importlib.util.spec_from_file_location(
         "source_guard", root / "lab/check_source_mounts.py"

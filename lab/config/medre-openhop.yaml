@@ -67,6 +67,11 @@ adapters:
   # ---------------------------------------------------------------------------
   # The shared MeshC simulation endpoint. The lifecycle-only profile does
   # not provision channel names or qualify MeshC delivery.
+  #
+  # The named channel mapping below is the shape the rig carries. The
+  # lifecycle path does not provision it on a fresh volume, so a cold
+  # volume still needs the channel names provisioned and the delivery
+  # qualified with the pinned SDK before this mapping can be claimed.
   # ---------------------------------------------------------------------------
   meshtastic:
     radio-c:
