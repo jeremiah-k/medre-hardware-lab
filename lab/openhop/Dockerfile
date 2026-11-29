@@ -32,7 +32,7 @@
 # config, so the daemon runs without RF I/O.
 # =============================================================================
 
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS builder
+FROM python:3.15-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential=12.9 \
@@ -87,7 +87,7 @@ RUN OPENHOP_CORE_REF="${OPENHOP_CORE_REF}" \
     python /build/bake_pin.py /install
 
 # Runtime stage
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM python:3.15-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c
 
 RUN groupadd --gid 1000 openhop && \
     useradd --uid 1000 --gid openhop --shell /bin/bash --create-home openhop
