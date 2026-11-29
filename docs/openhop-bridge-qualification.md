@@ -401,6 +401,49 @@ restarts. Exactly that first message is missing afterwards, every other
 accepted message is delivered exactly once, nothing is preserved at the
 companion, and the evidence records `in_flight_at_kill: 1`.
 
+### Which evidence each verdict now rests on
+
+A verdict is only as good as the observation under it, so the matrix
+drivers now name the evidence they require and refuse to judge without
+it:
+
+- **The backlog-with-live overlap** is proved from **companion A's own
+  queue rows**, sampled while the drain runs: each live marker must
+  carry an observed arrival stamp. The peer sender's send
+  acknowledgement is recorded as information only — it proves companion
+  B took the packet, not that companion A admitted it — and a marker
+  without A-side evidence fails the case instead of shrinking the
+  counts. The expected delivery count comes from the **requested**
+  workload, so a peer that accepted fewer sends than asked for fails.
+- **Duplicate arrivals** are judged only after the drain **finished**;
+  a snapshot taken mid-drain can miss a late duplicate.
+- **The close window** is attributed to the connection that was
+  **parked before the fault was armed**, identified from the splice's
+  own connection records — never inferred from the close events
+  afterwards.
+- **The final accounting** requires the companion to be **provably
+  quiet**: the splice must have observed the connection close **and**
+  the final empty reply that completes the pop. A marker a recorded
+  drop event names is an **observed loss**; a marker nothing explains
+  stays **unknown** and fails the case.
+- **The interrupted drain's backlog** is what the companion
+  demonstrably **held** (its queue rows), not what the peer started
+  sending; the recovery is measured from the **first delivery** of one
+  of those markers.
+- **A retry** counts only when the **splice itself** discarded the
+  handshake; a client-side attempt line is not wire evidence.
+- **A refused ordering case** **drains** the traffic it accepted before
+  it returns, so the leftovers cannot be counted by the next case.
+- **The store contention** must be **this run's own rejected write**,
+  and the SQLite lock holder must have been alive when the workload
+  was accepted.
+
+These are contracts on the **evidence**, pinned by offline tests
+against captured fixtures. They are **not** a live qualification: the
+counts still come from the rig, and the gates that remain are the
+real-SDK delayed-reply test, the >2 s send canary re-run, and the live
+fault campaign on the integrated head.
+
 ---
 
 ## 4. Evidence boundary — READ THIS
