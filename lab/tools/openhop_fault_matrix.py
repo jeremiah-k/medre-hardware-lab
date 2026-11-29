@@ -1672,6 +1672,11 @@ class FaultMatrix:
     def __init__(self, evidence_dir: Path) -> None:
         self.dir = evidence_dir
         self.dir.mkdir(parents=True, exist_ok=True)
+        # The evidence holds this run's measurements and lives outside Git
+        # by repo policy: it must not be readable by another user.  The
+        # mode is set on the directory itself, because the umask only
+        # covers files created AFTER it is set.
+        self.dir.chmod(0o700)
         self.results: list[dict] = []
         self.observations: list[dict] = []
         # Pass-through control for the selective-drop case: when set, the
