@@ -209,9 +209,17 @@ def bridge_adapters_ready(log: str) -> bool:
 
 
 def withheld_markers(log: str, *, armed_at: float, killed_at: float) -> list[str]:
-    """Return markers in fully withheld replies on a request-stalled connection."""
+    """Return markers in fully withheld replies on a request-stalled connection.
+
+    A marker counts when the stall was open on its connection at the
+    moment the frame was withheld.  The connection may close afterwards -
+    the kill that ends the held state closes it, and so does the client's
+    own designed retirement of a stalled link (unanswered probes) - and
+    neither un-withholds the frame: the record of the withhold is the
+    evidence, not the connection's lifetime at the end of the window.
+    """
     opened: set[int] = set()
-    markers: list[tuple[int, str]] = []
+    markers: list[str] = []
     for line in log.splitlines():
         at = log_time(line)
         if at is None or not armed_at <= at <= killed_at:
@@ -234,5 +242,5 @@ def withheld_markers(log: str, *, armed_at: float, killed_at: float) -> list[str
             and frame.get("packet_type") in {"0x07", "0x08", "0x10", "0x11"}
             and isinstance(frame.get("marker"), str)
         ):
-            markers.append((connection, frame["marker"]))
-    return [marker for connection, marker in markers if connection in opened]
+            markers.append(frame["marker"])
+    return markers

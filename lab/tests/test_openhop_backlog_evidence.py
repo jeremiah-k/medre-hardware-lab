@@ -735,3 +735,117 @@ def test_the_case_removes_the_splice_it_created(monkeypatch, tmp_path):
     install_stub_rig(monkeypatch, tmp_path, rig)
     rig.case_c2(backlog=2, live=2)
     assert rig.splice_removed is True
+
+
+def test_a_live_marker_sent_after_the_drain_needs_no_a_side_stamp(
+    monkeypatch, tmp_path
+):
+    """A marker sent after the last backlog delivery cannot overlap the
+    drain: its queue row lives one fetch cycle, under the sampler's
+    cadence, so the stamp rule covers only the markers sent while the
+    drain ran.  Its delivery is still judged in full by the other legs.
+    """
+    markers = live_markers(2)
+    arrivals = a_side_arrivals_for(markers, iso_to_epoch(BACKLOG_AT) + 1.0)
+    del arrivals[markers[1]]
+    rig = StubRig(tmp_path / "evidence", backlog=2, live=2, a_side_arrivals=arrivals)
+    install_stub_rig(monkeypatch, tmp_path, rig)
+    # Give the SECOND live marker a send start AFTER the drain's last
+    # backlog delivery (BACKLOG_AT_PLUS); the first keeps none, which
+    # must stay fail-closed.
+    original_collect = matrix.PeerSender.collect
+
+    def collect_with_stamps(self, timeout):
+        result = original_collect(self, timeout)
+        stamps = {
+            markers[0]: None,
+            markers[1]: iso_to_epoch(BACKLOG_AT_PLUS) + 30.0,
+        }
+        for entry in result.get("sends") or []:
+            entry["started_at"] = matrix.stamp_to_iso(stamps[entry["nonce"]])
+        return result
+
+    monkeypatch.setattr(matrix.PeerSender, "collect", collect_with_stamps)
+    rig.case_c2(backlog=2, live=2)
+    payload = read_case(tmp_path / "evidence")
+    assert payload["pass"] is True, payload["failures"]
+    assert payload["a_side_arrival_evidence"]["sent_after_drain_markers"] == [
+        markers[1]
+    ]
+
+
+def test_a_live_marker_with_no_parseable_start_stays_subject_to_the_stamp_rule(
+    monkeypatch, tmp_path
+):
+    """The boundary must fail closed: a send without a parseable start
+    time cannot claim it ran after the drain, so the stamp rule holds."""
+    markers = live_markers(2)
+    arrivals = a_side_arrivals_for(markers, iso_to_epoch(BACKLOG_AT) + 1.0)
+    del arrivals[markers[1]]
+    rig = StubRig(tmp_path / "evidence", backlog=2, live=2, a_side_arrivals=arrivals)
+    install_stub_rig(monkeypatch, tmp_path, rig)
+    rig.case_c2(backlog=2, live=2)
+    payload = read_case(tmp_path / "evidence")
+    assert payload["pass"] is False
+    assert any(
+        "no A-side arrival evidence" in failure for failure in payload["failures"]
+    )
+
+
+def test_a_replaced_client_that_reported_its_eviction_passes():
+    """The replaced client is EXPECTED to end early: its probe exits
+    nonzero and its generic pass flag is False by design, so the case
+    judges the eviction facts - disconnect inside the window, nothing
+    received, zero duplicates - not the pass flag."""
+    needle = "p4c4abcdef-0-123456"
+    send = {"pass": True, "nonces": [needle]}
+    second = {
+        "pass": True,
+        "arrival_count": 1,
+        "disconnected_before_window_end": False,
+        "arrivals": [{"text": f"MEDRE-RADIO-a: {needle}"}],
+    }
+    first = {
+        "exit_status": 1,
+        "disconnected_before_window_end": True,
+        "arrival_count": 0,
+        "duplicate_client_events": 0,
+    }
+    assert matrix.replacement_failures(first, second, send, 1) == []
+
+
+def test_a_silent_replaced_client_fails_the_case():
+    """A replaced client that produced no observation proves nothing."""
+    needle = "p4c4abcdef-0-123456"
+    send = {"pass": True, "nonces": [needle]}
+    second = {
+        "pass": True,
+        "arrival_count": 1,
+        "disconnected_before_window_end": False,
+        "arrivals": [{"text": f"MEDRE-RADIO-a: {needle}"}],
+    }
+    failures = matrix.replacement_failures({}, second, send, 1)
+    # An empty report proves nothing beyond the missing eviction: the
+    # observation claim is only judgeable when the eviction was reported.
+    assert failures == ["the first client did not report its eviction"]
+
+
+def test_a_replaced_client_that_received_a_message_fails_the_case():
+    """A delivery reaching the replaced client after the eviction is an
+    out-of-contract delivery, not a proof."""
+    needle = "p4c4abcdef-0-123456"
+    send = {"pass": True, "nonces": [needle]}
+    second = {
+        "pass": True,
+        "arrival_count": 1,
+        "disconnected_before_window_end": False,
+        "arrivals": [{"text": f"MEDRE-RADIO-a: {needle}"}],
+    }
+    first = {
+        "exit_status": 1,
+        "disconnected_before_window_end": True,
+        "arrival_count": 1,
+        "duplicate_client_events": 0,
+    }
+    failures = matrix.replacement_failures(first, second, send, 1)
+    assert any("empty post-replacement observation" in failure for failure in failures)

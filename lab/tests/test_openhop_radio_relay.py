@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import struct
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -35,11 +36,27 @@ UPSTREAM_CONSTANTS = (
 )
 
 
+def _load_module(name: str, path: Path):
+    """Load one module by path without writing bytecode beside it.
+
+    The upstream constants live in the pinned qualification checkout:
+    a bytecode cache written beside them would leave the checkout dirty
+    and the rig's provenance gate would refuse it as an untracked
+    package file.
+    """
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        sys.dont_write_bytecode = previous
+
+
 def _load_relay():
-    spec = importlib.util.spec_from_file_location("openhop_radio_relay", RELAY_PATH)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return _load_module("openhop_radio_relay", RELAY_PATH)
 
 
 relay_mod = _load_relay()
@@ -60,11 +77,7 @@ def test_crc_matches_upstream_when_the_checkout_is_present():
     """The relay's CRC must equal the pinned openHop implementation's."""
     if not UPSTREAM_CONSTANTS.exists():
         pytest.skip("the pinned openhop-core checkout is not available")
-    spec = importlib.util.spec_from_file_location(
-        "upstream_protocol_constants", UPSTREAM_CONSTANTS
-    )
-    upstream = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(upstream)
+    upstream = _load_module("upstream_protocol_constants", UPSTREAM_CONSTANTS)
     for payload in (b"", b"\x00", b"meshcore", bytes(range(64))):
         assert relay_mod.crc16_ccitt(payload) == upstream.crc16_ccitt(payload)
 
@@ -90,11 +103,7 @@ def test_frame_length_is_little_endian():
 def test_frame_matches_upstream_when_the_checkout_is_present():
     if not UPSTREAM_CONSTANTS.exists():
         pytest.skip("the pinned openhop-core checkout is not available")
-    spec = importlib.util.spec_from_file_location(
-        "upstream_protocol_constants", UPSTREAM_CONSTANTS
-    )
-    upstream = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(upstream)
+    upstream = _load_module("upstream_protocol_constants", UPSTREAM_CONSTANTS)
     for cmd, payload in (
         (upstream.CMD_PING, b""),
         (upstream.CMD_TX_REQUEST, b"\x01\x02"),
@@ -271,3 +280,18 @@ def test_auth_is_optional_and_rejected_when_a_token_is_configured():
 
     asyncio.run(scenario(relay_mod.VirtualRadioRelay()))
     asyncio.run(scenario(relay_mod.VirtualRadioRelay(token="secret")))
+
+
+def test_loading_a_module_writes_no_bytecode_beside_it(tmp_path):
+    """The path loaders must leave no bytecode cache next to the module.
+
+    The upstream constants load straight out of the pinned checkout; a
+    cache written there dirties the qualification input and the rig's
+    provenance gate refuses the checkout before any rig is touched.
+    """
+    module = tmp_path / "constants_under_test.py"
+    module.write_text("VALUE = 0x29B1\n")
+    loaded = _load_module("constants_under_test", module)
+    assert loaded.VALUE == 0x29B1
+    assert not (tmp_path / "__pycache__").exists()
+    assert list(tmp_path.iterdir()) == [module]
