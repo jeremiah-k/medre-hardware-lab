@@ -121,6 +121,60 @@ SEED_CANDIDATE_KEYS = (
     "openhop-repeater",
     "medre-openhop",
 )
+# The paths each source checkout contributes to an image build. The
+# recipes copy these paths out of the checkout, so only these paths are
+# build inputs: a file anywhere else in the checkout never reaches an
+# image. "." means the whole checkout, which the MMRelay recipe copies
+# wholesale for its matrix adapter.
+BUILD_INPUT_PATHS: dict[str, tuple[str, ...]] = {
+    "medre": ("pyproject.toml", "README.md", "src"),
+    "medre-adapter-matrix": (".",),
+    "medre-adapter-meshtastic": ("pyproject.toml", "README.md", "src"),
+    "medre-adapter-lxmf": ("pyproject.toml", "README.md", "src"),
+    "mmrelay": (
+        "LICENSE",
+        "MANIFEST.in",
+        "README.md",
+        "pyproject.toml",
+        "setup.py",
+        "src",
+    ),
+    "medre-openhop": ("pyproject.toml", "README.md", "src"),
+    "medre-adapter-meshcore": ("pyproject.toml", "README.md", "src"),
+    "medre-adapter-meshtastic-openhop": ("pyproject.toml", "README.md", "src"),
+    "openhop-core": ("LICENSE", "README.md", "pyproject.toml", "src"),
+    "openhop-repeater": (
+        "LICENSE",
+        "README.md",
+        "pyproject.toml",
+        "radio-presets.json",
+        "radio-settings.json",
+        "repeater",
+    ),
+}
+# Files of this repository that a Docker build consumes. Each one must
+# match the committed tree: a build may not consume a moving working-tree
+# file.
+ROOT_BUILD_INPUTS = (
+    "compose.yaml",
+    "lab/medre/Dockerfile",
+    "lab/medre-openhop/Dockerfile",
+    "lab/mmrelay/Dockerfile",
+    "lab/openhop/Dockerfile",
+    "lab/openhop/bake_pin.py",
+)
+# Runtime state that must never reach a build context.
+RUNTIME_STATE_PATHS = (
+    ".env",
+    "evidence",
+    "identities",
+    "lab/logs",
+    "lab/state",
+    "profiles",
+    "sources",
+)
+
+
 def unique_json_object(pairs):
     result = {}
     for key, value in pairs:
@@ -284,6 +338,127 @@ def _move_to_pin(root: Path, name: str, entry: dict, target: Path) -> bool:
     return checkout.returncode == 0
 
 
+def check_build_inputs(root: Path, pins: dict) -> None:
+    """Fail closed unless every build input is the committed tree at its pin.
+
+    A Docker build consumes the source checkouts as build contexts and
+    copies the allowlisted paths out of them, so a file under one of those
+    paths that is untracked, ignored or modified would put content into an
+    image that the recorded selection does not describe. Such a checkout
+    is refused. The repository files the recipes read and copy must match
+    the committed tree as well, and the build context must not carry
+    runtime state.
+    """
+    for name, entry in pins.items():
+        target = root / "sources" / name
+        if not (target / ".git").exists():
+            continue
+        if _git(target, "rev-parse", "HEAD") != entry["ref"]:
+            raise RuntimeError(
+                f"{name}: checkout {target} is not at the selected pin "
+                f"{entry['ref']}; move it with: "
+                f"{_move_command(target, entry)}"
+            )
+        paths = list(BUILD_INPUT_PATHS[name])
+        extra = set()
+        for command in (
+            # Modified and untracked files under the build input paths.
+            ("status", "--porcelain", "--"),
+            # Ignored files under them: package discovery and the source
+            # bind mounts read those, so they are build inputs too.
+            ("ls-files", "--others", "--ignored", "--exclude-standard", "--"),
+        ):
+            extra.update(
+                line
+                for line in _git(target, *command, *paths).splitlines()
+                if line.strip()
+            )
+        if extra:
+            listed = "\n  ".join(sorted(extra))
+            raise RuntimeError(
+                f"{name}: checkout {target} carries files that are not the "
+                f"committed tree at {entry['ref']}:\n  {listed}\n"
+                f"  remove them, or move the checkout with: "
+                f"{_move_command(target, entry)}"
+            )
+    if (root / ".git").exists():
+        check_root_build_inputs(root)
+        check_context_exclusions(root)
+
+
+def check_root_build_inputs(root: Path) -> None:
+    """Fail closed unless the repository build inputs are the committed tree.
+
+    The recipes read the Dockerfiles and copy the bake-pin stamp out of
+    the repository itself. A modified copy of one of them changes what an
+    image contains, so they must match the committed tree.
+    """
+    if not (root / ".git").exists():
+        return
+    for path in ROOT_BUILD_INPUTS:
+        status = subprocess.run(
+            ["git", "-C", str(root), "status", "--porcelain", "--", path],
+            capture_output=True,
+            text=True,
+        )
+        if status.returncode != 0:
+            raise RuntimeError(
+                f"{path}: the committed state could not be read; the build "
+                f"inputs cannot be closed"
+            )
+        if status.stdout.strip():
+            raise RuntimeError(
+                f"{path}: the build input differs from the committed tree; "
+                f"commit or discard the change before building"
+            )
+
+
+def check_context_exclusions(root: Path) -> None:
+    """Fail closed unless the build context excludes every runtime path.
+
+    The repository root is the build context of the images. Runtime state
+    (the generated environment, the lab state, the logs, the evidence, the
+    operator profiles and the source checkouts) is ignored by git but must
+    be ignored by the build context as well, or it travels with the build.
+    """
+    ignore = root / ".dockerignore"
+    if not ignore.exists():
+        raise RuntimeError(
+            f"{ignore} is missing: the build context would carry the whole "
+            f"working tree"
+        )
+    patterns = [
+        line.strip()
+        for line in ignore.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    leaking = [path for path in RUNTIME_STATE_PATHS if not _excluded(patterns, path)]
+    if leaking:
+        listed = "\n  ".join(leaking)
+        raise RuntimeError(
+            f"the build context would carry runtime state:\n  {listed}\n"
+            f"  exclude them in {ignore}"
+        )
+
+
+def _excluded(patterns: list[str], path: str) -> bool:
+    """Whether a .dockerignore pattern set keeps one path out of a context."""
+    import fnmatch
+
+    clean = path.rstrip("/")
+    for pattern in patterns:
+        trimmed = pattern.rstrip("/")
+        if not trimmed:
+            continue
+        if clean == trimmed or clean.startswith(trimmed + "/"):
+            return True
+        if "/" not in trimmed and fnmatch.fnmatch(clean.split("/")[-1], trimmed):
+            return True
+        if fnmatch.fnmatch(clean, trimmed):
+            return True
+    return False
+
+
 def entries(root, pins):
     return [
         {
@@ -305,6 +480,7 @@ def prepare(root):
     # regenerated selection, so the prepared selection always describes the
     # bytes the build will consume.
     reconcile_checkouts(root, pins)
+    check_build_inputs(root, pins)
     selected = entries(root, pins)
     spec = importlib.util.spec_from_file_location(
         "source_guard", root / "lab/check_source_mounts.py"
