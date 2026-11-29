@@ -301,6 +301,244 @@ def late_insert_failure(
     )
 
 
+# The exit paths that abandon traffic the peer already accepted.  The
+# companion keeps those messages queued, and the next case reads that
+# queue, so the leftovers would be counted as its own backlog unless
+# this run drains (or quarantines and reports) them first.
+DRAIN_REQUIRED_EXIT_PATHS = (
+    "timing_invalid",
+    "accepted_not_persisted",
+    "lock_unavailable",
+    "premise_failure",
+)
+
+# The recorded drain evidence.  A case that leaves accepted traffic
+# behind has to say so in its record: which markers it accepted, which
+# of them the drain delivered, which were still queued afterwards, and
+# whether the leftovers were quarantined.
+DRAIN_EVIDENCE_KEYS = (
+    "exit_path",
+    "accepted_markers",
+    "drain_attempted",
+    "drained_markers",
+    "remaining_after_drain",
+    "quarantined",
+)
+
+# The lock-related persistence failures the pinned repeater logs.  A
+# rejection for any other reason is not contention with the store lock.
+LOCK_REJECT_REASONS = (
+    "database is locked",
+    "database table is locked",
+    "database is busy",
+)
+
+
+def exit_drain_requirement(exit_path: str, accepted_count: int | None) -> dict:
+    """Decide whether an early exit must drain the traffic it accepted.
+
+    WHY: the peer accepted the messages before the case refused to
+    judge, so they stay queued at the companion.  A later case reads
+    that queue and would count the leftovers as its own backlog, and
+    the accepted workload of this run would be hidden.  An exit that
+    abandons accepted traffic must therefore drain it (or quarantine it
+    and report that), which is what this decision asks for.
+
+    ``exit_path`` names the exit, ``accepted_count`` is how many
+    messages the peer accepted.  No accepted message means nothing can
+    pollute a later case, so no drain is needed.
+    """
+    accepted = int(accepted_count or 0)
+    if accepted <= 0:
+        return {
+            "exit_path": exit_path,
+            "accepted_count": 0,
+            "drain_required": False,
+            "reason": None,
+        }
+    if exit_path in DRAIN_REQUIRED_EXIT_PATHS:
+        reason = (
+            f"{accepted} accepted message(s) stay queued at the companion "
+            f"after the {exit_path} exit: they must be drained (or "
+            "quarantined and reported) before the case returns"
+        )
+    else:
+        reason = (
+            f"{accepted} accepted message(s) stay queued at the companion "
+            f"after the {exit_path} exit, and that exit path is not known "
+            "to drain them: they must be drained (or quarantined and "
+            "reported) before the case returns"
+        )
+    return {
+        "exit_path": exit_path,
+        "accepted_count": accepted,
+        "drain_required": True,
+        "reason": reason,
+    }
+
+
+def drain_evidence_failure(evidence: dict | None) -> str | None:
+    """Return why the recorded drain evidence does not close the case, or None.
+
+    The evidence has to name every accepted marker and say what became
+    of it: delivered by the drain, still queued afterwards, or
+    quarantined.  A leftover that is neither delivered nor quarantined
+    is traffic this run left in the companion's queue, so the record is
+    not a proof that the case left the rig clean.
+    """
+    if not isinstance(evidence, dict):
+        return "the case record carries no drain evidence"
+    missing = [key for key in DRAIN_EVIDENCE_KEYS if key not in evidence]
+    if missing:
+        return f"the drain evidence is missing {', '.join(missing)}"
+    accepted = set(evidence["accepted_markers"] or [])
+    drained = set(evidence["drained_markers"] or [])
+    remaining = set(evidence["remaining_after_drain"] or [])
+    if remaining and not evidence["quarantined"]:
+        return (
+            f"{len(remaining)} accepted marker(s) were still queued at the "
+            "companion after the drain and were not quarantined"
+        )
+    unaccounted = accepted - drained - remaining
+    if unaccounted:
+        return (
+            f"{len(unaccounted)} accepted marker(s) were neither drained "
+            "nor reported as still queued"
+        )
+    return None
+
+
+def build_drain_evidence(
+    exit_path: str,
+    accepted_markers: list[str] | set[str],
+    drained_markers: list[str] | set[str],
+    remaining_markers: list[str] | set[str],
+    quarantined: bool | None = None,
+) -> dict:
+    """Assemble the recorded evidence of one drain.
+
+    The evidence names every marker the run accepted, which of them the
+    drain delivered, and which were still queued afterwards.  Anything
+    still queued is quarantined: it is named here, and every later case
+    counts only its own run's markers, so a named leftover cannot be
+    counted as a later case's backlog.  ``quarantined`` says whether
+    that naming is what happened; a leftover that was not quarantined
+    is traffic this run left where a later case could find it.
+    """
+    accepted = sorted(accepted_markers)
+    drained = sorted(drained_markers)
+    remaining = sorted(remaining_markers)
+    return {
+        "exit_path": exit_path,
+        "accepted_markers": accepted,
+        "drain_attempted": True,
+        "drained_markers": drained,
+        "remaining_after_drain": remaining,
+        "quarantined": bool(remaining) if quarantined is None else quarantined,
+    }
+
+
+def persist_rejection_lines(
+    log: str, window_start: float, window_end: float
+) -> list[str]:
+    """The rejected companion persist attempts inside the observed window.
+
+    ``log`` is a ``docker logs --timestamps`` capture of the repeater
+    container.  A line counts when its docker stamp falls inside the
+    window and it carries the repeater's persist-rejection line with a
+    lock-related reason: a rejection for any other reason is not
+    contention with the store lock.  The lines are returned whole
+    because they carry the rejected message's text, which is what
+    attributes the rejection to one run.
+    """
+    lines: list[str] = []
+    for line in log.splitlines():
+        stamp = backlog.docker_line_time(line)
+        if stamp is None or not window_start <= stamp <= window_end:
+            continue
+        if backlog.PERSIST_REJECT_LINE not in line:
+            continue
+        if not any(reason in line.lower() for reason in LOCK_REJECT_REASONS):
+            continue
+        lines.append(line)
+    return lines
+
+
+def rejection_attribution(rejection_lines: list[str], markers: set[str]) -> dict:
+    """Attribute the rejected persist attempts to THIS run's markers.
+
+    "A rejection happened" is not contention evidence: the rejection
+    must be the write of this run's message.  The repeater's rejection
+    line carries the rejected message's text, so a marker of this run
+    appearing in a rejection line is what makes the rejection
+    attributable.
+    """
+    attributed: list[str] = []
+    attributed_markers: set[str] = set()
+    for line in rejection_lines:
+        found = backlog.nonce_marker(line)
+        if found is None or found not in markers:
+            continue
+        attributed.append(line)
+        attributed_markers.add(found)
+    return {
+        "rejections": len(rejection_lines),
+        "attributed_rejections": len(attributed),
+        "attributed_markers": sorted(attributed_markers),
+        "attributed_lines": attributed[:5],
+    }
+
+
+def contention_premise_failure(
+    attribution: dict, accepted_count: int | None
+) -> str | None:
+    """Return why the contention premise was not exercised, or None.
+
+    The premise is that this run's writes contended with the store
+    lock.  It is exercised only when a rejection attributable to this
+    run's markers was observed while the lock held.
+    """
+    accepted = int(accepted_count or 0)
+    if accepted <= 0:
+        return (
+            "the peer accepted no message while the store was locked, so "
+            "the contention premise was never exercised"
+        )
+    if not attribution.get("attributed_rejections"):
+        return (
+            f"the locked store rejected {attribution.get('rejections', 0)} "
+            "companion persist attempt(s), but none of them carries a "
+            "marker of THIS run: the contention premise was never exercised"
+        )
+    return None
+
+
+def lock_child_failure(
+    alive_at_accept: bool, exit_status: int | None
+) -> str | None:
+    """Return why the lock holder defeats the contention proof, or None.
+
+    The lock holder process must still have been alive when the
+    workload was accepted: a lock that ended early contends with
+    nothing, so the case would measure an ordinary store.  Its exit
+    status after the release is recorded too, because a holder that
+    did not exit cleanly leaves the store lock's fate unproven.
+    """
+    if not alive_at_accept:
+        return (
+            "the SQLite lock child had already exited when the workload "
+            "was accepted, so the store did not contend with it"
+        )
+    if exit_status is None:
+        return "the SQLite lock child's exit status after the release was not observed"
+    if exit_status != 0:
+        return (
+            f"the SQLite lock child exited with status {exit_status} after "
+            "the release, so the lock's release is not proven"
+        )
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Rig plumbing (the backlog matrix's helpers, reused where possible)
 # ---------------------------------------------------------------------------
@@ -407,6 +645,68 @@ class OrderingMatrix:
             "persist_last_at": evidence["persist_last_at"],
         }
 
+    def drain_accepted_traffic(
+        self, needle: str, markers: set[str], exit_path: str
+    ) -> dict:
+        """Drain the traffic this run accepted so a later case is not polluted.
+
+        The decision (which exits need a drain, and what the record has
+        to contain) is the pure helper above; this is the rig action.  A
+        drain attaches the client, waits for the accepted markers to be
+        delivered, and reads the queue again, so the record states what
+        is still queued instead of leaving the leftovers in silence.
+        """
+        requirement = exit_drain_requirement(exit_path, len(markers))
+        evidence = build_drain_evidence(exit_path, markers, [], markers)
+        evidence["drain_attempted"] = False
+        if not requirement["drain_required"]:
+            return evidence
+        evidence["drain_attempted"] = True
+        try:
+            self.start_medre()
+            self.wait_for(
+                lambda: len(set(self.markers_from_store(needle, markers)))
+                >= len(markers),
+                timeout=120,
+                interval=3.0,
+            )
+            delivered = set(self.markers_from_store(needle, markers))
+            # Anything not delivered is still queued at the companion:
+            # the drain cannot reach a message the store never persisted
+            # and the client never served, so the record names it.
+            remaining = sorted(set(markers) - delivered)
+            evidence = build_drain_evidence(
+                exit_path, markers, delivered, remaining
+            )
+        except Exception as exc:
+            evidence["drain_error"] = f"{type(exc).__name__}: {exc}"
+        return evidence
+
+    def exit_with_drain(
+        self,
+        name: str,
+        reason: str,
+        exit_path: str,
+        needle: str,
+        markers: set[str],
+        extra: dict | None = None,
+    ) -> None:
+        """Leave a case after traffic was accepted, without polluting the rig.
+
+        The drain runs first, so the accepted messages do not stay
+        queued for the next case to count, and its evidence goes into
+        the record: which markers were accepted, which the drain
+        delivered, and which stayed queued (quarantined and named).
+        """
+        evidence = self.drain_accepted_traffic(needle, markers, exit_path)
+        failure = drain_evidence_failure(evidence)
+        payload = dict(extra or {})
+        payload["drain_evidence"] = evidence
+        if failure:
+            payload["drain_failure"] = failure
+            reason = f"{reason}; {failure}"
+        self.not_run(name, reason, payload)
+
     def stop_medre(self) -> None:
         backlog.checked_docker("stop", MEDRE_BRIDGE)
 
@@ -453,9 +753,15 @@ class OrderingMatrix:
             if not self.wait_for(
                 lambda: self.persisted_exactly(old_markers_sent, older), 60
             ):
-                self.not_run(
+                # The OLDER batch was accepted, so it stays queued at the
+                # companion: drain it before the case returns, or the next
+                # case would count it as its own backlog.
+                self.exit_with_drain(
                     name,
                     "the OLDER batch never became fully persisted at the companion",
+                    "accepted_not_persisted",
+                    "p4o1",
+                    old_markers_sent,
                     {"preconditions": pre},
                 )
                 return
@@ -471,9 +777,14 @@ class OrderingMatrix:
             lock_started_wall = time.time()
             lock_proc = backlog.hold_exclusive_lock(MEMORY_LOCK_SECONDS)
             if lock_proc is None:
-                self.not_run(
+                # The OLDER batch was accepted and is queued at the
+                # companion: drain it so the next case does not count it.
+                self.exit_with_drain(
                     name,
                     "the repeater's SQLite store could not be locked",
+                    "lock_unavailable",
+                    "p4o1",
+                    old_markers_sent,
                     {"preconditions": pre},
                 )
                 return
@@ -493,9 +804,15 @@ class OrderingMatrix:
             lock_proc = None
             lock_hold_seconds = round(time.monotonic() - lock_started, 3)
             if send_elapsed_s > MEMORY_SEND_BUDGET_S:
-                self.not_run(
+                # Both batches were accepted and are queued at the
+                # companion: drain them before the case returns, or the
+                # next case would count them as its own backlog.
+                self.exit_with_drain(
                     name,
                     "the send left insufficient lock time to exhaust persist retries",
+                    "timing_invalid",
+                    "p4o1",
+                    old_markers_sent | new_markers_sent,
                 )
                 return
             # The observed operation evidence: the persist attempts the
@@ -591,6 +908,11 @@ class OrderingMatrix:
                         "newer_persisted_while_store_locked": persisted_while_locked,
                         "newer_persisted_before_drain": newer_persisted_before_drain,
                         "newer_persisted_after_drain": newer_persisted_after_drain,
+                        # The drain ran before this exit, so the accepted
+                        # traffic is not left queued for the next case.
+                        "drain_evidence": build_drain_evidence(
+                            "premise_failure", mine, markers, remaining_markers
+                        ),
                         "preconditions": pre,
                     },
                 )
@@ -734,9 +1056,15 @@ class OrderingMatrix:
             lock_proc = None
             lock_hold_seconds = round(time.monotonic() - lock_started, 3)
             if send_elapsed_s > MEMORY_SEND_BUDGET_S:
-                self.not_run(
+                # The OLDER batch was accepted and is queued at the
+                # companion: drain it before the case returns, or the
+                # next case would count it as its own backlog.
+                self.exit_with_drain(
                     name,
                     "the send left insufficient lock time to exhaust persist retries",
+                    "timing_invalid",
+                    "p4o4",
+                    old_markers_sent,
                 )
                 return
             # The observed operation evidence: the persist attempts the
@@ -861,6 +1189,11 @@ class OrderingMatrix:
                         "older_persisted_after_unlock": older_persisted_after_unlock,
                         "older_persisted_before_drain": older_persisted_before_drain,
                         "newer_persisted_before_drain": newer_persisted_before_drain,
+                        # The drain ran before this exit, so the accepted
+                        # traffic is not left queued for the next case.
+                        "drain_evidence": build_drain_evidence(
+                            "premise_failure", mine, markers, remaining_markers
+                        ),
                         "preconditions": pre,
                     },
                 )
@@ -973,9 +1306,14 @@ class OrderingMatrix:
                 lambda: self.persisted_exactly(back_markers_sent, backlog_count),
                 60,
             ):
-                self.not_run(
+                # The backlog was accepted and is queued at the
+                # companion: drain it so the next case does not count it.
+                self.exit_with_drain(
                     name,
                     "the backlog never became fully persisted at the companion",
+                    "accepted_not_persisted",
+                    "p4o2",
+                    back_markers_sent,
                     {"preconditions": pre},
                 )
                 return
@@ -1092,15 +1430,20 @@ class OrderingMatrix:
             )
             warnings_before = self.repeater_log().count(FALLBACK_WARNING)
             lock_started = time.monotonic()
+            lock_started_wall = time.time()
             lock_proc = backlog.hold_exclusive_lock(lock_seconds, release_on_close=True)
             if lock_proc is None:
                 self.not_run(name, "the repeater's SQLite store could not be locked")
                 return
             send = self.peer_send(count, prefix, settle=3.0)
             mine = backlog.sent_markers(send)
+            # The lock holder must still have been alive when the
+            # workload was accepted: a lock that ended early contends
+            # with nothing, so the case would measure an ordinary store.
+            alive_at_accept = lock_proc.poll() is None
             # Serve what can be served WHILE the store is still locked.
             during_lock = self.markers_from_store(prefix, mine)
-            served_while_locked = len(during_lock) if lock_proc.poll() is None else 0
+            served_while_locked = len(during_lock) if alive_at_accept else 0
             rows_while_locked, _ = self.repeater_queue(prefix)
             persisted_while_locked, _ = backlog.count_nonce_rows(
                 rows_while_locked, only=mine
@@ -1110,13 +1453,25 @@ class OrderingMatrix:
             assert lock_proc.stdin is not None
             lock_proc.stdin.close()
             try:
-                lock_proc.wait(timeout=5)
+                lock_exit_status = lock_proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 lock_proc.kill()
                 lock_proc.wait()
                 raise
             lock_proc = None
             lock_hold_seconds = time.monotonic() - lock_started
+            lock_released_wall = time.time()
+            # The contention evidence: the persist attempts the locked
+            # store rejected inside the lock window, attributed to THIS
+            # run's markers.  "Some rejection happened" is not enough:
+            # the rejection must be this run's write that the lock
+            # turned away, or the premise was never exercised.
+            rejection_lines = persist_rejection_lines(
+                backlog.container_logs(REPEATER_A, timestamps=True),
+                lock_started_wall,
+                lock_released_wall,
+            )
+            attribution = rejection_attribution(rejection_lines, mine)
             # After the lock lifts: nothing new may appear and nothing may
             # duplicate; everything accepted must have been delivered or
             # must still be preserved at the companion.
@@ -1137,6 +1492,14 @@ class OrderingMatrix:
                 failures.append(
                     "the peer sent no accepted message while the store was locked"
                 )
+            lock_failure = lock_child_failure(alive_at_accept, lock_exit_status)
+            if lock_failure:
+                failures.append(lock_failure)
+            premise_failure = contention_premise_failure(
+                attribution, send.get("accepted_count")
+            )
+            if premise_failure:
+                failures.append(premise_failure)
             if persisted_while_locked:
                 failures.append(
                     "the workload was persisted during the claimed write lock"
@@ -1182,6 +1545,11 @@ class OrderingMatrix:
                     "served_while_store_locked": served_while_locked,
                     "persisted_while_store_locked": persisted_while_locked,
                     "lock_hold_seconds": lock_hold_seconds,
+                    "lock_child": {
+                        "alive_when_workload_accepted": alive_at_accept,
+                        "exit_status_after_release": lock_exit_status,
+                    },
+                    "contention_evidence": attribution,
                     "total_delivered_observed_after_unlock": report["arrivals"],
                     "distinct_at_medre": report["distinct"],
                     "duplicate_arrivals": report["duplicate_arrivals"],
