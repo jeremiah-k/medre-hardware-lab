@@ -29,7 +29,7 @@
     },
     "medre-adapter-meshcore": {
       "url": "https://github.com/jeremiah-k/medre-adapter-meshcore.git",
-      "ref": "0125d5f336c97d877b1b67a3af2cdf5930cf1175"
+      "ref": "d8f8cc3b2fdee7169cbc07eb8b7fece635d0fec3"
     },
     "medre-adapter-meshtastic-openhop": {
       "url": "https://github.com/jeremiah-k/medre-adapter-meshtastic.git",
