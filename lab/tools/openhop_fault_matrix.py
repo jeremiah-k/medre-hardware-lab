@@ -3079,9 +3079,7 @@ class FaultMatrix:
                 observed_clear
                 if observed_clear is not None
                 else (
-                    max(window_end, replaced_at)
-                    if constructed_window
-                    else window_end
+                    max(window_end, replaced_at) if constructed_window else window_end
                 )
             )
             if constructed_window:
