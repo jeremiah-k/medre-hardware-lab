@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "tools" / "openhop_fault_matrix.py"
@@ -42,6 +43,65 @@ spec = importlib.util.spec_from_file_location("openhop_fault_matrix", MODULE_PAT
 assert spec and spec.loader
 fault_matrix = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fault_matrix)
+
+
+class FakeClock:
+    """The clock the driver reads, with the waits collapsed.
+
+    The driver's waits are bounded by the clock it reads, so stubbing
+    only the sleep leaves every wait spinning against the real clock
+    until its deadline passes - a busy spin, not a wait.  This clock
+    advances by the amount the driver asks it to sleep, so the loop
+    bounds still hold while the waits cost no wall-clock time.
+
+    The clock reads the REAL clock and adds the collapsed sleep time on
+    top, so a timestamp the driver records stays comparable with the
+    real one and never runs backwards.
+    """
+
+    def __init__(self) -> None:
+        import time as real_time
+
+        self._real = real_time
+        self._collapsed = 0.0
+
+    def time(self) -> float:
+        return self._real.time() + self._collapsed
+
+    def monotonic(self) -> float:
+        return self._real.monotonic() + self._collapsed
+
+    def sleep(self, seconds: float) -> None:
+        self._collapsed += max(0.0, float(seconds))
+
+    def gmtime(self, seconds: float | None = None):
+        if seconds is None:
+            seconds = self.time()
+        return self._real.gmtime(seconds)
+
+    def strftime(self, fmt: str, tm=None) -> str:
+        return self._real.strftime(fmt, tm)
+
+
+def install_fake_clock(monkeypatch) -> FakeClock:
+    """Give the driver (and the helpers it waits on) a collapsed clock.
+
+    The driver's waits are bounded by the clock it reads, so stubbing
+    only the sleep leaves every wait spinning against the real clock
+    until its deadline passes - a busy spin, not a wait.  This clock
+    advances by the amount the driver asks it to sleep, so the loop
+    bounds still hold while the waits cost no wall-clock time.
+
+    The clock reads the REAL clock and adds the collapsed sleep time on
+    top, so a timestamp the driver records stays comparable with the
+    real one and never runs backwards.
+    """
+    clock = FakeClock()
+    monkeypatch.setattr(fault_matrix, "time", clock)
+    observe = sys.modules.get("openhop_observe")
+    if observe is not None:
+        monkeypatch.setattr(observe, "time", clock)
+    return clock
 
 
 def judge_mild(**overrides):
@@ -737,7 +797,7 @@ def test_start_proxy_passes_the_trace_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(
         fault_matrix, "container_logs", lambda name: '{"event": "listening"}'
     )
-    monkeypatch.setattr(fault_matrix.time, "sleep", lambda seconds: None)
+    install_fake_clock(monkeypatch)
     monkeypatch.setattr(fault_matrix, "LAB_ROOT", tmp_path)
     matrix = fault_matrix.FaultMatrix(tmp_path)
     matrix.start_proxy({"drop_message_frames": True})
@@ -966,7 +1026,7 @@ def make_bounded_fakes(monkeypatch, tmp_path, preserved_markers, drain_report=No
         ),
     )
     monkeypatch.setattr(fault_matrix, "timestamped_logs", fake_timestamped_logs)
-    monkeypatch.setattr(fault_matrix.time, "sleep", lambda seconds: None)
+    install_fake_clock(monkeypatch)
     monkeypatch.setattr(
         fault_matrix.FaultMatrix, "stop_bridge_medre", lambda self: None
     )
@@ -1184,9 +1244,14 @@ def log_line(epoch: float, text: str) -> str:
 
 
 def proxy_event(at: float, event: str, connection: int, **extra) -> str:
-    """One JSON event line in the splice's own log format."""
+    """One JSON event line in the splice's own log format.
+
+    The splice prints one JSON object per line, so every line is
+    terminated: a log whose lines run together cannot be parsed, and a
+    parser that cannot read the log sees no events at all.
+    """
     payload = {"event": event, "connection": connection, **extra}
-    return f"{iso_stamp(at)} {json.dumps(payload)}"
+    return f"{iso_stamp(at)} {json.dumps(payload)}\n"
 
 
 def make_window_fakes(
@@ -1199,8 +1264,7 @@ def make_window_fakes(
     window and one reconnect success just after the derived window end,
     and MEDRE's store holds every sent marker exactly once.
     """
-    import time as time_module
-
+    clock = install_fake_clock(monkeypatch)
     nonces = [f"{prefix}-{index}-{index:06d}abc" for index in range(count)]
     fault_writes: list[dict] = []
     medre_log = {"text": ""}
@@ -1208,10 +1272,10 @@ def make_window_fakes(
     arm = {"epoch": None}
     # The splice opened the connection the client parks on BEFORE the
     # fault is armed, so the record carries it from the start.
-    proxy_log["text"] = proxy_event(time_module.time() - 1, "connection_open", 1)
+    proxy_log["text"] = proxy_event(clock.time() - 1, "connection_open", 1)
 
     def fake_peer_send(self, batch_count, batch_prefix):
-        now = time_module.time()
+        now = clock.time()
         arm["epoch"] = now
         resolved_success = (
             success_offset
@@ -1285,8 +1349,47 @@ def make_window_fakes(
         return medre_log["text"]
 
     monkeypatch.setattr(fault_matrix, "timestamped_logs", fake_timestamped_logs)
-    monkeypatch.setattr(fault_matrix.time, "sleep", lambda seconds: None)
     return fault_writes
+
+
+def test_the_clear_boundary_is_the_splices_own_record(tmp_path, monkeypatch):
+    """The recovery measures from the splice's first forwarded frame.
+
+    The splice's own record of the clear is the first frame it forwarded
+    after the fault was replaced, so the boundary is the instant the
+    fault stopped applying ON THE WIRE - not a sampled wall-clock
+    instant, which can sit on either side of that event.
+    """
+    make_window_fakes(
+        monkeypatch, tmp_path, fault_matrix.SATURATION_BATCH, "p4qs", [10, 200, 480]
+    )
+    matrix = fault_matrix.FaultMatrix(tmp_path / "evidence")
+    matrix.peer_pacing_s = None
+    matrix.case_saturation()
+    record = read_case_record(tmp_path, "fault-saturation")
+    assert record is not None
+    fault = record["fault"]
+    assert fault["observed_fault_clear_at"] is not None, fault
+    assert "the splice's own record" in fault["clear_boundary_source"], fault
+
+
+def test_a_reconnect_at_the_clear_instant_is_a_recovery(tmp_path, monkeypatch):
+    """A reconnect that succeeded at the clear instant recovered.
+
+    The success is not a success while the fault held: it happened as
+    the fault stopped applying, so it is the recovery the case
+    measures, not a violation.
+    """
+    make_window_fakes(
+        monkeypatch, tmp_path, fault_matrix.SATURATION_BATCH, "p4qs", [10, 200, 480]
+    )
+    matrix = fault_matrix.FaultMatrix(tmp_path / "evidence")
+    matrix.peer_pacing_s = None
+    matrix.case_saturation()
+    record = read_case_record(tmp_path, "fault-saturation")
+    assert record is not None
+    assert record["reconnect_successes_while_armed"] == 0, record["failures"]
+    assert record["reconnect_seconds_after_restore"] is not None
 
 
 def read_case_record(tmp_path, name):
@@ -1313,7 +1416,10 @@ def test_the_saturation_window_is_constructed_from_the_batch(tmp_path, monkeypat
     assert record["pass"] is True, record["failures"]
     assert record["predicted_window_s"] == 190.0
     assert 479 <= record["batch_seconds"] <= 481.5
-    assert 489 <= record["window_seconds"] <= 491.5
+    # The measured window ends at the splice's OWN record of the clear:
+    # the first frame it forwarded after the replacement, which follows
+    # the replacement by the splice's own turnaround.
+    assert 489 <= record["window_seconds"] <= 494
     assert record["fault"]["constructed_window"] is True
     # The arm wrote the far guard deadline, the end cleared the fault.
     armed = fault_writes[0]["stall_server_to_client_until"]
@@ -1442,17 +1548,16 @@ def make_blackhole_fakes(monkeypatch, tmp_path, count=3, prefix="p4blackhole"):
     """Fake the rig behind case_idle_blackhole: the retirement line lands
     20 s after the arm, the reconnect attempt inside the hold and the
     success after the clear."""
-    import time as time_module
-
+    clock = install_fake_clock(monkeypatch)
     nonces = [f"{prefix}-{index}-{index:06d}abc" for index in range(count)]
     medre_log = {"text": ""}
     proxy_log = {"text": ""}
     # The splice opened the connection the client parks on BEFORE the
     # blackhole was armed, so the record carries it from the start.
-    proxy_log["text"] = proxy_event(time_module.time() - 1, "connection_open", 1)
+    proxy_log["text"] = proxy_event(clock.time() - 1, "connection_open", 1)
 
     def fake_peer_send(self, batch_count, batch_prefix):
-        now = time_module.time()
+        now = clock.time()
         medre_log["text"] = (
             log_line(now + 0.1, "reconnect attempt 1 after RuntimeError")
             + log_line(
@@ -1514,7 +1619,6 @@ def make_blackhole_fakes(monkeypatch, tmp_path, count=3, prefix="p4blackhole"):
         return medre_log["text"]
 
     monkeypatch.setattr(fault_matrix, "timestamped_logs", fake_timestamped_logs)
-    monkeypatch.setattr(fault_matrix.time, "sleep", lambda seconds: None)
 
 
 def test_the_recorded_answered_probes_equal_the_per_connection_sum(
