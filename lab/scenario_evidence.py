@@ -195,11 +195,6 @@ def record_case(evidence_dir: Path, name: str, verdict: str, log: str) -> Path |
             f"scenario verdict {verdict!r} is not PASS, FAIL, SKIP or DEFERRED"
         )
     path = Path(evidence_dir) / f"{name}.json"
-    if path.exists():
-        raise ValueError(
-            f"the case {name!r} is already recorded in {evidence_dir}; "
-            "a case file is written once, so a re-run cannot replace it"
-        )
     payload = {
         "case": name,
         "pass": verdict == "PASS",
@@ -207,9 +202,15 @@ def record_case(evidence_dir: Path, name: str, verdict: str, log: str) -> Path |
     }
     if verdict == "FAIL":
         payload["reason"] = "scenario failed; see the log for its assertions"
-    path.write_text(
-        json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    try:
+        with path.open("x", encoding="utf-8") as stream:
+            json.dump(payload, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+    except FileExistsError as exc:
+        raise ValueError(
+            f"the case {name!r} is already recorded in {evidence_dir}; "
+            "a case file is written once"
+        ) from exc
     return path
 
 
@@ -219,6 +220,15 @@ def complete(
     """Seal the executed pass set only after the runner finishes successfully."""
     if lab_root is not None:
         verify_scenario_stamp(evidence_dir, lab_root)
+        stamp = json.loads(
+            (evidence_dir / case_summary.SCOPE_NAME).read_text(encoding="utf-8")
+        )
+        lock_digest = hashlib.sha256(
+            (lab_root / "sources.lock.json").read_bytes()
+        ).hexdigest()
+        if stamp.get("lock_sha256") != lock_digest:
+            raise ValueError("the source lock changed during the scenario run")
+        case_summary.bind_source_selection(evidence_dir, lab_root, PROFILE)
     cases = case_summary.collect_cases(evidence_dir)
     passed = sorted(set(passed))
     if not passed or sorted(passed) != sorted(case["case"] for case in cases):

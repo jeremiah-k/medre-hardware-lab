@@ -87,6 +87,21 @@ def test_a_changed_scenario_invalidates_the_stamp(tmp_path):
         module.verify_scenario_stamp(directory, lab)
 
 
+def test_completion_refuses_a_changed_source_lock(evidence, tmp_path, monkeypatch):
+    module, directory = evidence
+    lab = tmp_path / "lab"
+    lab.mkdir()
+    (lab / "sources.lock.json").write_text("changed lock")
+    (directory / module.case_summary.SCOPE_NAME).write_text(
+        json.dumps({"lock_sha256": "old-lock"})
+    )
+    monkeypatch.setattr(module, "verify_scenario_stamp", lambda *_: None)
+    module.record_case(directory, "demo", "PASS", "demo.log")
+    with pytest.raises(ValueError, match="source lock changed"):
+        module.complete(directory, ["demo"], lab)
+    assert not (directory / module.case_summary.SCENARIO_COMPLETE_NAME).exists()
+
+
 def test_the_carry_forward_history_is_appended(evidence):
     """One entry is added to the recorded history."""
     module, directory = evidence
