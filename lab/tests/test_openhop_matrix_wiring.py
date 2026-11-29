@@ -80,10 +80,11 @@ def test_the_reconnect_case_records_the_parked_connection_before_the_arm():
 
 def test_the_reconnect_case_passes_the_recorded_id_to_the_close_window():
     """The judge must not fall back to the inferred connection."""
-    assert (
-        "close_window_evidence(\n                timestamped_logs(PROXY), armed_at, "
-        "window_end, established_connection=established\n            )" in SOURCE
-    )
+    assert "established_connection=established" in SOURCE
+    # The call must carry the recorded id, not fall back to the inferred
+    # path the judge uses when no id is supplied.
+    call = SOURCE[SOURCE.index("close_window_evidence(\n                ") :]
+    assert "established_connection=established" in call[:400]
 
 
 def test_the_close_window_names_the_recorded_connection_not_the_lowest():

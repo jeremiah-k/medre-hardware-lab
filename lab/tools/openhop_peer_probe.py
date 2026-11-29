@@ -381,6 +381,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(
             "count and window must be positive; settle must be finite and nonnegative"
         )
+    # The send count is checked BEFORE anything connects: a negative
+    # count is a caller error, and connecting first would open and close
+    # a companion session for a run that could never send anything.
     if args.mode == "listen" and not args.needle:
         parser.error("--mode listen requires --needle")
 

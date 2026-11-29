@@ -1183,6 +1183,12 @@ def log_line(epoch: float, text: str) -> str:
     )
 
 
+def proxy_event(at: float, event: str, connection: int, **extra) -> str:
+    """One JSON event line in the splice's own log format."""
+    payload = {"event": event, "connection": connection, **extra}
+    return f"{iso_stamp(at)} {json.dumps(payload)}"
+
+
 def make_window_fakes(
     monkeypatch, tmp_path, count, prefix, send_offsets, success_offset=None
 ):
@@ -1198,7 +1204,11 @@ def make_window_fakes(
     nonces = [f"{prefix}-{index}-{index:06d}abc" for index in range(count)]
     fault_writes: list[dict] = []
     medre_log = {"text": ""}
+    proxy_log = {"text": ""}
     arm = {"epoch": None}
+    # The splice opened the connection the client parks on BEFORE the
+    # fault is armed, so the record carries it from the start.
+    proxy_log["text"] = proxy_event(time_module.time() - 1, "connection_open", 1)
 
     def fake_peer_send(self, batch_count, batch_prefix):
         now = time_module.time()
@@ -1215,6 +1225,11 @@ def make_window_fakes(
                 now + resolved_success,
                 "reconnected successfully to openhop-fault-proxy:5050",
             )
+        )
+        # The splice's own record: it forwards a frame after the fault was
+        # cleared, which is the observed clear the case measures from.
+        proxy_log["text"] = proxy_event(now - 1, "connection_open", 1) + proxy_event(
+            now + resolved_success, "frame_forwarded", 1
         )
         return {
             "pass": True,
@@ -1263,9 +1278,13 @@ def make_window_fakes(
     monkeypatch.setattr(fault_matrix, "write_fault", fake_write_fault)
     monkeypatch.setattr(fault_matrix, "state_in", fake_state_in)
     monkeypatch.setattr(fault_matrix, "container_logs", lambda name: medre_log["text"])
-    monkeypatch.setattr(
-        fault_matrix, "timestamped_logs", lambda name: medre_log["text"]
-    )
+
+    def fake_timestamped_logs(name):
+        if name == fault_matrix.PROXY:
+            return proxy_log["text"]
+        return medre_log["text"]
+
+    monkeypatch.setattr(fault_matrix, "timestamped_logs", fake_timestamped_logs)
     monkeypatch.setattr(fault_matrix.time, "sleep", lambda seconds: None)
     return fault_writes
 
@@ -1427,6 +1446,10 @@ def make_blackhole_fakes(monkeypatch, tmp_path, count=3, prefix="p4blackhole"):
 
     nonces = [f"{prefix}-{index}-{index:06d}abc" for index in range(count)]
     medre_log = {"text": ""}
+    proxy_log = {"text": ""}
+    # The splice opened the connection the client parks on BEFORE the
+    # blackhole was armed, so the record carries it from the start.
+    proxy_log["text"] = proxy_event(time_module.time() - 1, "connection_open", 1)
 
     def fake_peer_send(self, batch_count, batch_prefix):
         now = time_module.time()
@@ -1438,6 +1461,20 @@ def make_blackhole_fakes(monkeypatch, tmp_path, count=3, prefix="p4blackhole"):
                 "probe unanswered); retiring connection",
             )
             + log_line(now + 40, "reconnected successfully")
+        )
+        # The splice's own record: the parked connection, the RETRY it
+        # opened and blackholed, and the traffic it carried forward after
+        # the fault was cleared.
+        proxy_log["text"] = (
+            proxy_event(now - 1, "connection_open", 1)
+            + proxy_event(now + 1, "connection_open", 2)
+            + proxy_event(
+                now + 2,
+                "blackhole_armed",
+                2,
+                direction="stall_client_to_server",
+            )
+            + proxy_event(now + 45, "frame_forwarded", 1)
         )
         return {
             "pass": True,
@@ -1470,9 +1507,13 @@ def make_blackhole_fakes(monkeypatch, tmp_path, count=3, prefix="p4blackhole"):
     monkeypatch.setattr(fault_matrix, "write_fault", lambda path, fault: None)
     monkeypatch.setattr(fault_matrix, "state_in", fake_state_in)
     monkeypatch.setattr(fault_matrix, "container_logs", lambda name: medre_log["text"])
-    monkeypatch.setattr(
-        fault_matrix, "timestamped_logs", lambda name: medre_log["text"]
-    )
+
+    def fake_timestamped_logs(name):
+        if name == fault_matrix.PROXY:
+            return proxy_log["text"]
+        return medre_log["text"]
+
+    monkeypatch.setattr(fault_matrix, "timestamped_logs", fake_timestamped_logs)
     monkeypatch.setattr(fault_matrix.time, "sleep", lambda seconds: None)
 
 

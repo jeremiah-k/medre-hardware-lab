@@ -1604,6 +1604,7 @@ def drain_stall_failures(
     retired_during_window: bool,
     reconnected_after_window: bool,
     resume_seconds_after_window: float | None,
+    reconnect_attempts_while_armed: int | None = None,
     queued_before_window_end_markers: set[str] | None = None,
     delivered_after_window_markers: set[str] | None = None,
 ) -> list[str]:
@@ -1679,6 +1680,24 @@ def drain_stall_failures(
             "the connection retired inside the window and never "
             "reconnected after it ended"
         )
+    if not retired_during_window and reconnect_attempts_while_armed is not None:
+        # The SURVIVING branch: the connection was not retired, so the
+        # recovery had to be the client's OWN reconnect.  A run where the
+        # client never attempted a reconnect and never reconnected
+        # "survived" silently: the drain resumed without any reconnect
+        # evidence, which proves nothing about the recovery the case
+        # claims.
+        if reconnect_attempts_while_armed < 1:
+            failures.append(
+                "the connection survived the stall but no reconnect attempt "
+                "was recorded while the window held, so the survival is "
+                "silent and the recovery is unproven"
+            )
+        if not reconnected_after_window:
+            failures.append(
+                "the connection survived the stall but never reconnected "
+                "after it ended, so the recovery is unproven"
+            )
     limit = 45.0 if retired_during_window else 15.0
     if resume_seconds_after_window is None:
         failures.append("no delivery was observed after the stall window ended")
@@ -2865,6 +2884,12 @@ class FaultMatrix:
             consumed = max(
                 0, int(send.get("accepted_count") or 0) - distinct - preserved
             )
+            # The evidence capture completes BEFORE the verdict row is
+            # written, so no verdict row can exist without its evidence.
+            if verdict == "bounded":
+                self.capture_case_logs(name, captured={MEDRE_FAULT: stamped_medre_log})
+            elif verdict == "mild":
+                self.capture_case_logs(name)
             self.write(
                 name,
                 {
@@ -2899,10 +2924,6 @@ class FaultMatrix:
                     "probe": send,
                 },
             )
-            if verdict == "bounded":
-                self.capture_case_logs(name, captured={MEDRE_FAULT: stamped_medre_log})
-            elif verdict == "mild":
-                self.capture_case_logs(name)
         except Exception as exc:  # pragma: no cover - defensive
             self.not_run(name, f"{type(exc).__name__}: {exc}")
         finally:
@@ -3471,6 +3492,7 @@ class FaultMatrix:
                 retired_during_window=retired_during_window,
                 reconnected_after_window=reconnected_after_window,
                 resume_seconds_after_window=resume_seconds,
+                reconnect_attempts_while_armed=attempts_while_armed,
                 queued_before_window_end_markers=proven_backlog,
                 delivered_after_window_markers=delivered_after_window,
             )
