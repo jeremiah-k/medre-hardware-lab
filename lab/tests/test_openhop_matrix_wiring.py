@@ -285,8 +285,16 @@ def test_a_capture_failure_keeps_the_measured_verdict():
 
 
 def test_the_window_case_measures_from_the_observed_clear():
-    """A sampled wall-clock instant can sit on either side of the clear."""
-    assert "observed_clear = self.observe_fault_clear(fault_cleared_at)" in SOURCE
+    """A sampled wall-clock instant can sit on either side of the clear.
+
+    The splice's own record of the clear is searched from the
+    REPLACEMENT instant, which is sampled before the fault file is
+    written: the splice may resume forwarding in the moment the file
+    changes, and a search anchored after that moment would miss the
+    frame that proves the fault stopped applying.
+    """
+    assert "replaced_at = time.time()" in SOURCE
+    assert "observed_clear = self.observe_fault_clear(replaced_at)" in SOURCE
     assert "observed_fault_clear_at" in SOURCE
 
 
