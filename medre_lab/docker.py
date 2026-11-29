@@ -74,6 +74,10 @@ SOURCES = {
     ),
 }
 
+# MMRelay's Matrix override installs from the copied Git repository. The
+# other recipes install from exported files or copied package sources.
+MATRIX_BAKE_SOURCE = "medre-adapter-matrix"
+
 # Source groups are the sources each rig qualifies. The default rig keeps
 # the original five sources untouched; the openHop profile adds its own five
 # (a second medre/adapter stack plus the two openHop checkouts).
@@ -227,21 +231,68 @@ def lock(root):
     return parse_lock((root / "sources.lock.json").read_bytes())
 
 
+def clone_command(name, url, target):
+    """Clone Matrix with the Git objects required by the image build."""
+    command = ["git", "clone", "--no-checkout"]
+    if name != MATRIX_BAKE_SOURCE:
+        command.append("--filter=blob:none")
+    return [*command, url, str(target)]
+
+
+def materialize(target):
+    """Complete the object store before a checkout can serve an image bake.
+
+    Retain the partial-clone marker until the unfiltered fetch succeeds and
+    the checked-out revision has a complete local closure. A failed fetch
+    must not leave the next invocation believing the store is complete.
+    """
+    dotgit = target / ".git"
+    if (
+        not dotgit.is_dir()
+        or dotgit.is_symlink()
+        or (dotgit / "objects/info/alternates").exists()
+    ):
+        raise RuntimeError(
+            f"Use an independent Git clone for the Matrix build source: {target}"
+        )
+    git = ["git", "-C", str(target)]
+    partial = subprocess.run(
+        [*git, "config", "--get", "remote.origin.partialclonefilter"],
+        capture_output=True,
+        text=True,
+    )
+    if partial.returncode not in (0, 1):
+        partial.check_returncode()
+    filtered = partial.returncode == 0
+    if filtered:
+        subprocess.run(
+            [*git, "fetch", "--refetch", "--no-filter", "origin"], check=True
+        )
+    # Check physical availability, not merely the checkout's HEAD or the
+    # remote configuration. Detached candidate commits may not be reachable
+    # from any remote ref, and a previously interrupted repair may already
+    # have removed the filter. Do not silently lazy-fetch during this check.
+    closure = subprocess.run(
+        [*git, "rev-list", "--objects", "--missing=print", "HEAD"],
+        env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    if any(line.startswith("?") for line in closure.stdout.splitlines()):
+        raise RuntimeError(f"Incomplete baked source object closure: {target}")
+    if filtered:
+        subprocess.run(
+            [*git, "config", "--unset", "remote.origin.partialclonefilter"],
+            check=True,
+        )
+
+
 def fetch_checkouts(root, pins):
     for name, entry in pins.items():
         target = root / "sources" / name
         if not target.exists():
-            subprocess.run(
-                [
-                    "git",
-                    "clone",
-                    "--no-checkout",
-                    "--filter=blob:none",
-                    entry["url"],
-                    str(target),
-                ],
-                check=True,
-            )
+            subprocess.run(clone_command(name, entry["url"], target), check=True)
             subprocess.run(
                 ["git", "-C", str(target), "checkout", "--detach", entry["ref"]],
                 check=True,
@@ -539,6 +590,9 @@ def prepare(root):
     # bytes the build will consume.
     reconcile_checkouts(root, pins)
     check_build_inputs(root, pins)
+    matrix_checkout = root / "sources" / MATRIX_BAKE_SOURCE
+    if (matrix_checkout / ".git").exists():
+        materialize(matrix_checkout)
     if (root / ".git").exists():
         check_cold_build_inputs(root)
     selected = entries(root, pins)
