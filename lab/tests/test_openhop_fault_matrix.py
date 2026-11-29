@@ -356,6 +356,8 @@ def judge_drain_stall(**overrides):
         "retired_during_window": True,
         "reconnected_after_window": True,
         "resume_seconds_after_window": 6.0,
+        "established_connection": 1,
+        "recovery_connection": 2,
     }
     kwargs.update(overrides)
     return fault_matrix.drain_stall_failures(**kwargs)
@@ -367,7 +369,14 @@ def test_a_clean_drain_stall_run_passes():
 
 def test_the_drain_stall_run_without_a_reconnect_passes():
     """The drain may resume on the same connection: no reconnect at all."""
-    assert judge_drain_stall(retired_during_window=False) == []
+    assert (
+        judge_drain_stall(
+            retired_during_window=False,
+            reconnected_after_window=False,
+            recovery_connection=1,
+        )
+        == []
+    )
 
 
 def test_more_than_one_consumed_message_fails_the_drain_stall():
@@ -951,6 +960,8 @@ def test_splice_link_events_carry_the_frame_marker():
 
 PROXY_LOG_WITH_PROOF = (
     '2026-11-26T18:00:05.000000000Z {"event": "listening"}\n'
+    '2026-11-26T18:00:06Z {"event": "connection_open", "connection": 1}\n'
+    '2026-11-26T18:00:09Z {"event": "c2s_frame", "connection": 1, "command": "0x0a"}\n'
     '2026-11-26T18:00:10.000000000Z {"event": "message_frame_dropped", '
     '"connection": 1, "packet_type": 7, "marker": "p4qd-0-000000abc"}\n'
     '2026-11-26T18:00:20.000000000Z {"event": "probe_reply_forwarded", '
@@ -1014,7 +1025,9 @@ def make_bounded_fakes(monkeypatch, tmp_path, preserved_markers, drain_report=No
     def fake_timestamped_logs(name):
         if name == fault_matrix.MEDRE_FAULT:
             return MEDRE_LOG_ONE_ANSWERED_PROBE
-        return PROXY_LOG_WITH_PROOF
+        return PROXY_LOG_WITH_PROOF + proxy_event(
+            fault_matrix.time.time() - 1, "connection_close", 1
+        )
 
     monkeypatch.setattr(
         fault_matrix.FaultMatrix,
@@ -1255,7 +1268,14 @@ def proxy_event(at: float, event: str, connection: int, **extra) -> str:
 
 
 def make_window_fakes(
-    monkeypatch, tmp_path, count, prefix, send_offsets, success_offset=None
+    monkeypatch,
+    tmp_path,
+    count,
+    prefix,
+    send_offsets,
+    success_offset=None,
+    *,
+    collect_delay=0,
 ):
     """Fake the rig behind run_window_case.
 
@@ -1290,8 +1310,7 @@ def make_window_fakes(
                 "reconnected successfully to openhop-fault-proxy:5050",
             )
         )
-        # The splice's own record: it forwards a frame after the fault was
-        # cleared, which is the observed clear the case measures from.
+        # Independent evidence that the splice eventually forwarded a frame.
         proxy_log["text"] = proxy_event(now - 1, "connection_open", 1) + proxy_event(
             now + resolved_success, "frame_forwarded", 1
         )
@@ -1310,6 +1329,7 @@ def make_window_fakes(
             self.prefix = command[command.index("--prefix") + 1]
 
         def collect(self, *, timeout):
+            clock.sleep(collect_delay)
             return fake_peer_send(None, self.count, self.prefix)
 
         def close(self):
@@ -1352,25 +1372,24 @@ def make_window_fakes(
     return fault_writes
 
 
-def test_the_clear_boundary_is_the_splices_own_record(tmp_path, monkeypatch):
-    """The recovery measures from the splice's first forwarded frame.
-
-    The splice's own record of the clear is the first frame it forwarded
-    after the fault was replaced, so the boundary is the instant the
-    fault stopped applying ON THE WIRE - not a sampled wall-clock
-    instant, which can sit on either side of that event.
-    """
+def test_recovery_deadline_includes_the_wait_for_the_first_forward(
+    tmp_path, monkeypatch
+):
     make_window_fakes(
-        monkeypatch, tmp_path, fault_matrix.SATURATION_BATCH, "p4qs", [10, 200, 480]
+        monkeypatch,
+        tmp_path,
+        fault_matrix.SATURATION_BATCH,
+        "p4qs",
+        [10, 200, 480],
+        success_offset=537,
     )
     matrix = fault_matrix.FaultMatrix(tmp_path / "evidence")
-    matrix.peer_pacing_s = None
     matrix.case_saturation()
     record = read_case_record(tmp_path, "fault-saturation")
-    assert record is not None
-    fault = record["fault"]
-    assert fault["observed_fault_clear_at"] is not None, fault
-    assert "the splice's own record" in fault["clear_boundary_source"], fault
+    assert record["fault"]["observed_fault_clear_at"] is not None
+    assert record["fault"]["clear_boundary_source"] == "fault settings replacement"
+    assert record["reconnect_seconds_after_restore"] >= 45
+    assert record["pass"] is False
 
 
 def test_a_reconnect_at_the_clear_instant_is_a_recovery(tmp_path, monkeypatch):
@@ -1416,9 +1435,7 @@ def test_the_saturation_window_is_constructed_from_the_batch(tmp_path, monkeypat
     assert record["pass"] is True, record["failures"]
     assert record["predicted_window_s"] == 190.0
     assert 479 <= record["batch_seconds"] <= 481.5
-    # The measured window ends at the splice's OWN record of the clear:
-    # the first frame it forwarded after the replacement, which follows
-    # the replacement by the splice's own turnaround.
+    # Include the batch headroom through the settings replacement.
     assert 489 <= record["window_seconds"] <= 494
     assert record["fault"]["constructed_window"] is True
     # The arm wrote the far guard deadline, the end cleared the fault.
@@ -1513,6 +1530,29 @@ def test_the_drain_stall_case_captures_logs_once_on_completion(tmp_path, monkeyp
     matrix.case_reply_stall_during_drain()
     assert captured == ["fault-reply-stall-drain"]
     assert "fault" in read_case_record(tmp_path, "fault-reply-stall-drain")
+
+
+def test_drain_stall_samples_queue_before_slow_sender_finishes(tmp_path, monkeypatch):
+    make_window_fakes(monkeypatch, tmp_path, 60, "p4qsd", [5, 6, 7], collect_delay=120)
+    samples = []
+
+    def sample(self, prefix):
+        samples.append(fault_matrix.time.time())
+        return {"at": samples[-1], "rows": []}
+
+    monkeypatch.setattr(fault_matrix.FaultMatrix, "companion_queue_sample", sample)
+    matrix = fault_matrix.FaultMatrix(tmp_path / "evidence")
+    matrix.case_reply_stall_during_drain()
+    record = read_case_record(tmp_path, "fault-reply-stall-drain")
+    assert samples and samples[-1] - samples[0] < 45
+    assert record["backlog_progress"]["queue_samples"] == len(samples)
+
+
+def test_surviving_drain_rejects_replacement_connection():
+    failures = judge_drain_stall(retired_during_window=False, recovery_connection=2)
+    assert any(
+        "disagrees with the observed retirement" in failure for failure in failures
+    )
 
 
 def test_the_drain_stall_record_states_the_bound_not_the_exact_frame(

@@ -423,14 +423,15 @@ it:
   afterwards. A case that cannot identify that connection refuses to
   judge.
 - **The final accounting** requires the companion to be **provably
-  quiet**: the splice must have observed the connection close **and**
-  the final empty reply that completes the pop. A marker a recorded
+  quiet**: the splice must observe the connection close with all fetches
+  answered. A marker a recorded
   drop event names is an **observed loss**; a marker nothing explains
   stays **unknown** and fails the case.
 - **The interrupted drain's backlog** is what the companion
   demonstrably **held** (its queue rows, sampled while the stall
-  holds), not what the peer started sending; the recovery is measured
-  from the **first delivery** of one of those markers.
+  holds). Sampling runs while the peer is still sending. The time to the
+  first delivery of one of those markers is measured from the fault deadline,
+  and the forwarded marker identifies the recovery connection.
 - **A retry** counts only when the **splice itself** discarded the
   handshake; a client-side attempt line is not wire evidence, and the
   blackhole stays armed until that evidence arrives.
@@ -442,9 +443,9 @@ it:
   the logs and stores it captured, not a case that "never ran", and
   the capture completes **before** the verdict row is written, so no
   verdict row can exist without its evidence.
-- **The fault's clear** is the splice's **own record** of it — the
-  first frame it forwarded after the replacement — not a sampled
-  wall-clock instant that can sit on either side of the event.
+- **The recovery clock** starts at the configured deadline for a fixed
+  window or the settings replacement for a constructed window. The splice
+  records the first forwarded frame as separate evidence of resumed traffic.
 - **The queue reads empty** only when the empty reply answers the
   **latest** fetch: an older NO_MORE_MSGS that arrives after a newer
   GET_MSG says nothing about the newer fetch.

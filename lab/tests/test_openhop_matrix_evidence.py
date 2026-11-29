@@ -118,8 +118,11 @@ def test_a_closed_connection_with_no_later_frames_is_quiescent():
     log = "\n".join(
         (
             event("2026-01-01T00:00:01Z", "connection_open", 1),
-            event("2026-01-01T00:00:05Z", "connection_close", 1),
-            event("2026-01-01T00:00:05Z", "frame_forwarded", 1, packet_type="0x0a"),
+            event("2026-01-01T00:00:02Z", "c2s_frame", 1, command="0x0a"),
+            event(
+                "2026-01-01T00:00:02Z", "message_frame_dropped", 1, packet_type="0x0a"
+            ),
+            event("2026-01-01T00:00:03Z", "connection_close", 1),
         )
     )
     stopped = fault.wall_timestamp("2026-01-01T00:00:04Z")
@@ -127,6 +130,23 @@ def test_a_closed_connection_with_no_later_frames_is_quiescent():
     assert evidence["quiescent"] is True
     assert evidence["reason"] is None
     assert evidence["final_empty_reply_at"] is not None
+
+
+def test_a_fetch_after_an_empty_reply_remains_outstanding_at_close():
+    log = "\n".join(
+        (
+            event("2026-01-01T00:00:01Z", "connection_open", 1),
+            event("2026-01-01T00:00:02Z", "c2s_frame", 1, command="0x0a"),
+            event("2026-01-01T00:00:03Z", "frame_forwarded", 1, packet_type="0x0a"),
+            event("2026-01-01T00:00:04Z", "c2s_frame", 1, command="0x0a"),
+            event("2026-01-01T00:00:05Z", "connection_close", 1),
+        )
+    )
+    evidence = fault.upstream_quiescence_evidence(
+        log, fault.wall_timestamp("2026-01-01T00:00:06Z")
+    )
+    assert evidence["quiescent"] is False
+    assert evidence["outstanding_fetches"] == 1
 
 
 def test_a_frame_after_the_stop_breaks_quiescence():
