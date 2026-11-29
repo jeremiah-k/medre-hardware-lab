@@ -103,7 +103,9 @@ def test_the_close_window_is_attributed_to_the_recorded_connection():
     evidence = fault.close_window_evidence(log, armed, end, established_connection=1)
     assert evidence["established_connection"] == 1
     assert evidence["in_flight_close_on_established"]["connection"] == 1
-    assert [event["connection"] for event in evidence["discarded_handshake_closes"]] == [2]
+    assert [
+        event["connection"] for event in evidence["discarded_handshake_closes"]
+    ] == [2]
 
 
 # ---------------------------------------------------------------------------
@@ -200,17 +202,30 @@ def test_the_recovery_is_measured_from_the_first_proven_backlog_delivery():
 
 
 def test_a_retry_discarded_by_the_splice_is_the_wire_evidence():
-    """The splice dropped the retry's own frames: the attempt reached it."""
+    """The splice dropped the retry's own frames: the attempt reached it.
+
+    The splice records the discard as ``blackhole_armed`` with the
+    direction it discarded, so that is the event the evidence is read
+    from.
+    """
     log = "\n".join(
         (
             event("2026-01-01T00:00:01Z", "connection_open", 1),
             event("2026-01-01T00:00:05Z", "connection_open", 2),
-            event("2026-01-01T00:00:06Z", "stall_client_to_server", 2),
+            stamped(
+                "2026-01-01T00:00:06Z",
+                {
+                    "event": "blackhole_armed",
+                    "direction": "stall_client_to_server",
+                    "connection": 2,
+                },
+            ),
         )
     )
     armed = fault.wall_timestamp("2026-01-01T00:00:04Z")
     retries = fault.blackholed_retry_connections(log, armed, established_connection=1)
     assert [retry["connection"] for retry in retries] == [2]
+    assert retries[0]["directions"] == ["stall_client_to_server"]
 
 
 def test_a_client_attempt_without_splice_evidence_is_not_a_retry():
@@ -222,7 +237,9 @@ def test_a_client_attempt_without_splice_evidence_is_not_a_retry():
         )
     )
     armed = fault.wall_timestamp("2026-01-01T00:00:04Z")
-    assert fault.blackholed_retry_connections(log, armed, established_connection=1) == []
+    assert (
+        fault.blackholed_retry_connections(log, armed, established_connection=1) == []
+    )
 
 
 def test_the_recovery_is_attributed_to_one_connection():
@@ -280,7 +297,9 @@ def test_an_exit_with_accepted_traffic_requires_a_drain():
     assert requirement["drain_required"] is True
     assert requirement["reason"]
     # Nothing accepted means nothing can pollute a later case.
-    assert ordering.exit_drain_requirement("timing_invalid", 0)["drain_required"] is False
+    assert (
+        ordering.exit_drain_requirement("timing_invalid", 0)["drain_required"] is False
+    )
 
 
 def test_the_drain_evidence_must_account_for_every_accepted_marker():
@@ -294,7 +313,9 @@ def test_the_drain_evidence_must_account_for_every_accepted_marker():
         "quarantined": False,
     }
     assert ordering.drain_evidence_failure(complete) is None
-    leftover = dict(complete, drained_markers=[], remaining_after_drain=["p4o1a-0-aaaaaaaa"])
+    leftover = dict(
+        complete, drained_markers=[], remaining_after_drain=["p4o1a-0-aaaaaaaa"]
+    )
     assert ordering.drain_evidence_failure(leftover)
     assert ordering.drain_evidence_failure(None)
 
@@ -367,7 +388,12 @@ def test_the_cross_block_count_names_the_pairs_and_the_messages():
     """One late NEWER message can overtake many OLDER ones: one broken
     block pair, several overtaking messages."""
     verdict = ordering.merged_block_verdict(
-        ["p4o1a-0-aaaaaaaa", "p4o1a-1-bbbbbbbb", "p4o1b-0-cccccccc", "p4o1b-1-dddddddd"],
+        [
+            "p4o1a-0-aaaaaaaa",
+            "p4o1a-1-bbbbbbbb",
+            "p4o1b-0-cccccccc",
+            "p4o1b-1-dddddddd",
+        ],
         ["o1a", "o1b"],
     )
     assert verdict["cross_block_violations"] == 0
@@ -375,7 +401,12 @@ def test_the_cross_block_count_names_the_pairs_and_the_messages():
     # The NEWER block arrives first: the pair order broke, and both of
     # its messages overtook the two OLDER ones.
     broken = ordering.merged_block_verdict(
-        ["p4o1b-0-cccccccc", "p4o1b-1-dddddddd", "p4o1a-0-aaaaaaaa", "p4o1a-1-bbbbbbbb"],
+        [
+            "p4o1b-0-cccccccc",
+            "p4o1b-1-dddddddd",
+            "p4o1a-0-aaaaaaaa",
+            "p4o1a-1-bbbbbbbb",
+        ],
         ["o1a", "o1b"],
     )
     assert broken["cross_block_pair_violations"] == 1

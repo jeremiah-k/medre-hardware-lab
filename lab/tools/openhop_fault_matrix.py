@@ -497,6 +497,8 @@ def splice_json_events(proxy_log: str) -> list[dict]:
                 "event": payload.get("event"),
                 "connection": payload.get("connection"),
                 "packet_type": payload.get("packet_type"),
+                "command": payload.get("command"),
+                "direction": payload.get("direction"),
                 "marker": payload.get("marker"),
             }
         )
@@ -730,20 +732,28 @@ def blackholed_retry_connections(
     A client-side "reconnect attempt" line proves only that the client
     tried; the wire evidence is a further connection the splice opened
     and whose frames the splice dropped itself.  Each result names the
-    connection, when it was opened and when its frames were dropped.
+    connection, when it was opened, when its frames were dropped and in
+    which direction.
+
+    The splice records the discard as a ``blackhole_armed`` event that
+    names the direction it discarded, so the evidence is the splice's
+    own record of dropping that connection's frames - never the
+    client's claim that it tried.
     """
     events = splice_json_events(proxy_log)
-    dropped: dict[int, float] = {}
+    dropped: dict[int, list[dict]] = {}
     for event in events:
-        if event["event"] not in (
-            "stall_client_to_server",
-            "stall_server_to_client",
-        ):
+        if event["event"] != "blackhole_armed":
             continue
         connection = event["connection"]
         if not isinstance(connection, int):
             continue
-        dropped[connection] = max(dropped.get(connection, 0.0), event["at"])
+        dropped.setdefault(connection, []).append(
+            {
+                "at": event["at"],
+                "direction": event.get("direction"),
+            }
+        )
     retries: list[dict] = []
     for event in events:
         if event["event"] != "connection_open" or event["at"] < armed_at:
@@ -755,11 +765,19 @@ def blackholed_retry_connections(
             continue
         if connection not in dropped:
             continue
+        discards = dropped[connection]
         retries.append(
             {
                 "connection": connection,
                 "opened_at": event["at"],
-                "frames_dropped_at": dropped[connection],
+                "frames_dropped_at": max(discard["at"] for discard in discards),
+                "directions": sorted(
+                    {
+                        discard["direction"]
+                        for discard in discards
+                        if discard["direction"] is not None
+                    }
+                ),
             }
         )
     return retries
@@ -770,32 +788,42 @@ def recovery_connection_attribution(proxy_log: str, cleared_at: float) -> dict:
 
     The recovery is only proven when the splice itself carried traffic
     again after the fault was cleared, on one specific connection: the
-    last connection the splice opened after the clear that also carried
-    frames forward.
+    connection that carried the frames forward after the clear.  That
+    connection may be the one that SURVIVED the fault (the blackholed
+    link came back) or a later one (the client reconnected), so the
+    result names which of the two it was.
     """
     events = splice_json_events(proxy_log)
-    forwarded = {
-        event["connection"]
-        for event in events
-        if event["event"] == "frame_forwarded" and event["at"] >= cleared_at
-    }
-    candidates = [
-        event["connection"]
-        for event in events
-        if event["event"] == "connection_open"
-        and event["at"] >= cleared_at
-        and event["connection"] in forwarded
-    ]
-    connection = max(candidates) if candidates else None
+    forwarded: dict[int, float] = {}
+    opened: dict[int, float] = {}
+    for event in events:
+        connection = event["connection"]
+        if not isinstance(connection, int):
+            continue
+        if event["event"] == "connection_open":
+            opened.setdefault(connection, event["at"])
+        elif event["event"] == "frame_forwarded" and event["at"] >= cleared_at:
+            forwarded[connection] = max(forwarded.get(connection, 0.0), event["at"])
+    if not forwarded:
+        return {
+            "recovery_connection": None,
+            "attributed": False,
+            "survived_the_fault": None,
+            "reason": (
+                "the splice carried no traffic forward after the fault was "
+                "cleared, so the recovery cannot be attributed to a connection"
+            ),
+        }
+    connection = max(forwarded, key=lambda item: (forwarded[item], item))
+    opened_at = opened.get(connection)
+    survived = opened_at is not None and opened_at < cleared_at
     return {
         "recovery_connection": connection,
-        "attributed": connection is not None,
-        "reason": (
-            None
-            if connection is not None
-            else "the splice carried no traffic forward after the fault was "
-            "cleared, so the recovery cannot be attributed to a connection"
-        ),
+        "attributed": True,
+        "survived_the_fault": survived,
+        "recovery_connection_opened_at": opened_at,
+        "first_frame_after_clear_at": forwarded[connection],
+        "reason": None,
     }
 
 
@@ -1789,7 +1817,16 @@ class FaultMatrix:
             "failures": [reason],
         }
         payload.update(extra or {})
-        self.capture_case_logs(name, captured=captured)
+        # The evidence capture completes BEFORE the verdict row is
+        # written, so no verdict row can exist without its evidence.  A
+        # capture that fails is recorded in the row rather than losing
+        # the measured verdict: the measurement happened, and hiding it
+        # behind a capture error would report the case as if it never
+        # ran.
+        try:
+            self.capture_case_logs(name, captured=captured)
+        except Exception as exc:  # noqa: BLE001 - the verdict must survive
+            payload["log_capture_failure"] = f"{type(exc).__name__}: {exc}"
         self.write(name, payload)
         self.results[-1]["status"] = "FAIL"
 
@@ -1802,9 +1839,7 @@ class FaultMatrix:
         were held, so a sample taken after a fault window's end can be
         told from one taken before it.
         """
-        rows = (
-            state_in(REPEATER_A, "repeater", prefix).get("companion_messages") or []
-        )
+        rows = state_in(REPEATER_A, "repeater", prefix).get("companion_messages") or []
         return {"at": time.time(), "rows": rows}
 
     def stop_bridge_medre(self) -> dict:
@@ -1834,7 +1869,28 @@ class FaultMatrix:
         self.bridge_stop_evidence = verdict
         return verdict
 
-    def await_upstream_quiescence(self, stopped_at: float, timeout: float = 30.0) -> dict:
+    def observe_fault_clear(self, after: float, timeout: float = 15.0) -> float | None:
+        """Wait for the splice's own record of the fault clearing.
+
+        The fault file carries the window's deadline, but the splice
+        re-reads it for every chunk, so the fault can outlive the
+        planned end by the time of the next chunk.  The first frame the
+        splice forwarded after the replacement is the instant the fault
+        stopped applying ON THE WIRE, so that is the boundary the
+        recovery measures from.  A sampled wall-clock instant can sit
+        on either side of that event, which would put a valid reconnect
+        on the wrong side of the boundary.
+        """
+
+        def cleared() -> bool:
+            return observed_fault_clear(timestamped_logs(PROXY), after) is not None
+
+        self.wait_for(cleared, timeout, interval=0.5)
+        return observed_fault_clear(timestamped_logs(PROXY), after)
+
+    def await_upstream_quiescence(
+        self, stopped_at: float, timeout: float = 30.0
+    ) -> dict:
         """Wait for the splice to show the upstream went quiet after the stop.
 
         The final accounting reads the companion's queue after the
@@ -1845,10 +1901,11 @@ class FaultMatrix:
         drain's empty reply, and no message-bearing frame after the
         stop.
         """
+
         def quiescent() -> bool:
-            return upstream_quiescence_evidence(
-                timestamped_logs(PROXY), stopped_at
-            )["quiescent"]
+            return upstream_quiescence_evidence(timestamped_logs(PROXY), stopped_at)[
+                "quiescent"
+            ]
 
         self.wait_for(quiescent, timeout, interval=0.5)
         return upstream_quiescence_evidence(timestamped_logs(PROXY), stopped_at)
@@ -2443,8 +2500,17 @@ class FaultMatrix:
                     timeout=drain_bound_s,
                 ):
                     if expect_recovery:
-                        self.not_run(
-                            name, "the delayed link did not finish the traffic batch"
+                        # The batch was accepted and the delayed link
+                        # did not deliver it: a MEASURED shortfall, not a
+                        # case that never ran.
+                        self.measured_failure(
+                            name,
+                            "the delayed link did not finish the traffic batch",
+                            {
+                                "requested_messages": count,
+                                "peer_accepted_sends": send.get("accepted_count"),
+                                "probe": send,
+                            },
                         )
                         return
                     # The bounded fault's documented outcome does not
@@ -2552,6 +2618,18 @@ class FaultMatrix:
                 # store after its final writes. Keep the stopped container
                 # until the reader has used its exact image and volume.
                 freeze_at, stamped_medre_log, events = self.freeze_fault_medre(prefix)
+                # The final accounting compares MEDRE's store with the
+                # companion's queue AFTER the client stopped.  A fetch
+                # that was in flight at that instant can still make the
+                # companion pop a row: the row then vanishes from the
+                # companion's store without ever reaching MEDRE, and the
+                # accounting would count a loss that no recorded drop
+                # event explains.  The accounting is therefore only sound
+                # when the upstream side is provably quiet: the splice
+                # observed the client's connection close AND the final
+                # empty reply that completes the pop, and no
+                # message-bearing frame reached the companion afterwards.
+                quiescence = self.await_upstream_quiescence(freeze_at)
                 observation_end = self.companion_queue_snapshot("observation_end")
                 queue_snapshots.append(observation_end)
                 link_events = [
@@ -2625,8 +2703,33 @@ class FaultMatrix:
                     accounting_cross_check=cross_check,
                 )
                 failures.extend(selective_order_failures(link_events))
+                # The upstream side must be provably quiet before the
+                # accounting is trusted: without that proof a loss may be
+                # counted that no recorded drop event explains.
+                if not quiescence["quiescent"]:
+                    failures.append(
+                        "the companion was not provably quiet after the client "
+                        "stopped, so the final accounting cannot be trusted: "
+                        + str(quiescence["reason"])
+                    )
+                # A marker a recorded drop event names is an OBSERVED
+                # loss; a marker nothing explains is UNKNOWN.  The two
+                # are counted apart: an unknown loss is a failure, an
+                # observed one is the documented bound.
+                loss_split = classify_lost_markers(
+                    lost_messages,
+                    {marker for marker in frame_connections if marker is not None},
+                )
+                if loss_split["unknown_loss_count"]:
+                    failures.append(
+                        f"{loss_split['unknown_loss_count']} lost message(s) "
+                        "are explained by no recorded drop event, so they "
+                        "cannot be counted as the link's documented bound"
+                    )
                 connection_evidence = {
                     "client_stopped_at_epoch": freeze_at,
+                    "upstream_quiescence": quiescence,
+                    "loss_classification": loss_split,
                     "link_definition": (
                         "the splice forwards the handshake and the "
                         "liveness-probe (device-query) replies and swallows "
@@ -2937,8 +3040,22 @@ class FaultMatrix:
             # driver replaces the file - the effective clear is the
             # replacement instant, not the planned figure. The planned
             # deadline stays in the record for information.
+            #
+            # The CLEAR the recovery measures from is the splice's OWN
+            # record of it: the first frame it forwarded after the
+            # replacement is the instant the fault stopped applying on
+            # the wire.  A sampled wall-clock instant can sit on either
+            # side of that event, so a valid reconnect would land on the
+            # wrong side of the boundary.
+            observed_clear = self.observe_fault_clear(fault_cleared_at)
             clear_boundary = (
-                max(window_end, fault_cleared_at) if constructed_window else window_end
+                observed_clear
+                if observed_clear is not None
+                else (
+                    max(window_end, fault_cleared_at)
+                    if constructed_window
+                    else window_end
+                )
             )
             if constructed_window:
                 measured_window_s = clear_boundary - armed_at
@@ -2946,8 +3063,19 @@ class FaultMatrix:
             if not self.wait_for_drain(
                 prefix, mine, since=clear_boundary, expected=count
             ):
-                self.not_run(
-                    name, "did not observe recovery and an empty companion queue"
+                # The batch was accepted and the window elapsed, so the
+                # recovery that did not arrive is a MEASURED outcome: it
+                # is a failure with the captured logs, not a case that
+                # never ran.
+                self.measured_failure(
+                    name,
+                    "did not observe recovery and an empty companion queue",
+                    {
+                        "requested_messages": count,
+                        "peer_accepted_sends": send.get("accepted_count"),
+                        "window_seconds": measured_window_s,
+                        "probe": send,
+                    },
                 )
                 return
             log = timestamped_logs(MEDRE_FAULT)
@@ -3024,7 +3152,22 @@ class FaultMatrix:
                             window_seconds if constructed_window else None
                         ),
                         "fault_cleared_at": time.strftime(
-                            "%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(fault_cleared_at)
+                            "2026-%m-%dT%H:%M:%S+00:00", time.gmtime(fault_cleared_at)
+                        ),
+                        "observed_fault_clear_at": (
+                            time.strftime(
+                                "%Y-%m-%dT%H:%M:%S+00:00",
+                                time.gmtime(observed_clear),
+                            )
+                            if observed_clear is not None
+                            else None
+                        ),
+                        "clear_boundary_source": (
+                            "the splice's own record of the first frame it "
+                            "forwarded after the fault was replaced"
+                            if observed_clear is not None
+                            else "the planned window end; the splice recorded "
+                            "no frame after the replacement"
                         ),
                         "planned_window_end_at": time.strftime(
                             "%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(window_end)
@@ -3225,15 +3368,32 @@ class FaultMatrix:
             # The rest of the backlog queues while the fault holds.
             send = sender.collect(timeout=600)
             self.record_peer_pacing(send)
-            if time.time() < window_end:
-                time.sleep(window_end - time.time())
+            # The companion's OWN queue rows are sampled while the stall
+            # holds: the repeater deletes a row as soon as the client
+            # takes it, so the evidence that the companion HELD the
+            # backlog exists only while the drain is stalled.  A peer's
+            # send initiation proves nothing about the companion's queue.
+            queue_samples: list[dict] = []
+            while time.time() < window_end:
+                queue_samples.append(self.companion_queue_sample(prefix))
+                time.sleep(min(2.0, max(0.0, window_end - time.time())))
             write_fault(state_dir / "fault.json", {})
             mine = sent_markers(send)
             if not self.wait_for_drain(
                 prefix, mine, since=window_end, expected=count - 1
             ):
-                self.not_run(
-                    name, "did not observe the interrupted backlog drain finish"
+                # The backlog was accepted and the window elapsed, so the
+                # drain that did not finish is a MEASURED outcome: a
+                # failure with the captured logs.
+                self.measured_failure(
+                    name,
+                    "did not observe the interrupted backlog drain finish",
+                    {
+                        "requested_messages": count,
+                        "peer_accepted_sends": send.get("accepted_count"),
+                        "window_seconds": window_seconds,
+                        "probe": send,
+                    },
                 )
                 return
             log = timestamped_logs(MEDRE_FAULT)
@@ -3268,26 +3428,13 @@ class FaultMatrix:
             successes_while_armed = 0
             retired_during_window = False
             reconnected_after_window = False
-            deliveries_after_window = [
-                stamp
-                for event in events
-                if nonce_marker(json.dumps(event, sort_keys=True)) in mine
-                and (stamp := wall_timestamp(event.get("created_at"))) is not None
-                and stamp >= window_end
-            ]
-            # The backlog-progress sets: markers whose send initiation
-            # happened before the window's end were queued while the
-            # stall held (the interrupted drain's backlog); a delivery
-            # after the window's end of one of THOSE markers is the drain
-            # resuming, while a post-window delivery of a marker sent
-            # after the window could be a late send instead.
-            queued_before_window_end = {
-                marker
-                for entry in send["sends"]
-                if (initiated := wall_timestamp(entry.get("started_at"))) is not None
-                and initiated <= window_end
-                and (marker := nonce_marker(entry.get("nonce") or "")) is not None
-            }
+            # The backlog-progress sets: the interrupted drain's backlog is
+            # what the companion DEMONSTRABLY HELD - its own queue rows,
+            # sampled while the stall held.  A send that started before the
+            # window's end but reached the companion after it was never
+            # queued during the fault, so a post-window delivery of it is
+            # a late send and not the drain resuming.
+            proven_backlog = proven_backlog_markers(queue_samples, window_end, mine)
             delivered_after_window = {
                 marker
                 for event in events
@@ -3295,11 +3442,13 @@ class FaultMatrix:
                 and (stamp := wall_timestamp(event.get("created_at"))) is not None
                 and stamp >= window_end
             }
-            resume_seconds = (
-                min(deliveries_after_window) - window_end
-                if deliveries_after_window
-                else None
+            # The recovery is measured from the FIRST delivery of one of
+            # those proven backlog markers, not from the first delivery of
+            # anything at all.
+            resume_seconds = first_backlog_delivery_seconds(
+                events, proven_backlog, window_end
             )
+            resumed_backlog = proven_backlog & delivered_after_window
             for line in log.splitlines():
                 stamp = line_time(line)
                 if stamp is None:
@@ -3322,11 +3471,17 @@ class FaultMatrix:
                 retired_during_window=retired_during_window,
                 reconnected_after_window=reconnected_after_window,
                 resume_seconds_after_window=resume_seconds,
-                queued_before_window_end_markers=queued_before_window_end,
+                queued_before_window_end_markers=proven_backlog,
                 delivered_after_window_markers=delivered_after_window,
             )
             if delivered_before_arm >= accepted:
                 failures.append("the backlog was exhausted when the stall was armed")
+            if accepted > 0 and not proven_backlog:
+                failures.append(
+                    "the companion's own queue rows showed no backlog marker "
+                    "while the stall held, so the interrupted drain's backlog "
+                    "was never proven and the recovery cannot be measured"
+                )
             self.capture_case_logs(name)
             self.write(
                 name,
@@ -3379,15 +3534,16 @@ class FaultMatrix:
                     "retired_during_window": retired_during_window,
                     "resume_seconds_after_window": resume_seconds,
                     "backlog_progress": {
-                        "queued_before_window_end": len(queued_before_window_end),
+                        "proven_backlog_markers": len(proven_backlog),
+                        "queue_samples": len(queue_samples),
                         "delivered_after_window": len(delivered_after_window),
-                        "resumed_backlog_markers": len(
-                            queued_before_window_end & delivered_after_window
-                        ),
+                        "resumed_backlog_markers": len(resumed_backlog),
                         "note": (
-                            "a resumed backlog marker is one whose send "
-                            "initiation happened before the window's end and "
-                            "whose delivery was recorded after it: the "
+                            "the interrupted drain's backlog is what the "
+                            "companion demonstrably held - its own queue "
+                            "rows, sampled while the stall held; a resumed "
+                            "backlog marker is one of those whose delivery "
+                            "was recorded after the window's end: the "
                             "interrupted drain's own progress, not a late send"
                         ),
                     },
@@ -3462,6 +3618,23 @@ class FaultMatrix:
                 return
             armed_at = time.time()
             window_end = armed_at + window_seconds
+            # The PARKED connection is recorded BEFORE the window is
+            # armed, from the splice's own connection records.  Inferring
+            # it from the close events afterwards would let a reconnect
+            # inside the window look like the established link, so the
+            # case refuses to judge when no parked connection can be
+            # identified.
+            established = established_connection_before_arm(
+                timestamped_logs(PROXY), armed_at
+            )
+            if established is None:
+                self.not_run(
+                    name,
+                    "the connection the client was parked on could not be "
+                    "identified before the fault was armed, so the close "
+                    "window cannot be attributed",
+                )
+                return
             fault_path = state_dir / "fault.json"
             write_fault(
                 fault_path,
@@ -3482,7 +3655,18 @@ class FaultMatrix:
                 RECOVERY_DRAIN_BOUND_S,
                 interval=0.5,
             ):
-                self.not_run(name, "did not observe a reconnect after the fault window")
+                # The window elapsed and the reconnect that the case
+                # claims never arrived: a MEASURED outcome, recorded as a
+                # failure with the captured logs.
+                self.measured_failure(
+                    name,
+                    "did not observe a reconnect after the fault window",
+                    {
+                        "requested_messages": count,
+                        "window_seconds": window_seconds,
+                        "parked_connection": established,
+                    },
+                )
                 return
             send = self.peer_send(count, prefix)
             mine = sent_markers(send)
@@ -3513,14 +3697,28 @@ class FaultMatrix:
                 since=last_initiation if last_initiation is not None else last_send,
                 expected=count,
             ):
-                self.not_run(
-                    name, "the replacement connection did not drain the traffic batch"
+                # The batch was accepted and the replacement connection
+                # did not drain it: a MEASURED shortfall, recorded as a
+                # failure with the captured logs.
+                self.measured_failure(
+                    name,
+                    "the replacement connection did not drain the traffic batch",
+                    {
+                        "requested_messages": count,
+                        "peer_accepted_sends": send.get("accepted_count"),
+                        "window_seconds": window_seconds,
+                        "parked_connection": established,
+                        "probe": send,
+                    },
                 )
                 return
             log = timestamped_logs(MEDRE_FAULT)
             churn = count_reconnects(log)
             close_evidence = close_window_evidence(
-                timestamped_logs(PROXY), armed_at, window_end
+                timestamped_logs(PROXY),
+                armed_at,
+                window_end,
+                established_connection=established,
             )
             events = (
                 state_in(MEDRE_FAULT, "medre", prefix).get("canonical_events") or []
@@ -3629,6 +3827,10 @@ class FaultMatrix:
                         "established_connection": close_evidence[
                             "established_connection"
                         ],
+                        "established_connection_source": close_evidence[
+                            "established_connection_source"
+                        ],
+                        "established_connection_recorded_before_the_arm": (established),
                         "in_flight_close_on_established": (
                             close_evidence["in_flight_close_on_established"]
                         ),
@@ -3706,6 +3908,21 @@ class FaultMatrix:
             armed_at = time.time()
             state_dir = LAB_ROOT / "lab/state/openhop-fault"
             fault_path = state_dir / "fault.json"
+            # The PARKED connection is recorded BEFORE the blackhole is
+            # armed, from the splice's own connection records, so the
+            # retry evidence can name the link that was cut and the case
+            # refuses to judge when it cannot be identified.
+            established = established_connection_before_arm(
+                timestamped_logs(PROXY), armed_at
+            )
+            if established is None:
+                self.not_run(
+                    name,
+                    "the connection the client was parked on could not be "
+                    "identified before the blackhole was armed, so the retry "
+                    "cannot be attributed",
+                )
+                return
             write_fault(
                 fault_path,
                 {
@@ -3748,13 +3965,50 @@ class FaultMatrix:
             ):
                 self.not_run(name, "no reconnect attempt was seen while the fault held")
                 return
+
+            # The blackhole stays ARMED until the splice itself discarded
+            # a retry handshake.  A client-side "reconnect attempt" line
+            # proves only that the client tried; the wire evidence is a
+            # further connection the splice opened and whose frames it
+            # dropped.  Clearing the fault before that evidence arrives
+            # would let the retry succeed on a link the fault never
+            # touched.
+            def retry_discarded_by_the_splice() -> bool:
+                return bool(
+                    blackholed_retry_connections(
+                        timestamped_logs(PROXY), armed_at, established
+                    )
+                )
+
+            if not self.wait_for(
+                retry_discarded_by_the_splice, RECOVERY_DRAIN_BOUND_S, interval=0.5
+            ):
+                self.not_run(
+                    name,
+                    "no retry handshake was discarded by the splice while the "
+                    "blackhole held, so the retry is not wire evidence",
+                )
+                return
+            retries = blackholed_retry_connections(
+                timestamped_logs(PROXY), armed_at, established
+            )
             cleared_at = time.time()
             write_fault(state_dir / "fault.json", {})
             if not self.wait_for_drain(
                 prefix, sent_markers(send), since=cleared_at, expected=3
             ):
-                self.not_run(
-                    name, "did not observe the blackholed batch drain after restoration"
+                # The batch was accepted and the link was restored, so
+                # the drain that did not finish is a MEASURED outcome.
+                self.measured_failure(
+                    name,
+                    "did not observe the blackholed batch drain after restoration",
+                    {
+                        "requested_messages": 3,
+                        "peer_accepted_sends": send.get("accepted_count"),
+                        "parked_connection": established,
+                        "discarded_retry_handshakes": retries,
+                        "probe": send,
+                    },
                 )
                 return
             log = timestamped_logs(MEDRE_FAULT)
@@ -3810,6 +4064,18 @@ class FaultMatrix:
                 delivered_distinct=distinct,
                 reconnect_seconds_after_restore=reconnect_seconds,
             )
+            # The surviving link's recovery must be attributable to ONE
+            # connection: the splice's own record of the connection that
+            # carried the traffic forward after the fault was cleared.  A
+            # recovery nobody can name is not a proven recovery.
+            recovery = recovery_connection_attribution(
+                timestamped_logs(PROXY), cleared_at
+            )
+            if not recovery["attributed"]:
+                failures.append(
+                    "the recovery after the blackhole cleared could not be "
+                    "attributed to a connection: " + str(recovery["reason"])
+                )
             self.capture_case_logs(name)
             self.write(
                 name,
@@ -3836,6 +4102,9 @@ class FaultMatrix:
                     ),
                     "requested_messages": 3,
                     "peer_accepted_sends": send.get("accepted_count"),
+                    "parked_connection": established,
+                    "discarded_retry_handshakes": retries,
+                    "recovery_attribution": recovery,
                     "reconnect_churn": churn,
                     "retire_seconds_after_arm": retire_seconds,
                     "reconnect_attempts_while_armed": attempts_while_armed,
