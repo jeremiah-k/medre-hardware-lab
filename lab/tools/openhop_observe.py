@@ -21,9 +21,20 @@ def log_time(line: str) -> float | None:
 
 
 def empty_reply_after(log: str, since: float) -> bool:
-    """Observe NO_MORE_MSGS on the latest connection with no newer fetch."""
+    """Observe NO_MORE_MSGS on the latest connection with no newer fetch.
+
+    The empty reply must answer the LATEST fetch the client made on
+    that connection: a reply to an EARLIER fetch can arrive after a
+    newer one was sent, and it then says nothing about the state of
+    the newer fetch.  The connection therefore counts the fetches it
+    made and the replies that answered them, and the queue reads empty
+    only when every fetch was answered and the LAST answer was the
+    empty reply.
+    """
     connection = 0
-    empty = False
+    pending = 0
+    last_answer_empty = False
+    last_empty_at: float | None = None
     for line in log.splitlines():
         _, separator, message = line.partition(" ")
         if not separator or not message.startswith("{"):
@@ -41,22 +52,43 @@ def empty_reply_after(log: str, since: float) -> bool:
         if type(number) is not int or number < connection:
             continue
         if number > connection:
+            # A new connection starts from an unknown queue state.
             connection = number
-            empty = False
-        if frame.get("event") == "c2s_frame" and frame.get("command") == "0x0a":
-            empty = False
-        elif (
-            frame.get("event") == "frame_forwarded"
-            and frame.get("packet_type") == "0x0a"
-        ):
-            empty = at >= since
-        elif frame.get("event") in {
+            pending = 0
+            last_answer_empty = False
+            last_empty_at = None
+        event = frame.get("event")
+        if event == "c2s_frame" and frame.get("command") == "0x0a":
+            # The client's fetch: it is answered by the next reply.
+            pending += 1
+            last_answer_empty = False
+        elif event == "frame_forwarded" and frame.get("packet_type") in {
+            "0x0a",
+            "0x07",
+            "0x08",
+            "0x10",
+            "0x11",
+        }:
+            pending = max(0, pending - 1)
+            if frame.get("packet_type") == "0x0a":
+                last_answer_empty = True
+                last_empty_at = at
+            else:
+                last_answer_empty = False
+        elif event in {
             "closed_by_fault",
             "closed_by_fault_window",
             "connection_close",
         }:
-            empty = False
-    return empty
+            pending = 0
+            last_answer_empty = False
+            last_empty_at = None
+    return (
+        pending == 0
+        and last_answer_empty
+        and last_empty_at is not None
+        and last_empty_at >= since
+    )
 
 
 def reconnect_after(log: str, since: float) -> bool:
@@ -124,8 +156,23 @@ def bridge_adapters_ready(log: str) -> bool:
                 meshcore = False
             elif "connected=True)" in line or "reconnected successfully" in line:
                 meshcore = True
-        if "MeshtasticSession radio-c " in line:
-            if "connection lost" in line or "reconnect attempt" in line:
+        if "MeshtasticSession radio-c" in line:
+            # Any transition that ENDS the radio session invalidates the
+            # ready flag, not only the two wordings that were known when
+            # this helper was written: a radio adapter that drops without
+            # one of them would otherwise leave a stale ready flag and
+            # let the proof proceed without a live radio link.
+            if any(
+                word in line
+                for word in (
+                    "connection lost",
+                    "reconnect attempt",
+                    "SDK disconnected",
+                    "retiring connection",
+                    "connected=False",
+                    "closed",
+                )
+            ):
                 meshtastic = False
             elif any(
                 word in line
