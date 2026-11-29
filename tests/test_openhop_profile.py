@@ -293,3 +293,41 @@ def test_stale_openhop_preparation_stops_before_docker(tmp_path, script, flags):
     assert result.returncode == 1
     assert "Prepared sources differ from sources.lock.json" in result.stderr
     assert not (tmp_path / "docker-called").exists()
+
+
+def _evidence_fence_fires(mode: str) -> bool:
+    """Whether the lifecycle script's mode fence refuses this mode string.
+
+    The fence's predicate is read from the script itself so the test
+    follows the live gate instead of a copy of it.  The mode string that
+    ``stat -c '%a'`` prints is octal digits, so the predicate must read
+    it base 8: a private 0700 directory passes, and a mode whose group
+    or other bits hold any permission refuses.
+    """
+    script = (ROOT / "lab" / "openhop" / "lifecycle_check.sh").read_text()
+    fence = next(
+        line.strip()
+        for line in script.splitlines()
+        if "EVIDENCE_MODE" in line and "0077" in line
+    )
+    assert fence.startswith("if ((") and fence.endswith(")); then")
+    predicate = fence.removeprefix("if ").removesuffix("; then").replace(
+        "${EVIDENCE_MODE}", mode
+    )
+    result = subprocess.run(
+        ["bash", "-c", predicate],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode == 0
+
+
+@pytest.mark.parametrize("mode", ["700", "600"])
+def test_evidence_fence_accepts_private_modes(mode):
+    assert not _evidence_fence_fires(mode)
+
+
+@pytest.mark.parametrize("mode", ["640", "644", "755", "775"])
+def test_evidence_fence_refuses_shared_modes(mode):
+    assert _evidence_fence_fires(mode)
