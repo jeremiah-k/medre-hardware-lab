@@ -85,15 +85,33 @@ def test_only_a_complete_withheld_marker_on_the_opened_connection_counts():
     ) == ["p4c5-0-abcdef"]
 
 
-def test_withheld_marker_on_closed_link_is_not_outstanding_at_kill():
+def test_a_withheld_marker_survives_the_connection_closing_afterwards():
+    """The record of the withhold is the evidence, not the connection's
+    lifetime at the end of the window: the kill that ends the held state
+    closes the stalled connection, and so does the client's own designed
+    retirement of a stalled link (unanswered probes).  Neither event
+    un-withholds the frame."""
     opened = '2026-01-01T00:00:01Z {"event":"request_stall_opened","connection":1}'
     held = '2026-01-01T00:00:02Z {"event":"request_stall_frame_withheld","connection":1,"packet_type":"0x08","marker":"p4c5-0-abcdef"}'
     closed = '2026-01-01T00:00:03Z {"event":"connection_close","connection":1}'
+    assert withheld_markers(
+        "\n".join((opened, held, closed)),
+        armed_at=log_time(opened),
+        killed_at=log_time(closed),
+    ) == ["p4c5-0-abcdef"]
+
+
+def test_a_frame_withheld_after_the_connection_closed_is_not_evidence():
+    """A withhold only counts while the stall is still open on its
+    connection at the moment of the withhold."""
+    opened = '2026-01-01T00:00:01Z {"event":"request_stall_opened","connection":1}'
+    closed = '2026-01-01T00:00:02Z {"event":"connection_close","connection":1}'
+    held = '2026-01-01T00:00:03Z {"event":"request_stall_frame_withheld","connection":1,"packet_type":"0x08","marker":"p4c5-0-abcdef"}'
     assert (
         withheld_markers(
-            "\n".join((opened, held, closed)),
+            "\n".join((opened, closed, held)),
             armed_at=log_time(opened),
-            killed_at=log_time(closed),
+            killed_at=log_time(held),
         )
         == []
     )
