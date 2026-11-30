@@ -17,6 +17,7 @@ from urllib.parse import quote
 
 import aiohttp
 import yaml
+from medre.config.adapters.matrix_credentials import write_credentials_json
 from medre.config.env import apply_env_overrides
 from medre.config.loader import load_config
 from medre.runtime.builder import RuntimeBuilder
@@ -172,8 +173,7 @@ async def qualify(session, base, secret, evidence, name, fixture):
     config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
     values = {
         "MEDRE_HOME": str(state),
-        "MEDRE_ADAPTER__MATRIX_BRIDGE__ACCESS_TOKEN": bot["access_token"],
-        "MEDRE_ADAPTER__MATRIX_BRIDGE__DEVICE_ID": bot["device_id"],
+        "XDG_CONFIG_HOME": str(state / "config"),
         f"MEDRE_ADAPTER__{name.upper()}_BRIDGE__BOT_TOKEN": fixture.token,
     }
 
@@ -205,6 +205,14 @@ async def qualify(session, base, secret, evidence, name, fixture):
         key: value for key, value in os.environ.items() if not key.startswith("MEDRE_")
     }
     with patch.dict(os.environ, campaign_env | values, clear=True):
+        write_credentials_json(
+            {
+                "homeserver": base,
+                "user_id": bot["user_id"],
+                "access_token": bot["access_token"],
+                "device_id": bot["device_id"],
+            }
+        )
         loaded, _, paths = load_config(config_path)
         loaded = apply_env_overrides(loaded, paths)
         app = RuntimeBuilder(loaded, paths).build()
