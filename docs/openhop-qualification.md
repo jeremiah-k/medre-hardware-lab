@@ -33,8 +33,8 @@ adapters instead, so the openHop profile carries its **own** image anchor
 (`lab/medre-openhop/Dockerfile`). The medre and meshtastic source pins
 are shared with the default rig — both profiles' entries move together
 with the grouped medre family update — while the openHop core and
-repeater pins are qualification pins that move only with a
-requalification round.
+repeater pins point to the forks that publish these qualification revisions.
+Move them together after qualifying the next companion candidate.
 
 ### Pins (`sources.lock.json`)
 
