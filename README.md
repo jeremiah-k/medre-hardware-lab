@@ -16,6 +16,7 @@ continue to own routing, rendering, encoding and transport behavior.
 | Docker `normal`  | MEDRE/MMRelay shared-room interop, virtual Meshtastic, LXMF counterpart | Same, plus exact source locks                                                    |
 | Docker `stress`  | Deliberate shared-mesh loop topology                                    | Same; a separate diagnostic profile                                              |
 | Docker `openhop` | MEDRE ⇄ openHop protocol handshake, adapter lifecycle and reconnect     | Same; opt-in, hardware-free; [openHop guide](docs/openhop-qualification.md)      |
+| openHop packet and bridge checks | Virtual packet transfer, MEDRE routing, backlog, ordering, and fault recovery | Docker and exact source locks; [packet path](docs/openhop-radio-qualification.md) and [bridge checks](docs/openhop-bridge-qualification.md) |
 | Native services  | Chatmail and SimpleX recipient-side publication campaigns               | Dedicated accounts/profiles; [campaign guide](docs/service-qualification.md)     |
 | Hardware         | Two-way ordinary-text routing between two physical transport pairs      | Linux, Python 3.12+, two boards per selected transport                           |
 | Mixed            | Docker relay with an explicitly mapped physical serial radio            | [Generic serial overlay](examples/hybrid/README.md); live qualification required |

@@ -259,26 +259,20 @@ companion identity survives); `lab/reset.sh` wipes them.
 
 ---
 
-## 7. Phase 3 notes (documented, NOT enabled)
+## 7. Packet and bridge qualification
 
-Phase 3 (virtual packet path) needs two more switches. They are
-**documented in `lab/config/openhop-repeater.yaml`** and deliberately
-**not** flipped here, because Phase 2 must not be able to transmit:
+The lifecycle profile keeps radio transmission disabled. To exercise virtual
+packet delivery, run the [virtual radio profile](openhop-radio-qualification.md).
+Use the [bridge profile](openhop-bridge-qualification.md) to check MEDRE routes,
+backlog, ordering, and recovery under faults. The unattended qualification
+runner sequences these profiles and preserves the result of each stage:
 
-1. `repeater.mode: "no_tx"` → `"forward"` — `no_tx` turns **all** TX off.
-2. `mesh.unscoped_flood_allow` / `mesh.global_flood_allow`: `false` →
-   `true` — unscoped flooding is denied in this template.
+```sh
+uv run --no-sync python lab/tools/openhop_qualify.py --evidence-dir .local/campaigns/openhop/qualification-01
+```
 
-The MEDRE side has its own switch: the `openhop-companion` route in
-`lab/config/medre-openhop.yaml` is `enabled: false`.
-
-**Phase 3 must provision its own test channel** (a non-zero index with the
-lab's channel secret). Channel 0 is the repeater's auto-provisioned
-default public channel, not the lab's test channel.
-
-There is **no virtual RF transport in openHop** (`NullRadio.send` raises,
-`WsRadio.send` fails, `TCPLoRaRadio` is a client of a real modem), so
-Phase 3 needs a lab-owned modem-protocol relay at that boundary.
+Fetch the locked sources before running and choose a fresh evidence path. Use
+`--skip-build` only when the existing images match the selected inputs.
 
 ---
 
