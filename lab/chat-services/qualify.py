@@ -11,6 +11,7 @@ import subprocess
 import sys
 import zipfile
 from importlib.metadata import distribution
+from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import quote
@@ -43,6 +44,14 @@ def installed_selection(wheels):
             raise ValueError(
                 f"install the selected {provider} wheel in the campaign environment"
             )
+        module = find_spec(f"medre.adapters.{provider}.adapter")
+        installed = Path(dist.locate_file(f"medre/adapters/{provider}/adapter.py"))
+        if (
+            module is None
+            or module.origin is None
+            or Path(module.origin).resolve() != installed.resolve()
+        ):
+            raise ValueError(f"{provider} imports must resolve to the installed wheel")
         records[name] = {"version": dist.version, "wheel_sha256": digest}
         names.add(PROVIDERS[provider][0])
     for name in sorted(names):
@@ -362,7 +371,9 @@ def main():
     }
     try:
         if not __debug__:
-            raise RuntimeError("qualification requires assertions; disable Python optimization")
+            raise RuntimeError(
+                "qualification requires assertions; disable Python optimization"
+            )
         document["packages"] = installed_selection(wheels)
         asyncio.run(
             qualify_selection(
