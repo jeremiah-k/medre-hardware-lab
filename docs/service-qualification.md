@@ -1,9 +1,13 @@
-# Chatmail and SimpleX qualification
+# Native service qualification
 
 Run campaigns from this lab checkout. The adapter repositories own the native
 protocol harnesses and evidence contracts; use exact provider/core checkouts
 under `sources/qualification/` rather than copying those implementations here.
 Docker interop and hardware results do not qualify these service transports.
+
+For installed Discord and Telegram wheels, use the
+[chat service campaign](chat-service-qualification.md). It includes local
+Synapse routes and the separate live-provider gate.
 
 ## Prepare a source pair and environment
 
