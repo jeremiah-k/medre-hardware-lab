@@ -32,16 +32,16 @@ for the entire invocation.
 ```sh
 docker pull matrixdotorg/synapse@sha256:673b4223c81a7634fd07d832b939a58f97081cfdaae7cdd2d1664cdcf7611b62
 MEDRE_CHAT_QUALIFICATION_PYTHON="$PYTHON" lab/chat-services/qualify.sh \
-  --discord-wheel "$DISCORD_WHEEL" --telegram-wheel "$TELEGRAM_WHEEL"
+  --discord-wheel "$DISCORD_WHEEL"
 ```
 
-Pass one wheel flag to run only that adapter. Do not run with `python -O`
-or `PYTHONOPTIMIZE`: the runner refuses optimized execution and writes a
-failed verdict rather than silently disabling qualification assertions. The runner compares each
-wheel's SHA-256 with the installed distribution's direct-install metadata.
-It records those hashes, installed package versions, the lab revision, runner hashes and
-Synapse image ID. Set `MEDRE_CHAT_SYNAPSE_IMAGE` to select a different local
-image for a separate qualification.
+Use `--telegram-wheel "$TELEGRAM_WHEEL"` for Telegram, or pass both flags
+to qualify both wheels. The runner verifies each wheel's SHA-256 against
+its installed distribution metadata and records those hashes, package
+versions, the lab revision, runner hashes, and the Synapse image ID.
+It records a failed verdict if Python optimization disables assertions.
+Set `MEDRE_CHAT_SYNAPSE_IMAGE` to select a different local image for a
+separate qualification.
 
 ## Read the result
 
