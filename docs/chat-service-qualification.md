@@ -46,8 +46,8 @@ Each adapter exchanges one message in both directions with an independent
 Matrix account. The campaign checks the native handoff receipt, filters an
 unlisted channel or topic, then restarts MEDRE against the same SQLite store
 and verifies deduplication and fresh delivery. The support bundle is scanned
-for the test credentials. Discord exercises one SDK retry after an HTTP 503
-with the same nonce. Telegram verifies offsets for the delivered and
+for the test credentials. Discord exercises one adapter-managed retry after
+an HTTP 503 with the same nonce. Telegram verifies offsets for the delivered and
 deliberately filtered updates and the exact destination topic.
 
 The command prints a private directory under
