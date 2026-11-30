@@ -19,9 +19,10 @@ install -d -m 700 "$CAMPAIGN"
 python3.12 -m venv "$CAMPAIGN/venv"
 PYTHON="$CAMPAIGN/venv/bin/python"
 
-# Use the selected wheel paths in these variables.
-"$PYTHON" -m pip install "medre==0.3.0" "medre-adapter-matrix==0.3.0" \
-  "$DISCORD_WHEEL" "$TELEGRAM_WHEEL"
+# Install the core and Matrix adapter, then each selected candidate wheel.
+"$PYTHON" -m pip install "medre==0.3.0" "medre-adapter-matrix==0.3.0"
+if [ -n "${DISCORD_WHEEL:-}" ]; then "$PYTHON" -m pip install "$DISCORD_WHEEL"; fi
+if [ -n "${TELEGRAM_WHEEL:-}" ]; then "$PYTHON" -m pip install "$TELEGRAM_WHEEL"; fi
 "$PYTHON" -m pip check
 ```
 
@@ -34,7 +35,9 @@ MEDRE_CHAT_QUALIFICATION_PYTHON="$PYTHON" lab/chat-services/qualify.sh \
   --discord-wheel "$DISCORD_WHEEL" --telegram-wheel "$TELEGRAM_WHEEL"
 ```
 
-Pass one wheel flag to run only that adapter. The runner compares each
+Pass one wheel flag to run only that adapter. Do not run with `python -O`
+or `PYTHONOPTIMIZE`: the runner refuses optimized execution and writes a
+failed verdict rather than silently disabling qualification assertions. The runner compares each
 wheel's SHA-256 with the installed distribution's direct-install metadata.
 It records those hashes, installed package versions, the lab revision, runner hashes and
 Synapse image ID. Set `MEDRE_CHAT_SYNAPSE_IMAGE` to select a different local

@@ -356,11 +356,14 @@ def main():
             for name in ("qualify.sh", "qualify.py", "wire_boundaries.py")
         },
         "image_id": args.image_id,
-        "packages": installed_selection(wheels),
+        "packages": {},
         "cases": {name: {"verdict": "not_run"} for name in wheels},
         "verdict": "failed",
     }
     try:
+        if not __debug__:
+            raise RuntimeError("qualification requires assertions; disable Python optimization")
+        document["packages"] = installed_selection(wheels)
         asyncio.run(
             qualify_selection(
                 f"http://127.0.0.1:{args.matrix_port}",
