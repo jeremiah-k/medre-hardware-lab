@@ -10,7 +10,7 @@
 # Idempotent: safe to re-run; existing state (credentials, rooms, volumes) is
 # reused. Use lab/reset.sh for a clean slate.
 #
-# Usage: lab/up.sh [--reset] [--skip-build] [--skip-smoke] [--with-medre] [--normal]
+# Usage: lab/up.sh [--reset] [--skip-build] [--skip-smoke] [--with-medre] [--normal] [--openhop] [--openhop-radio] [--websocket]
 # =============================================================================
 set -euo pipefail
 
@@ -66,6 +66,7 @@ WITH_MEDRE=0
 WITH_NORMAL=0
 WITH_OPENHOP=0
 WITH_OPENHOP_RADIO=0
+WITH_WEBSOCKET=0
 FLAGS=()
 for arg in "$@"; do
 	FLAGS+=("${arg}")
@@ -77,9 +78,10 @@ for arg in "$@"; do
 	--normal) WITH_NORMAL=1 ;;
 	--openhop) WITH_OPENHOP=1 ;;
 	--openhop-radio) WITH_OPENHOP_RADIO=1 ;;
+	--websocket) WITH_WEBSOCKET=1 ;;
 	*)
 		echo "Unknown option: ${arg}" >&2
-		echo "Usage: lab/up.sh [--reset] [--skip-build] [--skip-smoke] [--with-medre] [--normal] [--openhop] [--openhop-radio]" >&2
+		echo "Usage: lab/up.sh [--reset] [--skip-build] [--skip-smoke] [--with-medre] [--normal] [--openhop] [--openhop-radio] [--websocket]" >&2
 		exit 2
 		;;
 	esac
@@ -107,6 +109,17 @@ fi
 # a rig with any other profile.
 if ((WITH_OPENHOP_RADIO)) && ((WITH_OPENHOP || WITH_MEDRE || WITH_NORMAL)); then
 	echo "ERROR: --openhop-radio is mutually exclusive with --openhop, --with-medre and --normal" >&2
+	exit 2
+fi
+
+# The WebSocket qualification rig is STANDALONE: its meshtasticd node is
+# dedicated to the qualification client (the radio's WebSocket endpoint
+# serves ONE client and evicts with 4001), and it needs no Matrix rig at
+# all. Sharing a bring-up with another topology would blur which client
+# owns the slot.
+if ((WITH_WEBSOCKET)) &&
+	((WITH_OPENHOP_RADIO || WITH_OPENHOP || WITH_MEDRE || WITH_NORMAL)); then
+	echo "ERROR: --websocket is mutually exclusive with --openhop-radio, --openhop, --with-medre and --normal" >&2
 	exit 2
 fi
 
@@ -193,6 +206,8 @@ write_last_bringup_record() {
 		topology="openhop"
 	elif ((WITH_OPENHOP_RADIO)); then
 		topology="openhop-radio"
+	elif ((WITH_WEBSOCKET)); then
+		topology="websocket"
 	fi
 	log "Recording lab/state/last-bringup.json (topology ${topology})"
 	local -a record_args=()
@@ -297,6 +312,8 @@ RELAYS=(a b)
 if ((SKIP_BUILD)); then
 	if ((WITH_OPENHOP_RADIO)); then
 		images=(medre-lab/openhop-radio-relay:latest medre-lab/openhop-repeater:latest medre-lab/medre-openhop-dev:latest)
+	elif ((WITH_WEBSOCKET)); then
+		images=(medre-lab/meshtasticd-lab:latest medre-lab/ws-tls-front:latest medre-lab/lab-tools:latest)
 	elif ((WITH_OPENHOP)); then
 		images=(medre-lab/meshtasticd-lab:latest medre-lab/openhop-repeater:latest medre-lab/medre-openhop-dev:latest)
 	else
@@ -452,6 +469,7 @@ docker compose --profile openhop stop medre-openhop openhop-repeater openhop-mes
 docker compose --profile openhop-bridge stop openhop-mesh-c-peer >/dev/null
 docker compose --profile openhop-bridge --profile openhop-fault stop openhop-fault-proxy >/dev/null
 docker compose --profile openhop-radio stop openhop-repeater-a openhop-repeater-b openhop-radio-relay >/dev/null
+docker compose --profile websocket stop meshtasticd-ws meshtasticd-ws-peer ws-tls-front >/dev/null
 docker compose --profile medre stop medre-relay >/dev/null
 docker compose --profile medre stop meshtasticd-a-medre meshtasticd-b-medre >/dev/null
 docker compose --profile normal stop medre-normal >/dev/null
@@ -616,6 +634,71 @@ EOF
   Logs:         ${LOG_DIR}/openhop-radio-*-${TS}.log
   Packet proof: lab/openhop-radio/packet_proof.sh
   Teardown:     lab/down.sh
+EOF
+	write_last_bringup_record
+	exit 0
+fi
+
+# --- WebSocket PHONEAPI qualification profile (OPT-IN, standalone) -----------
+# A hardware-free rig for the Meshtastic WebSocket PhoneAPI transport
+# (mtjk WebSocketInterface): the dedicated meshtasticd-ws node (Webserver
+# section enabled; see lab/config/meshtasticd-ws.yaml), its peer node (the
+# injection/witness surface on the same sim meshnet), and the lab-CA TLS
+# front the wss:// clients verify against. The rig needs no Synapse and no
+# relays, and the node's single WebSocket slot belongs to the scenario
+# client alone.
+#
+# The node's PhoneAPI WebSocket route needs firmware containing the
+# WebSocket PhoneAPI (meshtastic/firmware PR #12413); on the committed
+# daily digest the services come up and the scenarios SKIP naming that
+# requirement, so the rig proves its wiring either way.
+if ((WITH_WEBSOCKET)); then
+	COMPOSE=(docker compose --profile websocket)
+
+	# --- Build -------------------------------------------------------------
+	if ((! SKIP_BUILD)); then
+		log "Building images (lab-tools + websocket TLS front + meshtasticd wrapper)"
+		"${COMPOSE[@]}" build lab-tools ws-tls-front meshtasticd-ws
+	else
+		log "Skipping image build"
+	fi
+
+	# --- Certificate material (per installation, gitignored) ---------------
+	# Idempotent: existing, unexpired material is reused. Without it the
+	# front fails closed and the wss:// scenarios SKIP with the command.
+	log "Ensuring the lab WebSocket CA and front certificate exist"
+	bash lab/websocket/gen-certs.sh ||
+		die "could not generate the WebSocket certificate material (openssl required)"
+
+	# --- Bring-up ----------------------------------------------------------
+	log "Starting the WebSocket qualification node pair (sim meshnet)"
+	"${COMPOSE[@]}" up -d --no-build meshtasticd-ws meshtasticd-ws-peer
+	log "Starting the TLS front (lab CA -> meshtasticd-ws:4404)"
+	"${COMPOSE[@]}" up -d --no-build --force-recreate ws-tls-front
+
+	report_health_wait medre-lab-mesh-ws 240
+	report_health_wait medre-lab-mesh-ws-peer 240
+	report_health_wait medre-lab-ws-tls-front 240
+
+	log "Capturing WebSocket rig logs"
+	docker logs medre-lab-mesh-ws >"${LOG_DIR}/meshtasticd-ws-${TS}.log" 2>&1 || true
+	docker logs medre-lab-ws-tls-front >"${LOG_DIR}/ws-tls-front-${TS}.log" 2>&1 || true
+
+	python3 lab/version_record.py set websocket_profile <<EOF
+  image_node: medre-lab/meshtasticd-lab:latest (lab/meshtasticd/Dockerfile; config lab/config/meshtasticd-ws.yaml enables the Webserver section: plain PhoneAPI 4404 via HTTPPort/HTTPBindAll, unconsumed TLS 9443)
+  image_front: medre-lab/ws-tls-front:latest (lab/websocket/Dockerfile; lab-owned TLS splice, cert material from the gitignored lab/state/websocket tree)
+  topology: meshtasticd-ws + meshtasticd-ws-peer + ws-tls-front on the private medre-lab-mesh-ws network (no host ports; one WebSocket client slot, owned by the scenario client)
+  client: ws-probe one-shot container (lab-tools image; scenarios/lib/ws_client.py)
+EOF
+
+	log "WebSocket qualification profile is UP"
+	cat <<EOF
+  ws node:        medre-lab-mesh-ws (PhoneAPI plain 4404 inside the network; no host ports)
+  ws peer:        medre-lab-mesh-ws-peer (injection/witness surface, no relay)
+  TLS front:      medre-lab-ws-tls-front (lab CA; wss:// via ws-tls-front:8443 inside the network)
+  Probe:          docker compose --profile websocket run --rm ws-probe python3 /scenarios/lib/ws_client.py --help
+  Scenarios:      lab/run-scenarios.sh websocket-roundtrip websocket-4001-reconnect websocket-soak
+  Teardown:       lab/down.sh
 EOF
 	write_last_bringup_record
 	exit 0
