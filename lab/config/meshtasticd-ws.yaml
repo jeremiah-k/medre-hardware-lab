@@ -1,0 +1,34 @@
+# meshtasticd node config for the WebSocket qualification pair (mounted
+# read-only at /etc/meshtasticd/config.yaml; compose profile `websocket`).
+#
+# Same sim-radio base as every lab node (lab/config/meshtasticd-config.yaml),
+# plus the Webserver section that carries the PhoneAPI WebSocket listener:
+#
+#   * The section's PRESENCE starts the webserver thread (the firmware gate
+#     reads `webserverport != -1`; -1 is the sentinel for "no Webserver
+#     section"). Without the section the node serves only the TCP StreamAPI
+#     on 4403 and never answers /api/v1/ws.
+#   * Port: 0 means the TLS instance uses its default port 9443. The lab
+#     never consumes that listener: it exists so the thread starts, and its
+#     auto-generated key pair lives in a tmpfs (/etc/meshtasticd/ssl) that
+#     dies with the container. The wss:// surface the scenarios verify is
+#     the lab-CA front (ws-tls-front), not this listener.
+#   * HTTPPort starts the PLAIN HTTP/WebSocket instance the ws-tls-front
+#     terminates into; HTTPBindAll lifts the loopback bind, because the
+#     front connects over the compose network. Both keys need a firmware
+#     build that contains the WebSocket PhoneAPI (meshtastic/firmware
+#     PR #12413, merged 2026-11-24). Older builds ignore them, serve only
+#     the 9443 TLS instance, and have no /api/v1/ws route at all: the
+#     scenarios report that as a SKIP naming the firmware requirement.
+#
+# The pair keeps the factory default primary channel: both nodes ship the
+# same defaults, the mesh is standalone (no relays map rooms here), and the
+# synthetic-key hygiene the other meshnets need does not apply.
+Config:
+  EnableUDP: true
+Lora:
+  Module: sim
+Webserver:
+  Port: 0
+  HTTPPort: 4404
+  HTTPBindAll: true
