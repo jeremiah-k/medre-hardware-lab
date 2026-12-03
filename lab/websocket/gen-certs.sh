@@ -13,11 +13,13 @@
 #
 # The front mounts server.pem/server.key read-only; ws-probe mounts the CA.
 # Nothing is ever committed or baked into an image. Certificates are
-# deliberately short-lived (30 days): regenerate by rerunning this script,
-# which replaces expired material in place.
+# deliberately short-lived (30 days): rerunning this script replaces
+# material that has passed half its validity, and --force replaces it now.
 #
-# Idempotent: existing, unexpired material is reused; --force regenerates.
-# The private directory is created 0700 per the lab's state convention.
+# Idempotent: existing, current material is reused. The private directory
+# is created 0700 per the lab's state convention; private keys are 0600 and
+# certificates 0644 (public material), so a regeneration run can replace
+# files written by a previous run.
 # =============================================================================
 set -euo pipefail
 
@@ -49,14 +51,27 @@ command -v openssl >/dev/null 2>&1 ||
 mkdir -p "${STATE_DIR}"
 chmod 0700 "${STATE_DIR}"
 
+# A certificate is reusable while it has more than HALF its validity left:
+# a freshly issued pair passes, and material near retirement regenerates.
 reusable() {
 	local cert="${STATE_DIR}/$1"
 	local days="${2:-30}"
 	[[ -f ${cert} ]] || return 1
-	openssl x509 -checkend "$((days * 86400))" -noout -in "${cert}" >/dev/null 2>&1
+	openssl x509 -checkend "$((days * 86400 / 2))" -noout -in "${cert}" >/dev/null 2>&1
+}
+
+# The anchor must satisfy the strict verifier: basicConstraints CA:TRUE and
+# the certificate-signing key usage. Material issued before this gate (or by
+# a bare `openssl req -x509`) regenerates instead of being trusted.
+ca_is_strict() {
+	local text
+	text="$(openssl x509 -in "${STATE_DIR}/ca.pem" -noout -text 2>/dev/null)" || return 1
+	grep -q "CA:TRUE" <<<"${text}" &&
+		grep -q "Certificate Sign" <<<"${text}"
 }
 
 if ((FORCE == 0)) &&
+	ca_is_strict &&
 	reusable ca.pem "${CA_DAYS}" &&
 	reusable server.pem "${SERVER_DAYS}" &&
 	[[ -s ${STATE_DIR}/server.key ]]; then
@@ -65,6 +80,11 @@ if ((FORCE == 0)) &&
 fi
 
 echo "Generating the lab WebSocket CA and front certificate in ${STATE_DIR}"
+# Certificates of a previous run may be 0444/0400; start clean so every
+# openssl write creates a fresh file.
+rm -f "${STATE_DIR}"/ca.pem "${STATE_DIR}"/ca.key "${STATE_DIR}"/ca.srl \
+	"${STATE_DIR}"/server.pem "${STATE_DIR}"/server.key "${STATE_DIR}"/server.csr
+
 # Self-signed CA: a dedicated key so the anchor is independent of any node or
 # relay identity material. The CA carries basicConstraints and keyUsage: the
 # Python client verifies with a strict context that refuses an anchor
@@ -88,7 +108,7 @@ openssl x509 -req -in "${STATE_DIR}/server.csr" \
 		"${SERVER_DNS}" "${SERVER_IP}") >/dev/null 2>&1
 
 chmod 0600 "${STATE_DIR}/ca.key" "${STATE_DIR}/server.key"
-chmod 0400 "${STATE_DIR}/ca.pem" "${STATE_DIR}/server.pem" "${STATE_DIR}/server.csr"
+chmod 0644 "${STATE_DIR}/ca.pem" "${STATE_DIR}/server.pem" "${STATE_DIR}/server.csr"
 
 echo "  CA:          ${STATE_DIR}/ca.pem (CA key retained alongside)"
 echo "  Front cert:  ${STATE_DIR}/server.pem (SAN: DNS:${SERVER_DNS}, IP:${SERVER_IP})"
