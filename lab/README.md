@@ -19,6 +19,13 @@ room semantics are retained.
   core/repeater qualification pins; the medre and meshtastic pins are
   shared with the default rig and move with the grouped medre family
   update. See [the openHop guide](../docs/openhop-qualification.md).
+- `websocket`: an opt-in, STANDALONE, HARDWARE-FREE qualifier for the
+  Meshtastic WebSocket PhoneAPI transport: a dedicated meshtasticd node
+  with the Webserver section enabled (the plain PhoneAPI listener lives
+  only on the private network), its peer node for far-side delivery
+  evidence, a lab-CA TLS front for `wss://` verification, and a one-shot
+  probe client. Exclusive with every other topology. See [the WebSocket
+  guide](../docs/websocket-qualification.md).
 
 Normal and stress are mutually exclusive: they share the MEDRE account and
 must not compete for its sync loop or radio API clients. `docker up` stops the
@@ -51,8 +58,8 @@ made of and nothing else:
 
 - `sources`: the full ten-entry source pin map, identical in schema to
   `sources.lock.json`;
-- `topology`: the bring-up choice — `base`, `normal`, `stress`, `openhop` or
-  `openhop-radio` (the docker-up profile names);
+- `topology`: the bring-up choice — `base`, `normal`, `stress`, `openhop`,
+  `openhop-radio` or `websocket` (the docker-up profile names);
 - `suite`: what runs against that rig — `scenarios` (the compose scenario suite
   via `lab/run-scenarios.sh`), `scenario:<name>` (one scenario script), or
   `qual:<stage>` (one stage of `lab/tools/openhop_qualify.py`, which sequences
