@@ -500,7 +500,8 @@ if ((WITH_OPENHOP)); then
 	# --- Build -------------------------------------------------------------
 	if ((! SKIP_BUILD)); then
 		log "Building images (openhop repeater + medre openhop)"
-		openhop_build "${COMPOSE[@]}" build openhop-repeater medre-openhop openhop-mesh-c-medre
+		"${COMPOSE[@]}" build --pull openhop-mesh-c-medre
+		openhop_build "${COMPOSE[@]}" build openhop-repeater medre-openhop
 	else
 		log "Skipping image build"
 	fi
@@ -658,7 +659,8 @@ if ((WITH_WEBSOCKET)); then
 	# --- Build -------------------------------------------------------------
 	if ((! SKIP_BUILD)); then
 		log "Building images (lab-tools + websocket TLS front + meshtasticd wrapper)"
-		"${COMPOSE[@]}" build lab-tools ws-tls-front meshtasticd-ws
+		"${COMPOSE[@]}" build --pull meshtasticd-ws
+		"${COMPOSE[@]}" build lab-tools ws-tls-front
 	else
 		log "Skipping image build"
 	fi
@@ -684,7 +686,18 @@ if ((WITH_WEBSOCKET)); then
 	docker logs medre-lab-mesh-ws >"${LOG_DIR}/meshtasticd-ws-${TS}.log" 2>&1 || true
 	docker logs medre-lab-ws-tls-front >"${LOG_DIR}/ws-tls-front-${TS}.log" 2>&1 || true
 
+	MESHTASTICD_REF="$(awk '$1 == "FROM" {print $2; exit}' lab/meshtasticd/Dockerfile)"
+	WS_NODE_IMAGE_ID="$(docker inspect --type container --format '{{.Image}}' medre-lab-mesh-ws)"
+	WS_PEER_IMAGE_ID="$(docker inspect --type container --format '{{.Image}}' medre-lab-mesh-ws-peer)"
+	WS_NODE_FIRMWARE="$(docker exec medre-lab-mesh-ws meshtasticd -V 2>/dev/null | tail -1)"
+	WS_PEER_FIRMWARE="$(docker exec medre-lab-mesh-ws-peer meshtasticd -V 2>/dev/null | tail -1)"
+
 	python3 lab/version_record.py set websocket_profile <<EOF
+  meshtasticd_declared_base: ${MESHTASTICD_REF}
+  meshtasticd_ws_image_id: ${WS_NODE_IMAGE_ID}
+  meshtasticd_ws_peer_image_id: ${WS_PEER_IMAGE_ID}
+  meshtasticd_ws_firmware: ${WS_NODE_FIRMWARE}
+  meshtasticd_ws_peer_firmware: ${WS_PEER_FIRMWARE}
   image_node: medre-lab/meshtasticd-lab:latest (lab/meshtasticd/Dockerfile; config lab/config/meshtasticd-ws.yaml enables the Webserver section: plain PhoneAPI 4404 via HTTPPort/HTTPBindAll, unconsumed TLS 9443)
   image_front: medre-lab/ws-tls-front:latest (lab/websocket/Dockerfile; lab-owned TLS splice, cert material from the gitignored lab/state/websocket tree)
   topology: meshtasticd-ws + meshtasticd-ws-peer + ws-tls-front on the private medre-lab-mesh-ws network (no host ports; one WebSocket client slot, owned by the scenario client)
@@ -707,7 +720,8 @@ fi
 # --- Build -------------------------------------------------------------------
 if ((! SKIP_BUILD)); then
 	log "Building images (mmrelay dev + lab-tools + unprivileged synapse/meshtasticd wrappers)"
-	"${COMPOSE[@]}" build mmrelay-a mmrelay-b lab-tools synapse meshtasticd-a
+	"${COMPOSE[@]}" build --pull meshtasticd-a
+	"${COMPOSE[@]}" build mmrelay-a mmrelay-b lab-tools synapse
 	if ((WITH_MEDRE)); then
 		log "Building image (medre dev)"
 		"${COMPOSE[@]}" build medre-relay

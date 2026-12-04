@@ -1,12 +1,10 @@
 # WebSocket PhoneAPI qualifier (hardware-free)
 
-**Status:** profile and scenarios committed; the meshtasticd base tracks
-the alpha firmware channel (`meshtastic/meshtasticd:alpha`), whose
-builds contain the WebSocket PhoneAPI. Delivery, eviction and soak
-behavior were verified against a locally pulled build of that channel.
-The named SKIP remains a safety net: on any firmware build without the
-route the scenarios SKIP naming the firmware requirement, and a SKIP
-never reads as a pass.
+The meshtasticd base tracks the alpha firmware channel
+(`meshtastic/meshtasticd:alpha`). Earlier sim checks used a daily firmware
+build. Run the scenarios below to qualify the exact alpha build in use.
+A build without the route produces a SKIP naming the firmware
+requirement.
 
 It is **opt-in** and **standalone**: the default lab rig and its `base` /
 `medre` / `normal` profiles keep their topology and suite, and the
@@ -80,17 +78,15 @@ after the fact:
   ephemeral.
 
 **Reproducibility under a floating base:** the alpha tag moves with the
-firmware channel, so each bring-up can land on a different build.
-`lab/up.sh` records the declared base, the running firmware version
-(`meshtasticd -V`) and the local image id in `lab/VERSION` at every
-bring-up, and its fallback digest line holds the last stable build that
-passed the mesh probe (`2.7.26.54e0d8d`) for a temporarily pinned run.
+firmware channel. A normal build checks for a newer base. Use
+`--skip-build` to reuse local images for a repeat run. The WebSocket
+bring-up records the declared base, running firmware versions
+(`meshtasticd -V`), and image IDs of both nodes in `lab/VERSION`.
 Renovate is disabled for this image (see `renovate.json`) so the
 floating tag cannot be converted back into a digest pin. The profile's
 config keys were validated against a locally pulled daily
-(`2.8.4.fd54d15`); the alpha build is verified to contain the route
-literal, and a full profile bring-up on it remains an operator step
-(see section 3).
+(`2.8.4.fd54d15`). The alpha build inspected above contains the route
+literal. The profile scenarios are the delivery check.
 
 ## 3. Transport dependency
 
