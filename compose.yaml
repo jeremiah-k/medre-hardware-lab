@@ -1359,11 +1359,18 @@ services:
       ]
     volumes:
       # Generated per installation by lab/websocket/gen-certs.sh into the
-      # gitignored lab/state/websocket/ tree; mounted read-only. The front
-      # fails closed when the pair is missing or unusable.
+      # gitignored lab/state/websocket/ tree; mounted read-only as individual
+      # files so the front never sees the CA key. The front fails closed when
+      # the pair is missing or unusable.
       - type: bind
-        source: ./lab/state/websocket
-        target: /etc/websocket-front
+        source: ./lab/state/websocket/server.pem
+        target: /etc/websocket-front/server.pem
+        bind:
+          create_host_path: false
+        read_only: true
+      - type: bind
+        source: ./lab/state/websocket/server.key
+        target: /etc/websocket-front/server.key
         bind:
           create_host_path: false
         read_only: true
@@ -1401,8 +1408,8 @@ services:
         target: /scenarios
         read_only: true
       - type: bind
-        source: ./lab/state/websocket
-        target: /certs
+        source: ./lab/state/websocket/ca.pem
+        target: /certs/ca.pem
         bind:
           create_host_path: false
         read_only: true

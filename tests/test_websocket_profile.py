@@ -123,18 +123,47 @@ def test_ws_node_config_enables_the_webserver_without_touching_the_shared_config
 
 def test_certificate_material_is_mounted_read_only_from_private_state(compose):
     services = _services(compose)
-    for name in ("ws-tls-front", "ws-probe"):
-        mounts = {
-            volume["target"]: volume
-            for volume in services[name]["volumes"]
-            if isinstance(volume, dict)
-        }
-        target = "/etc/websocket-front" if name == "ws-tls-front" else "/certs"
-        assert target in mounts, f"{name} does not mount {target}"
-        mount = mounts[target]
+
+    front_mounts = {
+        volume["target"]: volume
+        for volume in services["ws-tls-front"]["volumes"]
+        if isinstance(volume, dict)
+    }
+    assert set(front_mounts) == {
+        "/etc/websocket-front/server.pem",
+        "/etc/websocket-front/server.key",
+    }
+    for filename in ("server.pem", "server.key"):
+        mount = front_mounts[f"/etc/websocket-front/{filename}"]
         assert mount["read_only"] is True
-        assert mount["source"] == "./lab/state/websocket"
+        assert mount["source"] == f"./lab/state/websocket/{filename}"
         assert mount["bind"]["create_host_path"] is False
+
+    probe_mounts = {
+        volume["target"]: volume
+        for volume in services["ws-probe"]["volumes"]
+        if isinstance(volume, dict)
+    }
+    assert "/certs/ca.pem" in probe_mounts
+    assert "/certs" not in probe_mounts
+    ca_mount = probe_mounts["/certs/ca.pem"]
+    assert ca_mount["read_only"] is True
+    assert ca_mount["source"] == "./lab/state/websocket/ca.pem"
+    assert ca_mount["bind"]["create_host_path"] is False
+
+    for name in WEBSOCKET_SERVICES:
+        for volume in services[name].get("volumes", []):
+            source = (
+                volume["source"]
+                if isinstance(volume, dict)
+                else str(volume).split(":", 1)[0]
+            )
+            assert (
+                source.rstrip("/") != "./lab/state/websocket"
+            ), f"{name} mounts entire websocket state directory"
+            assert "ca.key" not in source, f"{name} mounts ca.key"
+            if name != "ws-tls-front":
+                assert "server.key" not in source, f"{name} mounts server.key"
 
 
 def test_ws_probe_is_a_read_only_one_shot_client(compose):
