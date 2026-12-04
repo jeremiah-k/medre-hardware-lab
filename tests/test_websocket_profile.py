@@ -189,6 +189,13 @@ def test_front_is_a_plain_splice_into_the_node(compose):
     assert "--key /etc/websocket-front/server.key" in command
 
 
+def test_websocket_cert_consumers_honor_lab_uid_and_gid(compose):
+    services = _services(compose)
+    expected_user = "${LAB_UID:-1000}:${LAB_GID:-1000}"
+    assert services["ws-tls-front"]["user"] == expected_user
+    assert services["ws-probe"]["user"] == expected_user
+
+
 def test_no_install_step_references_an_mtjk_extra():
     """websockets is a base dependency of the transport-carrying mtjk."""
     needle_a = "mtjk" + "["

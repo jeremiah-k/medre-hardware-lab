@@ -99,8 +99,22 @@ def transport_import_error() -> str | None:
     return None
 
 
+def _validate_ws_interface_server_name(args: argparse.Namespace) -> None:
+    """Reject --server-name values that WebSocketInterface cannot honor."""
+    if not args.server_name:
+        return
+    if not args.tls:
+        raise ValueError("--server-name requires --tls for WebSocketInterface commands")
+    if args.server_name != args.host:
+        raise ValueError(
+            f"--server-name {args.server_name!r} cannot differ from host "
+            f"{args.host!r}: WebSocketInterface verifies against the endpoint URL host"
+        )
+
+
 def open_ws_interface(args: argparse.Namespace, connect_timeout: float = 30.0):
     """A connected WebSocketInterface, or an exception explaining why not."""
+    _validate_ws_interface_server_name(args)
     from meshtastic.websocket_interface import WebSocketInterface
 
     scheme = "wss" if args.tls else "ws"
@@ -208,10 +222,7 @@ def raw_upgrade(
     raw = socket.create_connection((host, port), timeout=8)
     try:
         if context is not None:
-            if server_name:
-                raw = context.wrap_socket(raw, server_hostname=server_name)
-            else:
-                raw = context.wrap_socket(raw)
+            raw = context.wrap_socket(raw, server_hostname=server_name or host)
         raw.sendall(request.encode())
         response = b""
         while b"\r\n" not in response:
@@ -277,6 +288,12 @@ def cmd_roundtrip(args: argparse.Namespace) -> int:
         "marker_out": args.marker,
         "marker_in": marker_in,
     }
+    try:
+        _validate_ws_interface_server_name(args)
+    except ValueError as exc:
+        verdict["error"] = f"{type(exc).__name__}: {exc}"
+        out(verdict)
+        return 1
     peer = None
     collector = PacketCollector()
     ws_interface = None
@@ -327,12 +344,19 @@ async def _open_evictor(args: argparse.Namespace, stage_timeout: float):
     """A raw transient WebSocket client that takes the radio's slot."""
     import websockets
 
+    if args.server_name and not args.tls:
+        raise ValueError("--server-name requires --tls for evictor connections")
+    connect_kwargs: dict = {
+        "ssl": tls_context_or_none(args),
+        "open_timeout": stage_timeout,
+        "close_timeout": 5,
+        "compression": None,
+    }
+    if args.tls and args.server_name:
+        connect_kwargs["server_hostname"] = args.server_name
     return await websockets.connect(
         f"{'wss' if args.tls else 'ws'}://{args.host}:{args.port}{PEER_PATH}",
-        ssl=tls_context_or_none(args),
-        open_timeout=stage_timeout,
-        close_timeout=5,
-        compression=None,
+        **connect_kwargs,
     )
 
 
@@ -430,11 +454,11 @@ def cmd_evict(args: argparse.Namespace) -> int:
         verdict["reconnected"] = True
 
         marker = f"EVICTION-RECOVERY-{int(time.time())}"
-        sent = ws_interface.sendText(marker)
-        verdict["recovery_packet_id"] = getattr(sent, "id", None)
         collector = PacketCollector()
         try:
             peer = radio.connect(args.peer_host, args.peer_port)
+            sent = ws_interface.sendText(marker)
+            verdict["recovery_packet_id"] = getattr(sent, "id", None)
             sniffed, seen = wait_peer_text(collector, peer, marker, args.stage_timeout)
         finally:
             collector.close()
@@ -485,6 +509,12 @@ def cmd_soak(args: argparse.Namespace) -> int:
         "max_roundtrip_latency": 0.0,
         "failures": [],
     }
+    try:
+        _validate_ws_interface_server_name(args)
+    except ValueError as exc:
+        verdict["error"] = f"{type(exc).__name__}: {exc}"
+        out(verdict)
+        return 1
     deadline = time.monotonic() + args.deadline
     ws_interface = None
     collector = PacketCollector()

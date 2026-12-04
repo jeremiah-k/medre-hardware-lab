@@ -1339,7 +1339,7 @@ services:
     container_name: medre-lab-ws-tls-front
     restart: unless-stopped
     stop_grace_period: 15s
-    user: "1000:1000"
+    user: "${LAB_UID:-1000}:${LAB_GID:-1000}"
     command:
       [
         "python3",
