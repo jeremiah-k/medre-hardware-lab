@@ -405,14 +405,14 @@ wheels = [
 
 [[package]]
 name = "lxmf"
-version = "1.3.0"
+version = "1.3.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "rns" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9e/e1/63ea52b108e27955511890af09509d492a7c3d5077a2470e24886f28e9a2/lxmf-1.3.0.tar.gz", hash = "sha256:5847534a7e69768425e02ff159096baf385ac99c0919da79e9ed0100e8f46814", size = 85731, upload-time = "2026-11-07T17:09:00.808Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/53/69/4f0e226fe06413088643a9b12bcf54bbbb64c67b4a030d46f88659d39564/lxmf-1.3.2.tar.gz", hash = "sha256:d7e3c252b9be24b08af9239955ebbbf17e00ac421e19e993afe22aff22ed33bb", size = 86195, upload-time = "2026-12-02T15:54:27.5Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/aa/41/52ccbc84a6bb40c5945030b0b2f5c01b58e99d3da83e9943b003ec75c7cc/lxmf-1.3.0-py3-none-any.whl", hash = "sha256:bd26a8f7218519365b1a1940dd0fd1d3a4785aa4970d2de85807c3f846acd382", size = 74764, upload-time = "2026-11-07T17:08:59.003Z" },
+    { url = "https://files.pythonhosted.org/packages/aa/e4/f6bb633740de198409e70dad51acf46f86556f68940950350965dcee48d9/lxmf-1.3.2-py3-none-any.whl", hash = "sha256:4246d790d9c06ef695e0d3d2d13238f0f2b8b5cec9b80f5e10db88047569e8f9", size = 75274, upload-time = "2026-12-02T15:54:25.997Z" },
 ]
 
 [[package]]
@@ -431,16 +431,16 @@ wheels = [
 
 [[package]]
 name = "medre-adapter-lxmf"
-version = "0.3.0"
+version = "0.3.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "lxmf" },
     { name = "medre" },
     { name = "rns" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7a/42/df25fea70deff5d50ecfeeddd0ee39bc990af93bc41aec55595fa4f2b961/medre_adapter_lxmf-0.3.0.tar.gz", hash = "sha256:9732e5ac0e3e426fbbe1d2d2fe9f493f6cf530b39020800877fac1fa046553d3", size = 233743, upload-time = "2026-11-28T23:46:24.301Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8e/a4/9ff15f0aaebb7fc498518caa657b074bc7d82bae57f00df40379bab91525/medre_adapter_lxmf-0.3.2.tar.gz", hash = "sha256:97016c4c1f626b361fdb113cd76db30fcc55ae0078d93cfb6b2478b77c94171c", size = 240633, upload-time = "2026-12-03T18:29:28.702Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/df/46/24d058ad6502a80c8083715d09d02eb0fb6f90ec1889519cd1fef47358be/medre_adapter_lxmf-0.3.0-py3-none-any.whl", hash = "sha256:e18d6e84f74c39c68a0d15d714e01d5b00bf54f9103df880ca55a5889841132a", size = 96787, upload-time = "2026-11-28T23:46:23.057Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/fd/1dc9b291b536d53b66c9e6fb601a9bffc2a5640c349c6b9217ccb31ac18d/medre_adapter_lxmf-0.3.2-py3-none-any.whl", hash = "sha256:3eb89eda2d27ee2594f14e6c51ec81f2c249f3bd68ce93da6502cb1253edd091", size = 98591, upload-time = "2026-12-03T18:29:27.15Z" },
 ]
 
 [[package]]
@@ -493,7 +493,7 @@ meshcore = [
 [package.metadata]
 requires-dist = [
     { name = "medre", marker = "extra == 'hardware'", specifier = "==0.3.2" },
-    { name = "medre-adapter-lxmf", marker = "extra == 'hardware'", specifier = "==0.3.0" },
+    { name = "medre-adapter-lxmf", marker = "extra == 'hardware'", specifier = "==0.3.2" },
     { name = "medre-adapter-meshcore", marker = "extra == 'meshcore'", specifier = ">=0.3.0,<0.4.0" },
     { name = "medre-adapter-meshtastic", marker = "extra == 'hardware'", specifier = "==0.3.2" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8,<10" },
@@ -923,15 +923,15 @@ wheels = [
 
 [[package]]
 name = "rns"
-version = "1.6.0"
+version = "1.6.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
     { name = "pyserial" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d0/21/c7d27dba5ff43a24d806678497c7f85273ccd23cd43cc9fc9cefb2ab3b30/rns-1.6.0.tar.gz", hash = "sha256:aa99d550dacd0c895d81cac6d0740fbd8e89bdb3d452c555a51ef2305a6e5e4d", size = 595494, upload-time = "2026-11-07T16:50:43.382Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/72/8e/06ea1436b24c74a71cbbbb0fb1212ef1f8a119892dc91ce825243a1be41f/rns-1.6.2.tar.gz", hash = "sha256:598c4f521f934b97a21d856357a8e34063625c15c8010486ec54798d7e8e5f70", size = 612844, upload-time = "2026-12-02T15:40:41.741Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a1/8e/f86238eb7c6b995b5ca6b19105c985c581f494f4a806ad74eb5a2b294d44/rns-1.6.0-py3-none-any.whl", hash = "sha256:fcf2d07eebafea7e56a94542bd74646e451b0f33bb3efb5f914bbbba38b39f36", size = 681475, upload-time = "2026-11-07T16:50:38.582Z" },
+    { url = "https://files.pythonhosted.org/packages/75/77/e10faf13d5ca573efc14c97e5c69622d5160b1395e03a97a3ccd6be8e4ed/rns-1.6.2-py3-none-any.whl", hash = "sha256:37257114f991c6d7717c94a4969dc549e46d1d1635f1c83e9d03065ddb200e16", size = 696212, upload-time = "2026-12-02T15:40:36.522Z" },
 ]
 
 [[package]]
