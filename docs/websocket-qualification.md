@@ -105,8 +105,9 @@ keeps the scenarios from passing:
 
 - `lab/tools/Dockerfile` pins `mtjk==2.7.11.post14`, which has no
   `meshtastic.websocket_interface`, so `check-transport` exits 2 and
-  every scenario SKIPs with the pin-bump hint until an mtjk release
-  carrying the WebSocket transport is available and the pin is bumped;
+  every scenario SKIPs with the pin-bump hint until the pin moves to
+  2.7.11.post15 (published on PyPI, with `websockets` as a base
+  dependency) and the lab-tools image is rebuilt;
 - `scenarios/config.env`'s ws defaults, the compose profile and the
   certificate generator are all usable (the probe runs stdlib-only).
 

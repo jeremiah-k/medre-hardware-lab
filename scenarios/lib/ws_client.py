@@ -68,8 +68,8 @@ PEER_PATH = "/api/v1/ws"
 REPLACED_FAILURE_SIGNATURE = "replaced by another client"
 TRANSPORT_HINT = (
     "mtjk 2.7.11.post15 ships the WebSocket transport with websockets as a "
-    "base dependency; bump the mtjk pin in lab/tools/Dockerfile once it is "
-    "published and rebuild the lab-tools image"
+    "base dependency and is published on PyPI; bump the mtjk pin in "
+    "lab/tools/Dockerfile to it and rebuild the lab-tools image"
 )
 
 
