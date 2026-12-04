@@ -9,6 +9,9 @@ Behavioral scenarios for the lab rig. This layer OWNS ONLY:
 The rig agent owns `compose.yaml`, `lab/config/`, `lab/up.sh`, `lab/tools/`,
 and bring-up. Scenarios never start/stop containers; they run against an
 ALREADY-UP rig and only read/write through the contract surfaces listed below.
+(The `websocket` profile's ws-probe is `compose run`, started by the scenario
+as its own client surface — it starts no standing container and owns no slot
+after it exits.)
 
 ## Topology contract (owner correction, 2026-11-10)
 
@@ -66,6 +69,11 @@ All helpers execute inside `lab-tools`:
 - `scenarios/lib/radio.py` — meshtastic TCP injection (text, structured
   replies, protobuf tapbacks with `Data.emoji=1`) and `listen`, a fromRadio
   sniffer used on PEER nodes for radio-side delivery evidence
+- `scenarios/lib/ws_client.py` — WebSocket PhoneAPI qualification client
+  (`probe`/`roundtrip`/`evict`/`soak`), run in the ONE-SHOT ws-probe
+  container via `ws_run` (never in lab-tools: lab-tools is not on the
+  private mesh-ws network, and the node's single WebSocket slot must see
+  only the scenario client)
 - `scenarios/lib/mx_user.py` — human-user REST actions (token/send/reply/
   react/emote) for the human-interactions scenario
 - `scenarios/lib/observe.py` — echo_observed plugin log reads
@@ -91,6 +99,9 @@ Provisioned accounts/rooms/tokens come from `lab/state/runtime.json`
 | `channel-matrix`            | The r14 regression class: alpha-ch0 omitted/explicit, alpha-ch2, beta-ch2; every native ref (source + reply/reaction targets) carries the SAME numeric channel id; per-meshnet rooms make origin mesh+channel unambiguous.                                                     |
 | `human-interactions`        | Simulated humans @alice/@bob (plus @untrusted contrast): text/reply/reaction/emote flows against radio-origin and human-origin messages, asserted through both relays' maps and peer-sniffer radio evidence (cases a-h in the script header).                                  |
 | `threenode-same-mesh`       | **DEFERRED** (scenarios/deferred/): same-mesh multi-relay loop handling is a later work item.                                                                                                                                                                                  |
+| `websocket-roundtrip`       | **OPT-IN** (compose profile `websocket`): WebSocket PhoneAPI delivery in both directions over `wss://` (CA-verified TLS front) and `ws://` (direct); send sniffed on the peer node, peer injection received on the session, packet ids tied.                                   |
+| `websocket-4001-reconnect`  | **OPT-IN**: staged single-slot eviction — a transient raw client takes the radio's slot, the displaced mtjk client records the 4001 replaced close, the transient yields, the explicit `connect()` reopens, and a peer-sniffed recovery send proves the slot returned.         |
+| `websocket-soak`            | **OPT-IN**: bounded soak — keepalive endurance across idle intervals, a full round trip per round, and the staged 4001 eviction/reconnect cycle every Nth round under a hard deadline (bounds in `scenarios/config.env`).                                                      |
 
 ## REQUIREMENTS FOR THE RIG
 

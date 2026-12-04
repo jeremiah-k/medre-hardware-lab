@@ -50,6 +50,7 @@ UP_FLAGS = {
     "stress": ("--with-medre",),
     "openhop": ("--openhop",),
     "openhop-radio": ("--openhop-radio",),
+    "websocket": ("--websocket",),
 }
 TOPOLOGIES = tuple(UP_FLAGS)
 

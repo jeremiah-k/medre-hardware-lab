@@ -118,6 +118,116 @@ lib_py() {
 	tools_exec python3 "${SCENARIOS_LIB_DIR}/${script}" "$@"
 }
 
+# --- WebSocket profile helpers (scenario-websocket-*.sh) -----------------------
+# The `websocket` profile is OPT-IN and its qualification client runs in the
+# ONE-SHOT ws-probe container (the lab-tools image with mtjk), never in the
+# standing lab-tools: lab-tools' networks do not include the private mesh-ws
+# network, and the node's single WebSocket slot must never see a stray
+# client. `ws_run` starts no standing container (`compose run --rm`).
+#
+# require_ws_rig SKIPs unless the profile is up and the certificate material
+# exists (lab/websocket/gen-certs.sh writes it into the gitignored
+# lab/state/websocket/ tree, which compose binds read-only into ws-probe at
+# /certs).
+ws_run() {
+	local -a command=(python3 "${SCENARIOS_LIB_DIR}/ws_client.py")
+	if [[ $1 == soak ]]; then
+		# Bound the probe inside the container, including blocking SDK calls.
+		command=(timeout --kill-after=2s "${WS_SOAK_DEADLINE}s" "${command[@]}")
+	fi
+	docker compose -f "${LAB_COMPOSE_FILE}" --profile websocket \
+		run --rm --no-deps ws-probe "${command[@]}" "$@"
+}
+
+require_ws_rig() {
+	local running
+	running="$(docker compose -f "${LAB_COMPOSE_FILE}" --profile websocket ps --status running --services 2>/dev/null || true)"
+	if ! grep -Fxq meshtasticd-ws <<<"${running}"; then
+		SC_SKIP "websocket profile not running (meshtasticd-ws is down)" \
+			"REQUIREMENT FOR THE RIG: compose profile 'websocket' up (lab/up.sh --websocket); these scenarios are opt-in and are not part of ALL_SCENARIOS"
+	fi
+	if ! grep -Fxq ws-tls-front <<<"${running}"; then
+		SC_SKIP "websocket profile not running (ws-tls-front is down)" \
+			"REQUIREMENT FOR THE RIG: compose profile 'websocket' up (lab/up.sh --websocket)"
+	fi
+	if [[ ! -f ${LAB_ROOT}/${WS_CA_FILE} ]]; then
+		SC_SKIP "no WebSocket certificate material at ${WS_CA_FILE}" \
+			"REQUIREMENT FOR THE RIG: run lab/websocket/gen-certs.sh, then bring the profile up (lab/up.sh --websocket)"
+	fi
+}
+
+# ws_json_get JSON KEY: one field of a ws_client.py verdict, parsed on the
+# host (the verdict JSON arrives as argv, so no container round trip).
+# `docker compose run` prints container progress lines around the verdict,
+# so the parse reads the LAST line that is a JSON object.
+ws_json_get() {
+	python3 -c "
+import json, sys
+payload = {}
+for line in reversed(sys.argv[1].splitlines()):
+    line = line.strip()
+    if line.startswith('{'):
+        payload = json.loads(line)
+        break
+value = payload
+for segment in sys.argv[2].split('.'):
+    if isinstance(value, list):
+        value = value[int(segment)]
+    elif isinstance(value, dict):
+        value = value.get(segment)
+    else:
+        value = None
+        break
+if value is None:
+    print('null')
+elif isinstance(value, str):
+    print(value, end='')
+else:
+    print(json.dumps(value, ensure_ascii=False))
+" "$1" "$2"
+}
+
+# ws_require_surface: shared gates for every websocket scenario. SKIPs name
+# the missing rig capability precisely:
+#   * route "absent"  the firmware build predates the WebSocket PhoneAPI
+#     (meshtastic/firmware PR #12413); bring up a firmware build containing it.
+#   * route "silent"  the plain PhoneAPI listener behind the TLS front is
+#     absent (the same firmware requirement, from the build in use).
+#   * transport exit 2  the running lab-tools image has no WebSocket
+#     transport; the hint names the image rebuild the post15 pin requires.
+#     ws_client.py probes run stdlib-only, so this gate
+#     follows the route gate and the operator sees both facts.
+ws_require_surface() {
+	local probe_json transport_json
+	capture probe_json ws_run probe "${WS_FRONT_HOST}" "${WS_FRONT_PORT}" \
+		--tls --ca /certs/ca.pem --server-name "${WS_SERVER_NAME}"
+	if ((SC_STATUS != 0)); then
+		case "$(ws_json_get "${probe_json}" route)" in
+		absent)
+			SC_SKIP "the node's firmware has no PhoneAPI WebSocket route" \
+				"${probe_json}
+REQUIREMENT FOR THE RIG: a meshtasticd build containing the WebSocket PhoneAPI (meshtastic/firmware PR #12413, merged 2026-11-24); the firmware build in use predates it"
+			;;
+		silent)
+			SC_SKIP "no plain PhoneAPI listener behind the TLS front" \
+				"${probe_json}
+REQUIREMENT FOR THE RIG: the same firmware requirement as the route (Webserver.HTTPPort ships with the WebSocket PhoneAPI)"
+			;;
+		*)
+			SC_FAIL "the WebSocket front did not answer the route probe" \
+				"${probe_json}"
+			;;
+		esac
+	fi
+	capture transport_json ws_run check-transport
+	if ((SC_STATUS == 2)); then
+		SC_SKIP "the installed mtjk has no WebSocket transport" \
+			"${transport_json}"
+	fi
+	((SC_STATUS == 0)) ||
+		SC_FAIL "the WebSocket transport check failed" "${transport_json}"
+}
+
 # Preflight: rig must be up and scenarios mounted into lab-tools.
 require_rig() {
 	if ! docker compose -f "${LAB_COMPOSE_FILE}" ps --status running --services 2>/dev/null | grep -Fxq lab-tools; then

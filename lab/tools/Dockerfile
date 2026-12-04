@@ -11,8 +11,8 @@
 # behaves exactly like CI) for provisioning, smoke tests, and state queries.
 # =============================================================================
 
-# Tag pinned; digest recorded in lab/VERSION after verification.
-FROM python:3.15-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c
+# The pinned vodozemac release publishes CPython 3.14 Linux wheels.
+FROM python:3.14-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
@@ -23,9 +23,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # mtjk pinned to the same version mmrelay's pyproject depends on so channel
 # configuration matches CI behavior exactly; vodozemac matches the branch venv.
-RUN pip install --no-cache-dir \
+RUN pip install --no-cache-dir --only-binary=vodozemac \
     "requests==2.34.2" \
-    "mtjk==2.7.11.post14" \
+    "mtjk==2.7.11.post15" \
     "vodozemac==0.9.0.post2"
 
 COPY lab/tools/ /opt/lab-tools/

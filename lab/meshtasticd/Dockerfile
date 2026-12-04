@@ -1,7 +1,7 @@
 # checkov:skip=CKV_DOCKER_2:Compose probes service health (/proc process scan).
 # =============================================================================
-# meshtasticd lab image: unprivileged-runtime wrapper around the pinned
-# upstream meshtastic/meshtasticd daily image.
+# meshtasticd lab image: unprivileged-runtime wrapper around the upstream
+# meshtastic/meshtasticd alpha image.
 #
 # The upstream image declares VOLUME /var/lib/meshtasticd, ships NO /data,
 # and runs everything as root (Cmd: meshtasticd --fsdir=/var/lib/meshtasticd).
@@ -14,11 +14,17 @@
 # so the image's VOLUME declaration no longer mints an orphaned anonymous
 # volume per container.
 #
-# The digest pin is tracked by Renovate's dockerfile manager (see
-# renovate.json); compose references this build via medre-lab/meshtasticd-lab.
+# The base tracks the alpha firmware channel by owner directive: the
+# floating alpha tag, not a digest pin (Renovate is disabled for this
+# image, see renovate.json — the digest it tracked froze at 2.7.26.54e0d8d
+# when upstream stopped publishing the latest tag). lab/up.sh records the
+# declared base, the running firmware version and the local image id in
+# lab/VERSION at each bring-up, and its fallback digest line pins a
+# known-good build for a reproducible re-run. Compose references this
+# build via medre-lab/meshtasticd-lab.
 # =============================================================================
-# Pinned upstream base (Renovate tracks this FROM digest): daily 2.8.3.b78db83.
-FROM meshtastic/meshtasticd@sha256:23e92b1331a3a471eaef0c63cbca4365ca40b3111a9781cfdbe5a5114e5773d4
+# Upstream base (owner directive: track the alpha firmware channel).
+FROM meshtastic/meshtasticd:alpha
 
 RUN mkdir -p /data /var/lib/meshtasticd && chown -R 1000:1000 /data /var/lib/meshtasticd
 

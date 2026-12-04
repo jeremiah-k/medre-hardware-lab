@@ -25,10 +25,11 @@
 # (mmrelay-src build context, /src bind mount) and shadowed in via
 # PYTHONPATH=/src/src, so branch iteration needs no rebuild.
 #
-# NOTE on the image pin: the owner directive is to track the DAILY firmware
-# channel. meshtasticd 2.7.15 (the CI-pinned digest) does not support
-# Config.EnableUDP, which the peer-node mesh requires. Fallback digest of the
-# last bring-up that passed is recorded in lab/VERSION.
+# NOTE on the image pin: the owner directive is to track the ALPHA firmware
+# channel (meshtastic/meshtasticd:alpha; the upstream latest tag froze at
+# 2.7.26.54e0d8d in June 2026 and no longer publishes). meshtasticd 2.7.15
+# does not support Config.EnableUDP, which the peer-node mesh requires.
+# Fallback digest of the last bring-up that passed is recorded in lab/VERSION.
 # =============================================================================
 name: medre-lab
 
@@ -149,8 +150,8 @@ x-mmrelay-common: &mmrelay-common
 # Config.EnableUDP and thus all cross-node sim-radio meshing.
 #
 # Unprivileged runtime: upstream meshtasticd ships no /data and runs as root.
-# The derived image (lab/meshtasticd/Dockerfile, digest-pinned FROM the
-# upstream daily) pre-owns /data and /var/lib/meshtasticd for uid 1000, so
+# The derived image (lab/meshtasticd/Dockerfile, FROM the upstream alpha
+# tag) pre-owns /data and /var/lib/meshtasticd for uid 1000, so
 # fresh named volumes seed 1000-owned state and meshtasticd writes
 # (--fsdir=/data) as uid 1000 with no root anywhere in the bring-up path.
 # The tmpfs over /var/lib/meshtasticd (unused when --fsdir=/data) also stops
@@ -419,7 +420,7 @@ services:
   # meshnets; the three meshes are L2-isolated from each other, so every
   # bridge sits on its OWN mesh (loop-free star: no bridge shares a meshnet
   # with another bridge, which is what closed the cross-bridge loop under the
-  # stress `medre` profile). Same pinned daily image + sim-radio config +
+  # stress `medre` profile). Same alpha-channel image + sim-radio config +
   # /proc healthcheck as every other node.
   # -------------------------------------------------------------------------
   meshtasticd-c-medre:
@@ -1249,6 +1250,179 @@ services:
       openhop-mesh-c-peer:
         condition: service_healthy
 
+  # -------------------------------------------------------------------------
+  # WebSocket PHONEAPI qualification profile (OPT-IN; profile `websocket`).
+  #
+  # Standalone, hardware-free rig that qualifies the Meshtastic WebSocket
+  # PhoneAPI transport (mtjk WebSocketInterface) against meshtasticd:
+  #
+  #   meshtasticd-ws       the qualification node. Its config
+  #                        (lab/config/meshtasticd-ws.yaml) enables the
+  #                        Webserver section, which carries the PhoneAPI
+  #                        WebSocket endpoint (/api/v1/ws): a plain
+  #                        HTTP/WS instance on 4404 (the front's upstream)
+  #                        and the firmware's own TLS instance on 9443
+  #                        (started only because the section requires a
+  #                        Port; never consumed, unpublished, tmpfs keys).
+  #   meshtasticd-ws-peer  the injection/witness surface on the same sim
+  #                        meshnet (factory default channel; no relay is
+  #                        ever connected). Round-trip delivery and the
+  #                        eviction scenario stage their far-side evidence
+  #                        here, exactly like the other meshes' peers.
+  #   ws-tls-front         LAB-OWNED TLS terminator (lab/websocket/). Ends
+  #                        TLS with the lab's self-signed CA certificate
+  #                        and splices the plaintext to the node's 4404,
+  #                        so wss:// clients genuinely exercise CA
+  #                        verification. Protocol-blind: frames and close
+  #                        codes pass through untouched.
+  #   ws-probe             ONE-SHOT qualification client (the lab-tools
+  #                        image with mtjk): `docker compose --profile
+  #                        websocket run --rm ws-probe python3
+  #                        /scenarios/lib/ws_client.py ...`. No
+  #                        container_name: `compose run` cannot use one.
+  #
+  # HARD RULES (owner-set):
+  #   * The radio's WebSocket endpoint serves ONE client; a new client is
+  #     evicted with close code 4001 (firmware WS_CLOSE_REPLACED). The
+  #     node is DEDICATED: nothing in the rig connects to it except the
+  #     scenario clients this profile runs, and the 4001 eviction is a
+  #     TESTED behavior (scenario `websocket-4001-reconnect`), never a
+  #     side effect.
+  #   * NO host ports on any service in this profile: the TCP API (4403),
+  #     the plain PhoneAPI (4404), the front (8443) and the firmware TLS
+  #     listener (9443) live only on the private `mesh-ws` network. A
+  #     stray host-side client would evict the standing session.
+  #   * Healthchecks are PROCESS LIVENESS ONLY: a TCP probe of 4403/4404/
+  #     8443 would either evict the WebSocket slot or occupy it.
+  #   * No /dev mounts, no devices:, no cap_add, no GPIO/USB groups.
+  #   * The front's certificate/key and the CA live in the gitignored
+  #     lab/state/websocket/ tree (lab/websocket/gen-certs.sh); they are
+  #     credentials and never enter git.
+  # -------------------------------------------------------------------------
+  meshtasticd-ws:
+    <<: *meshtasticd-common
+    profiles: [websocket]
+    container_name: medre-lab-mesh-ws
+    command: ["meshtasticd", "--fsdir=/data", "-p", "4403", "-h", "85"]
+    # The firmware writes its auto-generated TLS pair to /etc/meshtasticd/ssl
+    # when the Webserver section starts; the tmpfs keeps that write
+    # unprivileged and ephemeral (the lab never consumes that listener).
+    tmpfs:
+      - /var/lib/meshtasticd
+      - /etc/meshtasticd/ssl
+    volumes:
+      - type: bind
+        source: ./lab/config/meshtasticd-ws.yaml
+        target: /etc/meshtasticd/config.yaml
+        read_only: true
+      - mesh-ws-node:/data
+    networks: [mesh-ws]
+
+  meshtasticd-ws-peer:
+    <<: *meshtasticd-common
+    profiles: [websocket]
+    container_name: medre-lab-mesh-ws-peer
+    command: ["meshtasticd", "--fsdir=/data", "-p", "4403", "-h", "96"]
+    volumes:
+      - type: bind
+        source: ./lab/config/meshtasticd-config.yaml
+        target: /etc/meshtasticd/config.yaml
+        read_only: true
+      - mesh-ws-peer-node:/data
+    networks: [mesh-ws]
+
+  ws-tls-front:
+    build:
+      context: .
+      dockerfile: lab/websocket/Dockerfile
+    image: medre-lab/ws-tls-front:latest
+    profiles: [websocket]
+    container_name: medre-lab-ws-tls-front
+    restart: unless-stopped
+    stop_grace_period: 15s
+    user: "${LAB_UID:-1000}:${LAB_GID:-1000}"
+    command:
+      [
+        "python3",
+        "/app/tls_front.py",
+        "--listen-host",
+        "0.0.0.0",
+        "--listen-port",
+        "8443",
+        "--upstream-host",
+        "meshtasticd-ws",
+        "--upstream-port",
+        "4404",
+        "--cert",
+        "/etc/websocket-front/server.pem",
+        "--key",
+        "/etc/websocket-front/server.key",
+      ]
+    volumes:
+      # Generated per installation by lab/websocket/gen-certs.sh into the
+      # gitignored lab/state/websocket/ tree; mounted read-only as individual
+      # files so the front never sees the CA key. The front fails closed when
+      # the pair is missing or unusable.
+      - type: bind
+        source: ./lab/state/websocket/server.pem
+        target: /etc/websocket-front/server.pem
+        bind:
+          create_host_path: false
+        read_only: true
+      - type: bind
+        source: ./lab/state/websocket/server.key
+        target: /etc/websocket-front/server.key
+        bind:
+          create_host_path: false
+        read_only: true
+    # Process-liveness healthcheck via /proc only. NEVER probe 8443/4404:
+    # a probe connection reaches the radio's single WebSocket slot.
+    healthcheck:
+      test:
+        [
+          CMD-SHELL,
+          "bash -c 'for p in /proc/[0-9]*/cmdline; do tr \"\\0\" \"\\n\" < \"$$p\" | grep -qx \"/app/tls_front.py\" && exit 0; done; exit 1'",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    networks: [mesh-ws]
+    depends_on:
+      meshtasticd-ws:
+        condition: service_healthy
+
+  ws-probe:
+    # The lab-tools image (mtjk + requests). Built by the default build
+    # path (`compose build lab-tools`); never pulled.
+    image: medre-lab/lab-tools:latest
+    pull_policy: never
+    profiles: [websocket]
+    # NO container_name: this service is run one-shot (`compose run`), and
+    # `run` cannot use a fixed container name.
+    restart: "no"
+    user: "${LAB_UID:-1000}:${LAB_GID:-1000}"
+    command: ["python3", "/scenarios/lib/ws_client.py"]
+    volumes:
+      - type: bind
+        source: ./scenarios
+        target: /scenarios
+        read_only: true
+      - type: bind
+        source: ./lab/state/websocket/ca.pem
+        target: /certs/ca.pem
+        bind:
+          create_host_path: false
+        read_only: true
+    networks: [mesh-ws]
+    depends_on:
+      meshtasticd-ws:
+        condition: service_healthy
+      meshtasticd-ws-peer:
+        condition: service_healthy
+      ws-tls-front:
+        condition: service_healthy
+
   lab-tools:
     build:
       context: .
@@ -1301,6 +1475,12 @@ networks:
   # both repeaters live here; nothing is published to the host.
   openhop-radio:
     name: medre-lab-openhop-radio
+  # Private network for the WebSocket qualification profile: the ws node
+  # pair, the TLS front and the one-shot probe live here; nothing is
+  # published to the host. The sim-radio UDP multicast mesh forms on this
+  # bridge exactly like the other meshnets.
+  mesh-ws:
+    name: medre-lab-mesh-ws
 
 volumes:
   synapse-data:
@@ -1344,3 +1524,8 @@ volumes:
     name: medre-lab-mesh-c-medre-node
   mesh-c-peer-node:
     name: medre-lab-mesh-c-peer-node
+  # WebSocket qualification pair state (profile `websocket`).
+  mesh-ws-node:
+    name: medre-lab-mesh-ws-node
+  mesh-ws-peer-node:
+    name: medre-lab-mesh-ws-peer-node

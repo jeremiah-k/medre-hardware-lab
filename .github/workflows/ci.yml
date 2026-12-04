@@ -47,3 +47,4 @@ jobs:
           docker compose --profile openhop-radio config --quiet
           docker compose --profile openhop-bridge config --quiet
           docker compose --profile openhop-bridge --profile openhop-fault config --quiet
+          docker compose --profile websocket config --quiet

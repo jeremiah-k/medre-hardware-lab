@@ -67,3 +67,21 @@ def test_local_native_wrappers_never_pull_and_skip_build_preflights():
     assert script.index('docker image inspect "${image}"') < script.index(
         "docker compose --profile medre stop"
     )
+
+
+def test_meshtasticd_base_floats_on_the_alpha_tag_without_renovate():
+    """The lab runs the firmware alpha channel by owner directive: the FROM
+    stays the floating alpha tag — a digest pin froze on a build without
+    the PhoneAPI WebSocket route — and Renovate must not manage the image
+    back into a digest pin. Reproducibility is carried by the lab/VERSION
+    bring-up record and the fallback digest line in lab/up.sh."""
+    dockerfile = (ROOT / "lab/meshtasticd/Dockerfile").read_text()
+    from_lines = [line for line in dockerfile.splitlines() if line.startswith("FROM ")]
+    assert from_lines == ["FROM meshtastic/meshtasticd:alpha"]
+    config = json.loads((ROOT / "renovate.json").read_text())
+    rule = next(
+        item
+        for item in config["packageRules"]
+        if "meshtastic/meshtasticd" in item.get("matchPackageNames", [])
+    )
+    assert rule.get("enabled") is False

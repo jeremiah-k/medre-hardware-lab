@@ -156,7 +156,8 @@ openhop_select_sources || die "cannot select openHop build inputs"
 # --- Build ------------------------------------------------------------------
 if ((! SKIP_BUILD)); then
 	log "Building images (openhop repeater + medre openhop)"
-	openhop_build "${COMPOSE[@]}" build openhop-radio-relay openhop-repeater medre-openhop-bridge openhop-mesh-c-medre
+	"${COMPOSE[@]}" build --pull openhop-mesh-c-medre
+	openhop_build "${COMPOSE[@]}" build openhop-radio-relay openhop-repeater medre-openhop-bridge
 
 fi
 python3 lab/openhop_image_pins.py --repeater medre-lab/openhop-repeater:latest \
