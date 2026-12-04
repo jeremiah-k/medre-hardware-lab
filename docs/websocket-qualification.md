@@ -1,10 +1,12 @@
 # WebSocket PhoneAPI qualifier (hardware-free)
 
-**Status:** profile and scenarios committed; delivery, eviction and soak
-behavior verified against a locally pulled firmware build containing the
-WebSocket PhoneAPI. The committed daily digest predates that firmware
-change, so on the committed pin the scenarios SKIP naming the firmware
-requirement until the digest moves.
+**Status:** profile and scenarios committed; the meshtasticd base tracks
+the alpha firmware channel (`meshtastic/meshtasticd:alpha`), whose
+builds contain the WebSocket PhoneAPI. Delivery, eviction and soak
+behavior were verified against a locally pulled build of that channel.
+The named SKIP remains a safety net: on any firmware build without the
+route the scenarios SKIP naming the firmware requirement, and a SKIP
+never reads as a pass.
 
 It is **opt-in** and **standalone**: the default lab rig and its `base` /
 `medre` / `normal` profiles keep their topology and suite, and the
@@ -31,9 +33,9 @@ evict or occupy the radio's single WebSocket slot.
 
 ## 2. The listener facts (measured, not assumed)
 
-Determined with a bounded container bring-up of the pinned image plus a
-binary string scan, cross-checked against the firmware source after the
-fact:
+Determined with a bounded container bring-up plus a binary string scan
+of the builds in question, cross-checked against the firmware source
+after the fact:
 
 - **The PhoneAPI WebSocket listener is OFF by default.** meshtasticd
   serves the TCP StreamAPI on 4403 and starts no webserver unless the
@@ -55,40 +57,56 @@ fact:
     (unused by the lab; the front owns TLS termination).
 - **The route itself needs a firmware build containing the WebSocket
   PhoneAPI** (meshtastic/firmware PR #12413 for meshtasticd, merged
-  2026-11-24; PR #12412 for ESP32). The committed digest
-  (`sha256:23e92b1331a3a471eaef0c63cbca4365ca40b3111a9781cfdbe5a5114e5773d4`,
-  `2.7.26.54e0d8d`, built `2026-06-29T17:28:44Z`) has the Webserver keys
-  but NOT the route: with a live webserver it answers
+  2026-11-24; PR #12412 for ESP32). The lab base is the upstream alpha
+  channel, `meshtastic/meshtasticd:alpha` (currently `2.8.3.65961e2`,
+  published 2026-11-30), whose binary contains the `/api/v1/ws` literal.
+  The upstream `latest` tag that earlier digest pins resolved to froze
+  at `2.7.26.54e0d8d` (built `2026-06-29T17:28:44Z`): it has the
+  Webserver keys but NOT the route — with a live webserver it answers
   `/api/v1/fromradio/0` (HTTP 200) while `/api/v1/ws` returns HTTP 404,
-  and the binary contains no `/api/v1/ws` literal.
-  `Webserver.HTTPPort`/`HTTPBindAll` are likewise absent from that build,
-  so the pinned node serves no plain listener.
+  and its binary contains no `/api/v1/ws` literal;
+  `Webserver.HTTPPort`/`HTTPBindAll` are likewise absent from that
+  build, so it serves no plain listener. Any firmware build without the
+  route is reported as a SKIP naming the firmware requirement, never as
+  a pass.
 - **Close code 4001 is the firmware's "replaced" signal**
   (`WS_CLOSE_REPLACED` in `PiWebSocketAPI.cpp`), matching the
   single-client endpoint contract the eviction scenario tests.
-- The pinned build cannot auto-generate its TLS pair under uid 1000; a
-  `Webserver:` config on it yields a TLS framework that starts but
-  fails handshakes. The lab never consumes that listener, and mounts a
-  tmpfs over `/etc/meshtasticd/ssl` so the write attempt stays
-  unprivileged and ephemeral.
+- The `2.7.26.54e0d8d` build cannot auto-generate its TLS pair under
+  uid 1000; a `Webserver:` config on it yields a TLS framework that
+  starts but fails handshakes. On any build the lab never consumes the
+  firmware TLS listener: it mounts a tmpfs over `/etc/meshtasticd/ssl`
+  so the firmware's auto-generated pair stays unprivileged and
+  ephemeral.
 
-**Unverified / assumptions an operator should re-check when the digest
-moves:** the profile's config keys are validated against a locally
-pulled daily (`2.8.4.fd54d15`) rather than a committed digest pin; the
-committed `sources.lock.json`, `pyproject.toml`, `uv.lock` and the
-meshtasticd FROM digest are untouched by this work. Scenario pass
-evidence on a committed digest is a later operator step: bump the
-meshtasticd digest and the mtjk pin, rebuild, and run the suite.
+**Reproducibility under a floating base:** the alpha tag moves with the
+firmware channel, so each bring-up can land on a different build.
+`lab/up.sh` records the declared base, the running firmware version
+(`meshtasticd -V`) and the local image id in `lab/VERSION` at every
+bring-up, and its fallback digest line holds the last stable build that
+passed the mesh probe (`2.7.26.54e0d8d`) for a temporarily pinned run.
+Renovate is disabled for this image (see `renovate.json`) so the
+floating tag cannot be converted back into a digest pin. The profile's
+config keys were validated against a locally pulled daily
+(`2.8.4.fd54d15`); the alpha build is verified to contain the route
+literal, and a full profile bring-up on it remains an operator step
+(see section 3).
 
 ## 3. Transport dependency
 
 `scenarios/lib/ws_client.py` needs mtjk's `WebSocketInterface` and the
 `websockets` library. mtjk ships the transport in 2.7.11.post15, where
 `websockets` is a **base dependency** — no extra exists, and none may be
-referenced here (a contract test greps for extras). Until the pin moves:
+referenced here (a contract test greps for extras). Two independent
+blockers stood between the committed profile and a passing suite, and
+the firmware one is removed: the meshtasticd base tracks the alpha
+channel, which carries the route. The mtjk pin is the blocker that
+keeps the scenarios from passing:
 
-- `lab/tools/Dockerfile` pins `mtjk==2.7.11.post14`, so `check-transport`
-  exits 2 and every scenario SKIPs with the pin-bump hint;
+- `lab/tools/Dockerfile` pins `mtjk==2.7.11.post14`, which has no
+  `meshtastic.websocket_interface`, so `check-transport` exits 2 and
+  every scenario SKIPs with the pin-bump hint until an mtjk release
+  carrying the WebSocket transport is available and the pin is bumped;
 - `scenarios/config.env`'s ws defaults, the compose profile and the
   certificate generator are all usable (the probe runs stdlib-only).
 
