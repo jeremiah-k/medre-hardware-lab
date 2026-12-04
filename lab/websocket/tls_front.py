@@ -28,6 +28,8 @@ import ssl
 LOGGER = logging.getLogger("ws-tls-front")
 
 DEFAULT_IDLE_TIMEOUT = 900.0
+DEFAULT_DRAIN_TIMEOUT = 30.0
+CLOSE_TIMEOUT = 5.0
 
 
 def build_ssl_context(certfile: str, keyfile: str) -> ssl.SSLContext:
@@ -44,8 +46,9 @@ async def splice(
     upstream_reader: asyncio.StreamReader,
     upstream_writer: asyncio.StreamWriter,
     idle_timeout: float,
+    drain_timeout: float = DEFAULT_DRAIN_TIMEOUT,
 ) -> None:
-    """Move bytes both directions until either side closes or idles out."""
+    """Move bytes both directions until either side closes, errors, or idles out."""
     peer = client_writer.get_extra_info("peername")
 
     async def pump(
@@ -56,23 +59,46 @@ async def splice(
             while True:
                 chunk = await asyncio.wait_for(source.read(65536), idle_timeout)
                 if not chunk:
+                    if sink.can_write_eof():
+                        with contextlib.suppress(
+                            ConnectionError,
+                            ssl.SSLError,
+                            RuntimeError,
+                            NotImplementedError,
+                        ):
+                            sink.write_eof()
                     return
                 sink.write(chunk)
-                await sink.drain()
-        except (TimeoutError, ConnectionError):
+                await asyncio.wait_for(sink.drain(), drain_timeout)
+        except (TimeoutError, ConnectionError, ssl.SSLError):
             return
 
+    tasks = (
+        asyncio.create_task(pump(client_reader, upstream_writer)),
+        asyncio.create_task(pump(upstream_reader, client_writer)),
+    )
     try:
-        await asyncio.gather(
-            pump(client_reader, upstream_writer),
-            pump(upstream_reader, client_writer),
-        )
+        done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+        for task in done:
+            if not task.cancelled():
+                exc = task.exception()
+                if exc is not None:
+                    raise exc
+    except BaseException:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
     finally:
         for writer in (upstream_writer, client_writer):
-            with contextlib.suppress(ConnectionError):
+            with contextlib.suppress(ConnectionError, ssl.SSLError):
                 writer.close()
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(writer.wait_closed(), 5)
+                with contextlib.suppress(TimeoutError, ConnectionError, ssl.SSLError):
+                    await asyncio.wait_for(writer.wait_closed(), CLOSE_TIMEOUT)
         LOGGER.info("splice closed for %s", peer)
 
 
@@ -82,6 +108,7 @@ async def handle_client(
     upstream_host: str,
     upstream_port: int,
     idle_timeout: float,
+    drain_timeout: float = DEFAULT_DRAIN_TIMEOUT,
 ) -> None:
     peer = client_writer.get_extra_info("peername")
     try:
@@ -96,12 +123,18 @@ async def handle_client(
             peer,
             exc,
         )
-        client_writer.close()
-        with contextlib.suppress(ConnectionError):
-            await client_writer.wait_closed()
+        with contextlib.suppress(ConnectionError, ssl.SSLError):
+            client_writer.close()
+            with contextlib.suppress(TimeoutError, ConnectionError, ssl.SSLError):
+                await asyncio.wait_for(client_writer.wait_closed(), CLOSE_TIMEOUT)
         return
     await splice(
-        client_reader, client_writer, upstream_reader, upstream_writer, idle_timeout
+        client_reader,
+        client_writer,
+        upstream_reader,
+        upstream_writer,
+        idle_timeout,
+        drain_timeout=drain_timeout,
     )
 
 
