@@ -15,7 +15,7 @@ dependencies = []
 [project.optional-dependencies]
 hardware = [
   "medre==0.3.2",
-  "medre-adapter-meshtastic==0.3.0",
+  "medre-adapter-meshtastic==0.3.2",
   "medre-adapter-lxmf==0.3.0",
 ]
 meshcore = ["medre-adapter-meshcore>=0.3.0,<0.4.0"]
