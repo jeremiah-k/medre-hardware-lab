@@ -25,10 +25,11 @@
 # (mmrelay-src build context, /src bind mount) and shadowed in via
 # PYTHONPATH=/src/src, so branch iteration needs no rebuild.
 #
-# NOTE on the image pin: the owner directive is to track the DAILY firmware
-# channel. meshtasticd 2.7.15 (the CI-pinned digest) does not support
-# Config.EnableUDP, which the peer-node mesh requires. Fallback digest of the
-# last bring-up that passed is recorded in lab/VERSION.
+# NOTE on the image pin: the owner directive is to track the ALPHA firmware
+# channel (meshtastic/meshtasticd:alpha; the upstream latest tag froze at
+# 2.7.26.54e0d8d in June 2026 and no longer publishes). meshtasticd 2.7.15
+# does not support Config.EnableUDP, which the peer-node mesh requires.
+# Fallback digest of the last bring-up that passed is recorded in lab/VERSION.
 # =============================================================================
 name: medre-lab
 
@@ -149,8 +150,8 @@ x-mmrelay-common: &mmrelay-common
 # Config.EnableUDP and thus all cross-node sim-radio meshing.
 #
 # Unprivileged runtime: upstream meshtasticd ships no /data and runs as root.
-# The derived image (lab/meshtasticd/Dockerfile, digest-pinned FROM the
-# upstream daily) pre-owns /data and /var/lib/meshtasticd for uid 1000, so
+# The derived image (lab/meshtasticd/Dockerfile, FROM the upstream alpha
+# tag) pre-owns /data and /var/lib/meshtasticd for uid 1000, so
 # fresh named volumes seed 1000-owned state and meshtasticd writes
 # (--fsdir=/data) as uid 1000 with no root anywhere in the bring-up path.
 # The tmpfs over /var/lib/meshtasticd (unused when --fsdir=/data) also stops
@@ -419,7 +420,7 @@ services:
   # meshnets; the three meshes are L2-isolated from each other, so every
   # bridge sits on its OWN mesh (loop-free star: no bridge shares a meshnet
   # with another bridge, which is what closed the cross-bridge loop under the
-  # stress `medre` profile). Same pinned daily image + sim-radio config +
+  # stress `medre` profile). Same alpha-channel image + sim-radio config +
   # /proc healthcheck as every other node.
   # -------------------------------------------------------------------------
   meshtasticd-c-medre:

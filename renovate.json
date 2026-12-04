@@ -43,6 +43,11 @@
       "groupName": "medre family"
     },
     {
+      "description": "The meshtasticd base tracks the firmware alpha channel by owner directive: the floating alpha tag is the policy, and a digest pin would freeze the lab on the build a pin merged against (the digest-pinned FROM held 2.7.26.54e0d8d, built before the PhoneAPI WebSocket route landed). Reproducibility lives in the lab/VERSION bring-up record and the fallback digest line in lab/up.sh, so Renovate does not manage this image",
+      "matchPackageNames": ["meshtastic/meshtasticd"],
+      "enabled": false
+    },
+    {
       "description": "Trunk tool pins are refreshed by deliberate trunk upgrade rounds, not tracked as dependencies",
       "matchFileNames": [".trunk/trunk.yaml"],
       "enabled": false

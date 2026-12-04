@@ -649,9 +649,9 @@ fi
 # client alone.
 #
 # The node's PhoneAPI WebSocket route needs firmware containing the
-# WebSocket PhoneAPI (meshtastic/firmware PR #12413); on the committed
-# daily digest the services come up and the scenarios SKIP naming that
-# requirement, so the rig proves its wiring either way.
+# WebSocket PhoneAPI (meshtastic/firmware PR #12413); on a firmware build
+# without the route the services come up and the scenarios SKIP naming
+# that requirement, so the rig proves its wiring either way.
 if ((WITH_WEBSOCKET)); then
 	COMPOSE=(docker compose --profile websocket)
 
@@ -1480,7 +1480,7 @@ images:
   meshtasticd_declared_base: ${MESHTASTICD_REF}
   meshtasticd_local_image_id: ${MESHTASTICD_IMAGE_ID}
   meshtasticd_firmware: $(docker exec medre-lab-mesh-a meshtasticd -V 2>/dev/null | tail -1)
-  meshtasticd_fallback: meshtastic/meshtasticd@sha256:23e92b1331a3a471eaef0c63cbca4365ca40b3111a9781cfdbe5a5114e5773d4 # 2.7.26, last stable that passed the mesh probe; pin here temporarily if a daily breaks bring-up
+  meshtasticd_fallback: meshtastic/meshtasticd@sha256:23e92b1331a3a471eaef0c63cbca4365ca40b3111a9781cfdbe5a5114e5773d4 # 2.7.26, last stable that passed the mesh probe; pin here temporarily if an alpha breaks bring-up
   synapse_declared_base: ${SYNAPSE_REF}
   synapse_local_image_id: ${SYNAPSE_IMAGE_ID}
   meshtasticd_runtime: medre-lab/meshtasticd-lab:latest (runtime user 1000:1000; declared base above, actual local image ID recorded)

@@ -186,9 +186,9 @@ else:
 # ws_require_surface: shared gates for every websocket scenario. SKIPs name
 # the missing rig capability precisely:
 #   * route "absent"  the firmware build predates the WebSocket PhoneAPI
-#     (meshtastic/firmware PR #12413); bring up a daily build containing it.
+#     (meshtastic/firmware PR #12413); bring up a firmware build containing it.
 #   * route "silent"  the plain PhoneAPI listener behind the TLS front is
-#     absent (the same firmware requirement, from the pinned build).
+#     absent (the same firmware requirement, from the build in use).
 #   * transport exit 2  the pinned mtjk has no WebSocket transport; the hint
 #     names the pin bump. ws_client.py probes run stdlib-only, so this gate
 #     follows the route gate and the operator sees both facts.
@@ -201,7 +201,7 @@ ws_require_surface() {
 		absent)
 			SC_SKIP "the node's firmware has no PhoneAPI WebSocket route" \
 				"${probe_json}
-REQUIREMENT FOR THE RIG: a meshtasticd build containing the WebSocket PhoneAPI (meshtastic/firmware PR #12413, merged 2026-11-24); the committed daily digest predates it"
+REQUIREMENT FOR THE RIG: a meshtasticd build containing the WebSocket PhoneAPI (meshtastic/firmware PR #12413, merged 2026-11-24); the firmware build in use predates it"
 			;;
 		silent)
 			SC_SKIP "no plain PhoneAPI listener behind the TLS front" \
