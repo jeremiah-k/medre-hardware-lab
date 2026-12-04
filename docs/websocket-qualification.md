@@ -90,21 +90,13 @@ literal. The profile scenarios are the delivery check.
 
 ## 3. Transport dependency
 
-`scenarios/lib/ws_client.py` needs mtjk's `WebSocketInterface` and the
-`websockets` library. mtjk ships the transport in 2.7.11.post15, where
-`websockets` is a **base dependency** — no extra exists, and none may be
-referenced here (a contract test greps for extras). Both blockers
-between the committed profile and a passing suite are removed at the
-source level: the meshtasticd base tracks the alpha channel, which
-carries the route, and `lab/tools/Dockerfile` pins
-`mtjk==2.7.11.post15`. What remains is image delivery:
+The scenario client uses the WebSocket transport shipped with mtjk
+2.7.11.post15. The lab-tools image pins that version and installs its
+`websockets` dependency automatically.
 
-- the running lab-tools image must be built from the post15 pin. An
-  image built from an earlier pin has no `meshtastic.websocket_interface`,
-  so `check-transport` exits 2 and every scenario SKIPs naming the
-  image rebuild (`lab/up.sh --websocket` or `compose build lab-tools`);
-- `scenarios/config.env`'s ws defaults, the compose profile and the
-  certificate generator are all usable (the probe runs stdlib-only).
+Use `lab/up.sh --websocket` to build the matching images. If an older
+lab-tools image is reused, each scenario reports a skip and asks for an
+image rebuild.
 
 ## 4. Certificate material
 
