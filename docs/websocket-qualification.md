@@ -97,17 +97,16 @@ literal, and a full profile bring-up on it remains an operator step
 `scenarios/lib/ws_client.py` needs mtjk's `WebSocketInterface` and the
 `websockets` library. mtjk ships the transport in 2.7.11.post15, where
 `websockets` is a **base dependency** — no extra exists, and none may be
-referenced here (a contract test greps for extras). Two independent
-blockers stood between the committed profile and a passing suite, and
-the firmware one is removed: the meshtasticd base tracks the alpha
-channel, which carries the route. The mtjk pin is the blocker that
-keeps the scenarios from passing:
+referenced here (a contract test greps for extras). Both blockers
+between the committed profile and a passing suite are removed at the
+source level: the meshtasticd base tracks the alpha channel, which
+carries the route, and `lab/tools/Dockerfile` pins
+`mtjk==2.7.11.post15`. What remains is image delivery:
 
-- `lab/tools/Dockerfile` pins `mtjk==2.7.11.post14`, which has no
-  `meshtastic.websocket_interface`, so `check-transport` exits 2 and
-  every scenario SKIPs with the pin-bump hint until the pin moves to
-  2.7.11.post15 (published on PyPI, with `websockets` as a base
-  dependency) and the lab-tools image is rebuilt;
+- the running lab-tools image must be built from the post15 pin. An
+  image built from an earlier pin has no `meshtastic.websocket_interface`,
+  so `check-transport` exits 2 and every scenario SKIPs naming the
+  image rebuild (`lab/up.sh --websocket` or `compose build lab-tools`);
 - `scenarios/config.env`'s ws defaults, the compose profile and the
   certificate generator are all usable (the probe runs stdlib-only).
 

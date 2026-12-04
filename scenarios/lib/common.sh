@@ -189,8 +189,9 @@ else:
 #     (meshtastic/firmware PR #12413); bring up a firmware build containing it.
 #   * route "silent"  the plain PhoneAPI listener behind the TLS front is
 #     absent (the same firmware requirement, from the build in use).
-#   * transport exit 2  the pinned mtjk has no WebSocket transport; the hint
-#     names the pin bump. ws_client.py probes run stdlib-only, so this gate
+#   * transport exit 2  the running lab-tools image has no WebSocket
+#     transport; the hint names the image rebuild the post15 pin requires.
+#     ws_client.py probes run stdlib-only, so this gate
 #     follows the route gate and the operator sees both facts.
 ws_require_surface() {
 	local probe_json transport_json

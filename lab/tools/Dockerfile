@@ -25,7 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # configuration matches CI behavior exactly; vodozemac matches the branch venv.
 RUN pip install --no-cache-dir \
     "requests==2.34.2" \
-    "mtjk==2.7.11.post14" \
+    "mtjk==2.7.11.post15" \
     "vodozemac==0.9.0.post2"
 
 COPY lab/tools/ /opt/lab-tools/

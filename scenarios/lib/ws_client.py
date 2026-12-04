@@ -9,7 +9,8 @@ Subcommands (all print one JSON verdict on stdout):
                                     and the websockets library are
                                     importable; exit 2 otherwise (the
                                     scenario layer turns that into a SKIP
-                                    naming the pin that must move).
+                                    naming the lab-tools image rebuild the
+                                    transport pin requires).
 
     probe HOST PORT [--tls --ca F --server-name N]
         Raw WebSocket upgrade against /api/v1/ws. Reports the HTTP
@@ -67,9 +68,10 @@ import radio  # scenarios/lib/radio.py: peer TCP connect/inject/packet views
 PEER_PATH = "/api/v1/ws"
 REPLACED_FAILURE_SIGNATURE = "replaced by another client"
 TRANSPORT_HINT = (
-    "mtjk 2.7.11.post15 ships the WebSocket transport with websockets as a "
-    "base dependency and is published on PyPI; bump the mtjk pin in "
-    "lab/tools/Dockerfile to it and rebuild the lab-tools image"
+    "the mtjk pin in lab/tools/Dockerfile is 2.7.11.post15, which ships "
+    "the WebSocket transport with websockets as a base dependency; "
+    "rebuild the lab-tools image (lab/up.sh --websocket or compose build "
+    "lab-tools) so the running image installs it"
 )
 
 

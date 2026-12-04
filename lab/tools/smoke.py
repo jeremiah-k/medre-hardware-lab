@@ -65,7 +65,7 @@ class PeerNode:
         node_ref = self
 
         def on_packet(packet, iface=None, interface=None, **kwargs):
-            # mtjk (2.7.11.post14) publishes the receiving interface as the
+            # mtjk (2.7.11.post15) publishes the receiving interface as the
             # `interface` kwarg; older releases used `iface`. With multiple
             # TCPInterfaces in one process the filter MUST engage or every
             # listener records every interface's packets.
