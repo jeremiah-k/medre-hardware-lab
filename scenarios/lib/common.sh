@@ -130,9 +130,13 @@ lib_py() {
 # lab/state/websocket/ tree, which compose binds read-only into ws-probe at
 # /certs).
 ws_run() {
+	local -a command=(python3 "${SCENARIOS_LIB_DIR}/ws_client.py")
+	if [[ $1 == soak ]]; then
+		# Bound the probe inside the container, including blocking SDK calls.
+		command=(timeout --kill-after=2s "${WS_SOAK_DEADLINE}s" "${command[@]}")
+	fi
 	docker compose -f "${LAB_COMPOSE_FILE}" --profile websocket \
-		run --rm --no-deps ws-probe \
-		python3 "${SCENARIOS_LIB_DIR}/ws_client.py" "$@"
+		run --rm --no-deps ws-probe "${command[@]}" "$@"
 }
 
 require_ws_rig() {

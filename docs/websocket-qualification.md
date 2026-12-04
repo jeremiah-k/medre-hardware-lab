@@ -152,7 +152,8 @@ lab/down.sh
 - **websocket-soak** — bounded rounds (`WS_SOAK_ROUNDS`, default 6)
   hold the session through idle intervals (`WS_SOAK_INTERVAL`, 10s),
   round-trip per round, and stage the eviction cycle every
-  `WS_SOAK_EVERY` (3) rounds under a hard `WS_SOAK_DEADLINE` (300s).
+  `WS_SOAK_EVERY` (3) rounds. `WS_SOAK_DEADLINE` (300s) bounds the probe
+  process, including any blocking client calls.
 
 Each scenario SKIPs (exit 2, neutral) with the exact missing rig
 capability: profile down, certificate material absent, firmware without

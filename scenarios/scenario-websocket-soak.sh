@@ -25,8 +25,7 @@
 # BOUNDS (contract defaults in scenarios/config.env; rig overrides win):
 #   WS_SOAK_ROUNDS (6) rounds, WS_SOAK_INTERVAL (10s) idle between rounds,
 #   an eviction every WS_SOAK_EVERY (3) rounds, and a hard WS_SOAK_DEADLINE
-#   (300s): the client stops at the deadline and reports what it finished,
-#   so the scenario can never run away.
+#   (300s) for the probe process. Exceeding that deadline fails the scenario.
 #
 # WHAT IT DOES NOT PROVE
 # ----------------------

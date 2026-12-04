@@ -341,3 +341,21 @@ def test_cmd_soak_skips_sleep_after_final_round_and_enforces_deadline(
     payload = json.loads(capsys.readouterr().out)
     assert any("deadline" in item for item in payload["failures"])
     assert sleeps == []
+
+    # A final receive that returns after its budget cannot qualify the round.
+    now[0] = 300.0
+    monkeypatch.setattr(
+        ws_client, "wait_peer_text", lambda _c, _p, text, _t: ({"text": text}, 1)
+    )
+
+    def slow_receive(_collector, _interface, text, timeout):
+        assert timeout == 5.0
+        now[0] += 6.0
+        return {"text": text}, 1
+
+    monkeypatch.setattr(ws_client, "wait_ws_text", slow_receive)
+    args_tight.rounds = 1
+    assert ws_client.cmd_soak(args_tight) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["rounds_ok"] == 0
+    assert payload["failures"] == ["round 1: soak deadline hit"]

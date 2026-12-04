@@ -573,7 +573,11 @@ def cmd_soak(args: argparse.Namespace) -> int:
                     f"round {round_index}: inbound marker never received"
                 )
                 break
-            latency = time.monotonic() - started
+            finished = time.monotonic()
+            if finished >= deadline:
+                verdict["failures"].append(f"round {round_index}: soak deadline hit")
+                break
+            latency = finished - started
             verdict["rounds_ok"] += 1
             verdict["max_roundtrip_latency"] = round(
                 max(verdict["max_roundtrip_latency"], latency), 3
@@ -625,6 +629,8 @@ def cmd_soak(args: argparse.Namespace) -> int:
                     )
                     break
                 time.sleep(sleep_budget)
+        if not verdict["failures"] and time.monotonic() >= deadline:
+            verdict["failures"].append("soak deadline hit")
         verdict["verdict"] = "pass" if not verdict["failures"] else "fail"
         out(verdict)
         return 0 if not verdict["failures"] else 1
