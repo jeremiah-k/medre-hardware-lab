@@ -12,7 +12,7 @@
 # =============================================================================
 
 # The pinned vodozemac release publishes CPython 3.14 Linux wheels.
-FROM python:3.14-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d
+FROM python:3.15-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
