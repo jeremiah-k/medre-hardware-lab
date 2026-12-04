@@ -55,11 +55,14 @@ fact:
     (unused by the lab; the front owns TLS termination).
 - **The route itself needs a firmware build containing the WebSocket
   PhoneAPI** (meshtastic/firmware PR #12413 for meshtasticd, merged
-  2026-11-24; PR #12412 for ESP32). The committed daily digest
-  (2.8.3.b78db83, built 2026-11-10) has the Webserver keys but NOT the
-  route: with a live webserver it answers `/api/v1/fromradio/0` (HTTP 200) while `/api/v1/ws` returns HTTP 404, and the binary contains no
-  `/api/v1/ws` literal. `Webserver.HTTPPort`/`HTTPBindAll` are likewise
-  absent from that build, so the pinned node serves no plain listener.
+  2026-11-24; PR #12412 for ESP32). The committed digest
+  (`sha256:23e92b1331a3a471eaef0c63cbca4365ca40b3111a9781cfdbe5a5114e5773d4`,
+  `2.7.26.54e0d8d`, built `2026-06-29T17:28:44Z`) has the Webserver keys
+  but NOT the route: with a live webserver it answers
+  `/api/v1/fromradio/0` (HTTP 200) while `/api/v1/ws` returns HTTP 404,
+  and the binary contains no `/api/v1/ws` literal.
+  `Webserver.HTTPPort`/`HTTPBindAll` are likewise absent from that build,
+  so the pinned node serves no plain listener.
 - **Close code 4001 is the firmware's "replaced" signal**
   (`WS_CLOSE_REPLACED` in `PiWebSocketAPI.cpp`), matching the
   single-client endpoint contract the eviction scenario tests.

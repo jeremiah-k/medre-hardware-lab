@@ -17,7 +17,7 @@
 # The digest pin is tracked by Renovate's dockerfile manager (see
 # renovate.json); compose references this build via medre-lab/meshtasticd-lab.
 # =============================================================================
-# Pinned upstream base (Renovate tracks this FROM digest): daily 2.8.3.b78db83.
+# Pinned upstream base (Renovate tracks this FROM digest): 2.7.26.54e0d8d (built 2026-06-29T17:28:44Z).
 FROM meshtastic/meshtasticd@sha256:23e92b1331a3a471eaef0c63cbca4365ca40b3111a9781cfdbe5a5114e5773d4
 
 RUN mkdir -p /data /var/lib/meshtasticd && chown -R 1000:1000 /data /var/lib/meshtasticd
