@@ -491,6 +491,11 @@ async def _stage_eviction(args: argparse.Namespace, stage_timeout: float) -> Non
     await _close_evictor(evictor)
 
 
+def _soak_budget(deadline: float, cap: float) -> float:
+    """Remaining seconds before `deadline`, bounded above by `cap`."""
+    return max(0.0, min(cap, deadline - time.monotonic()))
+
+
 def cmd_soak(args: argparse.Namespace) -> int:
     error = transport_import_error()
     if error is not None:
@@ -522,7 +527,8 @@ def cmd_soak(args: argparse.Namespace) -> int:
     try:
         peer = radio.connect(args.peer_host, args.peer_port)
         for round_index in range(1, args.rounds + 1):
-            if time.monotonic() >= deadline:
+            connect_budget = _soak_budget(deadline, args.stage_timeout)
+            if connect_budget <= 0:
                 verdict["failures"].append(f"round {round_index}: soak deadline hit")
                 break
             if ws_interface is None:
@@ -530,23 +536,35 @@ def cmd_soak(args: argparse.Namespace) -> int:
             elif not ws_interface.isConnected.is_set():
                 _reconnect(ws_interface)
                 verdict["reconnects"] += 1
-            if not ws_interface.isConnected.wait(args.stage_timeout):
+            connect_budget = _soak_budget(deadline, args.stage_timeout)
+            if connect_budget <= 0:
+                verdict["failures"].append(f"round {round_index}: soak deadline hit")
+                break
+            if not ws_interface.isConnected.wait(connect_budget):
                 verdict["failures"].append(f"round {round_index}: not connected")
                 break
 
             started = time.monotonic()
             marker = f"SOAK-{round_index}-{int(started)}"
             marker_in = marker + "-in"
+            outbound_budget = _soak_budget(deadline, args.phase_timeout)
+            if outbound_budget <= 0:
+                verdict["failures"].append(f"round {round_index}: soak deadline hit")
+                break
             ws_interface.sendText(marker)
-            sniffed, _ = wait_peer_text(collector, peer, marker, args.phase_timeout)
+            sniffed, _ = wait_peer_text(collector, peer, marker, outbound_budget)
             if sniffed is None:
                 verdict["failures"].append(
                     f"round {round_index}: outbound marker never sniffed"
                 )
                 break
+            inbound_budget = _soak_budget(deadline, args.phase_timeout)
+            if inbound_budget <= 0:
+                verdict["failures"].append(f"round {round_index}: soak deadline hit")
+                break
             radio.send_text(peer, marker_in, None, None)
             received, _ = wait_ws_text(
-                collector, ws_interface, marker_in, args.phase_timeout
+                collector, ws_interface, marker_in, inbound_budget
             )
             if received is None:
                 verdict["failures"].append(
@@ -560,23 +578,51 @@ def cmd_soak(args: argparse.Namespace) -> int:
             )
 
             if args.evict_every and round_index % args.evict_every == 0:
+                evict_budget = _soak_budget(deadline, args.stage_timeout)
+                if evict_budget <= 0:
+                    verdict["failures"].append(
+                        f"round {round_index}: soak deadline hit"
+                    )
+                    break
                 verdict["evictions"] += 1
-                asyncio.run(_stage_eviction(args, args.stage_timeout))
-                failure = _wait_replaced(ws_interface, args.stage_timeout)
+                asyncio.run(_stage_eviction(args, evict_budget))
+                replaced_budget = _soak_budget(deadline, args.stage_timeout)
+                if replaced_budget <= 0:
+                    verdict["failures"].append(
+                        f"round {round_index}: soak deadline hit"
+                    )
+                    break
+                failure = _wait_replaced(ws_interface, replaced_budget)
                 if failure is None or REPLACED_FAILURE_SIGNATURE not in failure:
                     verdict["failures"].append(
                         f"round {round_index}: staged eviction did not "
                         "produce the 4001 replaced close"
                     )
                     break
+                reconnect_budget = _soak_budget(deadline, args.stage_timeout)
+                if reconnect_budget <= 0:
+                    verdict["failures"].append(
+                        f"round {round_index}: soak deadline hit"
+                    )
+                    break
                 _reconnect(ws_interface)
                 verdict["reconnects"] += 1
-                if not ws_interface.isConnected.wait(args.stage_timeout):
+                if not ws_interface.isConnected.wait(
+                    _soak_budget(deadline, args.stage_timeout)
+                ):
                     verdict["failures"].append(
                         f"round {round_index}: reconnect after 4001 failed"
                     )
                     break
-            time.sleep(args.interval)
+
+            if round_index < args.rounds:
+                sleep_budget = _soak_budget(deadline, args.interval)
+                if sleep_budget <= 0:
+                    verdict["failures"].append(
+                        f"round {round_index + 1}: soak deadline hit"
+                    )
+                    break
+                time.sleep(sleep_budget)
         verdict["verdict"] = "pass" if not verdict["failures"] else "fail"
         out(verdict)
         return 0 if not verdict["failures"] else 1

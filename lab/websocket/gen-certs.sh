@@ -41,6 +41,7 @@ CA_DAYS=3650
 SERVER_DAYS=30
 SERVER_DNS="ws-tls-front"
 SERVER_IP="127.0.0.1"
+SERVER_SANS="DNS:${SERVER_DNS},DNS:meshtasticd-ws,DNS:localhost,IP:${SERVER_IP}"
 
 command -v openssl >/dev/null 2>&1 ||
 	{
@@ -48,6 +49,7 @@ command -v openssl >/dev/null 2>&1 ||
 		exit 1
 	}
 
+umask 077
 mkdir -p "${STATE_DIR}"
 chmod 0700 "${STATE_DIR}"
 
@@ -70,11 +72,27 @@ ca_is_strict() {
 		grep -q "Certificate Sign" <<<"${text}"
 }
 
+# The server certificate must chain to ca.pem and match server.key; mismatched
+# or orphaned files from an interrupted run trigger regeneration.
+server_chains_to_ca() {
+	[[ -f ${STATE_DIR}/ca.pem && -f ${STATE_DIR}/server.pem ]] || return 1
+	openssl verify -CAfile "${STATE_DIR}/ca.pem" "${STATE_DIR}/server.pem" >/dev/null 2>&1
+}
+
+server_matches_key() {
+	[[ -f ${STATE_DIR}/server.pem && -s ${STATE_DIR}/server.key ]] || return 1
+	local cert_pub key_pub
+	cert_pub="$(openssl x509 -in "${STATE_DIR}/server.pem" -pubkey -noout 2>/dev/null)" || return 1
+	key_pub="$(openssl pkey -in "${STATE_DIR}/server.key" -pubout 2>/dev/null)" || return 1
+	[[ -n ${cert_pub} && ${cert_pub} == "${key_pub}" ]]
+}
+
 if ((FORCE == 0)) &&
 	ca_is_strict &&
 	reusable ca.pem "${CA_DAYS}" &&
 	reusable server.pem "${SERVER_DAYS}" &&
-	[[ -s ${STATE_DIR}/server.key ]]; then
+	server_chains_to_ca &&
+	server_matches_key; then
 	echo "WebSocket certificate material present and current: ${STATE_DIR}"
 	exit 0
 fi
@@ -104,12 +122,12 @@ openssl req -newkey rsa:2048 -nodes \
 openssl x509 -req -in "${STATE_DIR}/server.csr" \
 	-CA "${STATE_DIR}/ca.pem" -CAkey "${STATE_DIR}/ca.key" -CAcreateserial \
 	-out "${STATE_DIR}/server.pem" -days "${SERVER_DAYS}" -sha256 \
-	-extfile <(printf 'subjectAltName=DNS:%s,DNS:meshtasticd-ws,DNS:localhost,IP:%s\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' \
-		"${SERVER_DNS}" "${SERVER_IP}") >/dev/null 2>&1
+	-extfile <(printf 'subjectAltName=%s\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' \
+		"${SERVER_SANS}") >/dev/null 2>&1
 
 chmod 0600 "${STATE_DIR}/ca.key" "${STATE_DIR}/server.key"
 chmod 0644 "${STATE_DIR}/ca.pem" "${STATE_DIR}/server.pem" "${STATE_DIR}/server.csr"
 
 echo "  CA:          ${STATE_DIR}/ca.pem (CA key retained alongside)"
-echo "  Front cert:  ${STATE_DIR}/server.pem (SAN: DNS:${SERVER_DNS}, IP:${SERVER_IP})"
+echo "  Front cert:  ${STATE_DIR}/server.pem (SAN: ${SERVER_SANS})"
 echo "Material is private state; it is never committed or baked into images."

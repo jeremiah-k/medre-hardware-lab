@@ -240,3 +240,104 @@ def test_commands_reject_mismatched_server_name_before_connecting_peer(
     assert peer_called is False
     payload = json.loads(capsys.readouterr().out)
     assert "server-name" in payload["error"]
+
+
+def test_cmd_soak_skips_sleep_after_final_round_and_enforces_deadline(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Soak does not sleep after the last round and respects deadline mid-round."""
+    sleeps: list[float] = []
+    now = [100.0]
+
+    class _FakeWS:
+        def __init__(self) -> None:
+            self.isConnected = threading.Event()
+            self.isConnected.set()
+            self.failure = None
+
+        def sendText(self, _text: str):
+            return types.SimpleNamespace(id=1)
+
+        def close(self) -> None:
+            return
+
+    class _FakeCollector:
+        def close(self) -> None:
+            return
+
+    class _FakePeer:
+        def close(self) -> None:
+            return
+
+    monkeypatch.setattr(ws_client, "transport_import_error", lambda: None)
+    monkeypatch.setattr(ws_client, "PacketCollector", _FakeCollector)
+    monkeypatch.setattr(ws_client, "open_ws_interface", lambda _a: _FakeWS())
+    monkeypatch.setattr(ws_client.radio, "connect", lambda _h, _p: _FakePeer())
+    monkeypatch.setattr(
+        ws_client.radio, "send_text", lambda _p, _t, _c, _r: {"packet_id": 2}
+    )
+    monkeypatch.setattr(
+        ws_client, "wait_peer_text", lambda _c, _p, text, _t: ({"text": text}, 1)
+    )
+    monkeypatch.setattr(
+        ws_client, "wait_ws_text", lambda _c, _w, text, _t: ({"text": text}, 1)
+    )
+    monkeypatch.setattr(ws_client.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(
+        ws_client.time,
+        "sleep",
+        lambda secs: (sleeps.append(secs), now.__setitem__(0, now[0] + secs)),
+    )
+
+    # Case 1: 3 rounds, plenty of deadline -> only 2 sleeps (none after round 3).
+    args = _endpoint_args(
+        peer_host="meshtasticd-ws-peer",
+        peer_port=4403,
+        rounds=3,
+        interval=10.0,
+        evict_every=0,
+        deadline=100.0,
+        phase_timeout=15.0,
+        stage_timeout=15.0,
+    )
+    rc = ws_client.cmd_soak(args)
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["rounds_ok"] == 3
+    assert sleeps == [10.0, 10.0]
+
+    # Case 2: deadline expires mid-round before inbound receive -> stops cleanly.
+    sleeps.clear()
+    now[0] = 200.0
+
+    def _slow_outbound(_c, _p, text, timeout):
+        assert timeout <= 5.0
+        now[0] += 6.0  # pushes past deadline (200 + 5 = 205)
+        return {"text": text}, 1
+
+    ws_receive_called = False
+
+    def _fail_inbound(*_a, **_kw):
+        nonlocal ws_receive_called
+        ws_receive_called = True
+        return None, 0
+
+    monkeypatch.setattr(ws_client, "wait_peer_text", _slow_outbound)
+    monkeypatch.setattr(ws_client, "wait_ws_text", _fail_inbound)
+
+    args_tight = _endpoint_args(
+        peer_host="meshtasticd-ws-peer",
+        peer_port=4403,
+        rounds=3,
+        interval=10.0,
+        evict_every=0,
+        deadline=5.0,
+        phase_timeout=45.0,
+        stage_timeout=30.0,
+    )
+    rc = ws_client.cmd_soak(args_tight)
+    assert rc == 1
+    assert ws_receive_called is False
+    payload = json.loads(capsys.readouterr().out)
+    assert any("deadline" in item for item in payload["failures"])
+    assert sleeps == []
