@@ -111,6 +111,13 @@ def test_qualify_runner_registers_the_irc_case(qualify_source):
     assert "MEDRE_CHAT_QUALIFICATION_LOGLEVEL" in qualify_source
     assert "relay_ceiling" in qualify_source
     assert "(400, 440)" in qualify_source
+    # The ceiling case is a real check: the expected relayed text is the
+    # adapter's ceiling-truncated write, and the server relays it intact.
+    assert "expected_relayed" in qualify_source
+    assert "adapter_truncated_bytes" in qualify_source
+    assert '"relayed_intact": received == expected_relayed' in qualify_source
+    assert "assert received == expected_relayed" in qualify_source
+    assert 'adapter_config["max_text_bytes"]' in qualify_source
     assert ".irc-scan-secret" in qualify_source
     shell = (CHAT_SERVICES / "qualify.sh").read_text(encoding="utf-8")
     assert "genpasswd" in shell

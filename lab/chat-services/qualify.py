@@ -320,17 +320,22 @@ async def qualify(session, base, secret, evidence, name, fixture):
 
         check_reverse_receipt(paths.database_path, name, fixture.outbound_id)
 
-        # Relay fidelity at the adapter's ceiling: bodies pass through the
-        # adapter untruncated (the rig config sets its hard byte ceiling),
-        # so what changes between sent and received is the server's relay
-        # prefix arithmetic on a long nick!user@host. Runs in its own
-        # session AFTER the strict one-row receipt check, because each
-        # measured delivery writes another receipt row.
+        # Relay fidelity at the adapter's ceiling: the adapter relays each
+        # body with an attribution prefix and truncates prefix+body to its
+        # configured byte ceiling (the rig sets it via max_text_bytes); the
+        # server then relays every byte the bridge wrote, untouched. The
+        # case asserts exactly that — the expected relayed text is the
+        # prefixed body cut to the ceiling — and records separately how
+        # many bytes the adapter cut and whether the body itself survived.
+        # Runs in its own session AFTER the strict one-row receipt check,
+        # because each measured delivery writes another receipt row.
         ceiling = {}
         if name == "irc":
+            text_ceiling = adapter_config["max_text_bytes"]
             measured = RuntimeBuilder(loaded, paths).build()
             await measured.start()
             try:
+                prefixes = set()
                 for length in (400, 440):
                     marker = f"ceiling-{length}-"
                     body = marker + "x" * (length - len(marker))
@@ -352,14 +357,33 @@ async def qualify(session, base, secret, evidence, name, fixture):
 
                     await wait_until(delivered_ceiling)
                     received = (await delivered_ceiling())[-1]
-                    body_received = received[received.index(marker) :]
+                    prefix = received[: received.index(marker)]
+                    prefixes.add(prefix)
+                    prefixed = prefix + body
+                    truncated = max(0, len(prefixed.encode("utf-8")) - text_ceiling)
+                    expected_relayed = (prefixed.encode("utf-8")[:text_ceiling]).decode(
+                        "utf-8"
+                    )
+                    # The server relays what the bridge wrote, byte for byte.
+                    assert received == expected_relayed, (
+                        f"the relayed text diverges from the adapter's "
+                        f"ceiling-truncated write for the {length}-byte body"
+                    )
+                    body_intact = truncated == 0
                     ceiling[str(length)] = {
                         "matrix_body_bytes": len(body.encode("utf-8")),
                         "received_bytes": len(received.encode("utf-8")),
-                        "attribution_prefix": received[: received.index(marker)],
-                        "body_bytes_received": len(body_received.encode("utf-8")),
-                        "body_intact": body_received == body,
+                        "attribution_prefix": prefix,
+                        "adapter_truncated_bytes": truncated,
+                        "relayed_intact": received == expected_relayed,
+                        "body_bytes_received": len(
+                            received[received.index(marker) :].encode("utf-8")
+                        ),
+                        # At the ceiling the prefix eats into the budget, so
+                        # the body itself is shortened by design.
+                        "body_intact": body_intact,
                     }
+                assert len(prefixes) == 1, prefixes
             finally:
                 await stop_recorded(measured, "ceiling")
 

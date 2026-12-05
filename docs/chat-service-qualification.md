@@ -86,8 +86,11 @@ support bundle carries no credential. Because IRC has no server-side
 redelivery, a repeated identical line is a new message and is not treated
 as a duplicate; the no-replay check covers the restart. The runner then
 measures relay fidelity at the adapter's ceiling: Matrix bodies of 400
-and 440 bytes go out under a long bridge prefix, and the case records the
-exact byte count and integrity of what the counterpart client receives.
+and 440 bytes go out under a long bridge prefix, and the case asserts
+that recipients receive exactly the adapter's ceiling-truncated write —
+the adapter cuts prefix+body to its byte ceiling (so a 440-byte body
+arrives shortened by the prefix length, by design), and the server
+relays every byte the bridge wrote untouched.
 
 Set `MEDRE_CHAT_QUALIFICATION_LOGLEVEL=DEBUG` to capture the wire log of
 every client, the adapter included: the multiline `CAP LS 302`
