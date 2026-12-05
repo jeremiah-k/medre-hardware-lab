@@ -166,5 +166,8 @@ def test_documentation_describes_the_irc_campaign():
     assert "--irc-wheel" in guide
     assert "ergochat/ergo@sha256:" in guide
     assert "SSL_CERT_FILE" in guide
+    assert "MEDRE_CHAT_QUALIFICATION_LOGLEVEL" in guide
+    assert "credential-scan.json" in guide
+    assert "oper KILL" in guide
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert "IRC" in readme

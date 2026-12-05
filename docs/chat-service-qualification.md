@@ -66,11 +66,12 @@ made to trust the chain: pydle builds its TLS context with
 `ssl.SSLContext(PROTOCOL_TLS_CLIENT)` and honors that variable.
 
 The ergo accounts and channels are disposable and created at run time:
-the fixture registers `medre` (the bridge account) and `medre_human` by
-NickServ REGISTER over TLS and joins `#medre` and `#outside`. The route
-config sets the adapter's `channels` allowlist to `#medre` and carries the
-SASL PLAIN password only through
-`MEDRE_ADAPTER__IRC_BRIDGE__SASL_PASSWORD`.
+the fixture registers the bridge account (a long nick/user shape, so the
+relay prefix arithmetic is exercised) and `medre_human` by NickServ
+REGISTER over TLS and joins `#medre` and `#outside`. The route config
+sets the adapter's `channels` allowlist to `#medre`, raises
+`max_text_bytes` to the adapter's hard ceiling, and carries the SASL
+PLAIN password only through `MEDRE_ADAPTER__IRC_BRIDGE__SASL_PASSWORD`.
 
 The case proves the same wire boundary as the other providers, adapted to
 IRC semantics: an inbound admission from `#medre` reaches the Matrix room,
@@ -78,10 +79,25 @@ a Matrix message is delivered to the channel and confirmed through the
 server-assigned `msgid` tag on the bridge's own echo (`echo-message`), a
 line in `#outside` stays unbridged, a restart against the same SQLite
 store neither replays nor duplicates, one bounded reconnect succeeds after
-the runner restarts the ergo container, and the support bundle carries no
-credential. Because IRC has no server-side redelivery, a repeated
-identical line is a new message and is not treated as a duplicate; the
-no-replay check covers the restart.
+the runner kills the bridge's connection with an oper KILL (the campaign
+generates the oper credential at bring-up; restarting the container is
+not an option because Docker rebinds the ephemeral host port), and the
+support bundle carries no credential. Because IRC has no server-side
+redelivery, a repeated identical line is a new message and is not treated
+as a duplicate; the no-replay check covers the restart. The runner then
+measures relay fidelity at the adapter's ceiling: Matrix bodies of 400
+and 440 bytes go out under a long bridge prefix, and the case records the
+exact byte count and integrity of what the counterpart client receives.
+
+Set `MEDRE_CHAT_QUALIFICATION_LOGLEVEL=DEBUG` to capture the wire log of
+every client, the adapter included: the multiline `CAP LS 302`
+negotiation, the redacted SASL exchange, each echoed line with its tags,
+and the reconnect sequence, all with timestamps. After the run, the
+campaign scans every file it wrote — logs, verdict, and the support
+bundle — for the disposable SASL credential in all four wire forms (raw,
+bare base64, NUL-prefixed base64, and the base64 SASL PLAIN payload) and
+writes the occurrence counts to `credential-scan.json`; the counts must
+be zero.
 
 ## Read the result
 
