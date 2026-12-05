@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+import subprocess
 import sys
 import zlib
 from base64 import b64encode
@@ -315,3 +317,234 @@ async def discord_boundary():
                 acknowledged=None,
                 outbound_id="9910",
             )
+
+
+IRC_BRIDGE_NICKNAME = "medre"
+IRC_HUMAN_NICKNAME = "medre_human"
+IRC_CHANNEL = "#medre"
+IRC_OUTSIDE_CHANNEL = "#outside"
+
+# What the counterpart itself negotiates. The candidate adapter negotiates
+# its own capability set; the counterpart only needs message-tags so the
+# server-assigned msgid of bridged lines is visible for the receipt check.
+IRC_COUNTERPART_CAPABILITIES = {"message-tags"}
+
+
+@asynccontextmanager
+async def irc_boundary(*, host, port, container):
+    """The IRC side of the qualification: real ergo server, real pydle.
+
+    Unlike the Telegram and Discord fixtures, nothing is faked here: the
+    campaign runs a disposable ergo container (see qualify.sh), and this
+    fixture provisions two accounts on it (NickServ REGISTER, SASL PLAIN),
+    keeps a human counterpart connected for ingress and observation, and
+    exposes the bridge's SASL password as ``token`` for the route
+    environment and the credential scan.
+    """
+    import pydle
+
+    observed = []
+    notices = []
+    noticed = asyncio.Event()
+
+    class Counterpart(pydle.Client):
+        """See the module docstring of the campaign runner for the LS note."""
+
+        def __init__(self, nickname, password=None):
+            self._ready = asyncio.Event()
+            self._ls_parts = []
+            super().__init__(
+                nickname,
+                sasl_username=nickname if password else None,
+                sasl_password=password,
+                sasl_mechanism="PLAIN" if password else None,
+            )
+
+        async def on_raw_cap_ls(self, params):
+            if len(params) == 2 and params[0] == "*":
+                self._ls_parts.append(params[1])
+                return
+            parts = self._ls_parts
+            self._ls_parts = []
+            parts.append(params[0] if len(params) == 1 else params[1])
+            to_request = [
+                token.partition("=")[0]
+                for token in " ".join(parts).split()
+                if token.partition("=")[0] in IRC_COUNTERPART_CAPABILITIES
+            ]
+            self._capabilities_requested.update(to_request)
+            if to_request:
+                await self.rawmsg("CAP", "REQ", " ".join(to_request))
+            else:
+                await self.rawmsg("CAP", "END")
+
+        async def on_capability_message_tags_available(self, value):
+            return True
+
+        async def on_capability_account_notify_available(self, value):
+            return False
+
+        async def on_capability_away_notify_available(self, value):
+            return False
+
+        async def on_capability_extended_join_available(self, value):
+            return False
+
+        async def on_capability_multi_prefix_available(self, value):
+            return False
+
+        async def on_capability_tls_available(self, value):
+            return False
+
+        async def on_capability_account_tag_available(self, value):
+            return False
+
+        async def on_capability_cap_notify_available(self, value):
+            return True
+
+        async def on_capability_chghost_available(self, value):
+            return False
+
+        async def on_capability_echo_message_available(self, value):
+            return False
+
+        async def on_capability_invite_notify_available(self, value):
+            return False
+
+        async def on_capability_userhost_in_names_available(self, value):
+            return False
+
+        async def on_capability_monitor_notify_available(self, value):
+            return False
+
+        async def on_capability_server_time_available(self, value):
+            return False
+
+        async def on_notice(self, target, by, message):
+            notices.append(message)
+            noticed.set()
+            await super().on_notice(target, by, message)
+
+        async def on_connect(self):
+            self._ready.set()
+            await super().on_connect()
+
+        async def on_raw(self, message):
+            await super().on_raw(message)
+            if str(message.command) == "PRIVMSG":
+                source = getattr(message, "source", "") or ""
+                nick = source.split("!", 1)[0]
+                if nick.casefold() != self.nickname.casefold():
+                    tags = dict(getattr(message, "tags", None) or {})
+                    observed.append(
+                        {"text": message.params[-1], "msgid": tags.get("msgid")}
+                    )
+
+    class Provisioner(pydle.Client):
+        def __init__(self, nickname, password):
+            self._password = password
+            self._ready = asyncio.Event()
+            super().__init__(nickname)
+
+        async def on_notice(self, target, by, message):
+            notices.append(message)
+            noticed.set()
+            await super().on_notice(target, by, message)
+
+        async def on_connect(self):
+            self._ready.set()
+            await super().on_connect()
+
+    async def register_account(client, password):
+        await client._ready.wait()
+        notices.clear()
+        await client.rawmsg("PRIVMSG", "NickServ", f"REGISTER {password}")
+        async with asyncio.timeout(15):
+            while not any("account" in line.lower() for line in notices):
+                noticed.clear()
+                await noticed.wait()
+
+    async def connect_counterpart(nickname, password):
+        client = Counterpart(nickname, password)
+        await client.connect(host, port, tls=True, tls_verify=True)
+        return client
+
+    bridge_password = f"bridge-{b64encode(os.urandom(18)).decode()}"
+    human_password = f"human-{b64encode(os.urandom(18)).decode()}"
+
+    bridge = Provisioner(IRC_BRIDGE_NICKNAME, bridge_password)
+    await bridge.connect(host, port, tls=True, tls_verify=True)
+    await register_account(bridge, bridge_password)
+    await bridge.quit("provisioned")
+
+    human = await connect_counterpart(IRC_HUMAN_NICKNAME, human_password)
+    await register_account(human, human_password)
+    await human.join(IRC_CHANNEL)
+    await human.join(IRC_OUTSIDE_CHANNEL)
+
+    class IrcFixture:
+        resend_duplicate = False
+        acknowledged = None
+        server_host = host
+        server_port = port
+        nickname = IRC_BRIDGE_NICKNAME
+
+        @property
+        def token(self):
+            return bridge_password
+
+        @property
+        def address(self):
+            return IRC_CHANNEL
+
+        @property
+        def outside(self):
+            return IRC_OUTSIDE_CHANNEL
+
+        @property
+        def send(self):
+            return [entry["text"] for entry in observed]
+
+        @property
+        def outbound_id(self):
+            for entry in observed:
+                if entry["msgid"]:
+                    return entry["msgid"]
+            raise AssertionError("the counterpart never saw a bridged line")
+
+        async def ingress(self, addr, msg_id, text):
+            await human.rawmsg("PRIVMSG", addr, text)
+
+        async def reconnect(self):
+            """Restart the ergo container; the route must reconnect bounded."""
+            await asyncio.to_thread(
+                subprocess.run,
+                ["docker", "restart", container],
+                check=True,
+                timeout=60,
+                capture_output=True,
+            )
+            async with asyncio.timeout(30):
+                while True:
+                    try:
+                        reader, writer = await asyncio.open_connection(host, port)
+                        writer.close()
+                        await writer.wait_closed()
+                        break
+                    except OSError:
+                        await asyncio.sleep(0.2)
+            nonlocal human
+            await human.disconnect(expected=False)
+            fresh = await connect_counterpart(IRC_HUMAN_NICKNAME, human_password)
+            await fresh.join(IRC_CHANNEL)
+            await fresh.join(IRC_OUTSIDE_CHANNEL)
+            human = fresh
+
+    try:
+        yield IrcFixture()
+    finally:
+        for client in (human, bridge):
+            try:
+                await client.disconnect(expected=False)
+            except Exception:
+                pass

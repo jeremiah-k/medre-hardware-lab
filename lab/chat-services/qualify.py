@@ -18,16 +18,18 @@ from urllib.parse import quote
 
 import aiohttp
 import yaml
+from irc_support import irc_adapter_config
 from medre.config.adapters.matrix_credentials import write_credentials_json
 from medre.config.env import apply_env_overrides
 from medre.config.loader import load_config
 from medre.runtime.builder import RuntimeBuilder
-from wire_boundaries import discord_boundary, telegram_boundary
+from wire_boundaries import discord_boundary, irc_boundary, telegram_boundary
 
 LAB_ROOT = Path(__file__).resolve().parents[2]
 PROVIDERS = {
     "discord": ("hikari", discord_boundary),
     "telegram": ("aiogram", telegram_boundary),
+    "irc": ("pydle", irc_boundary),
 }
 
 
@@ -150,6 +152,17 @@ async def qualify(session, base, secret, evidence, name, fixture):
         body={},
     )
     allowlist = "channel_allowlist" if name == "discord" else "chat_allowlist"
+    adapter_config = (
+        irc_adapter_config(
+            server_host=fixture.server_host,
+            server_port=fixture.server_port,
+            channels=[fixture.address],
+            nickname=fixture.nickname,
+            sasl_username=fixture.nickname,
+        )
+        if name == "irc"
+        else {allowlist: [fixture.address]}
+    )
     config = {
         "runtime": {"name": f"matrix-{name}"},
         "storage": {"backend": "sqlite"},
@@ -162,7 +175,7 @@ async def qualify(session, base, secret, evidence, name, fixture):
                     "encryption_mode": "plaintext",
                 },
             },
-            name: {f"{name}_bridge": {allowlist: [fixture.address]}},
+            name: {f"{name}_bridge": adapter_config},
         },
         "routes": {
             f"matrix_{name}": {
@@ -184,6 +197,14 @@ async def qualify(session, base, secret, evidence, name, fixture):
         "MEDRE_HOME": str(state),
         "XDG_CONFIG_HOME": str(state / "config"),
         f"MEDRE_ADAPTER__{name.upper()}_BRIDGE__BOT_TOKEN": fixture.token,
+        **(
+            {
+                f"MEDRE_ADAPTER__{name.upper()}_BRIDGE__SASL_PASSWORD": fixture.token,
+                f"MEDRE_ADAPTER__{name.upper()}_BRIDGE__NICKNAME": fixture.nickname,
+            }
+            if name == "irc"
+            else {}
+        ),
     }
 
     async def timeline():
@@ -254,7 +275,8 @@ async def qualify(session, base, secret, evidence, name, fixture):
         reopened = RuntimeBuilder(loaded, paths).build()
         await reopened.start()
         try:
-            await fixture.ingress(fixture.address, 123, duplicate)
+            if getattr(fixture, "resend_duplicate", True):
+                await fixture.ingress(fixture.address, 123, duplicate)
             await fixture.ingress(fixture.outside, 124, withheld)
             await fixture.ingress(fixture.address, 125, after)
             await wait_until(lambda: seen(after))
@@ -270,6 +292,11 @@ async def qualify(session, base, secret, evidence, name, fixture):
                     return fixture.acknowledged == [201, 202, 203, 204]
 
                 await wait_until(confirmed_offset)
+            if getattr(fixture, "reconnect", None) is not None:
+                await fixture.reconnect()
+                after_reconnect = f"after-reconnect-{name}"
+                await fixture.ingress(fixture.address, 126, after_reconnect)
+                await wait_until(lambda: seen(after_reconnect))
         finally:
             await reopened.stop()
 
@@ -292,19 +319,22 @@ async def qualify(session, base, secret, evidence, name, fixture):
             evidence = [output, *(archive.read(entry) for entry in archive.namelist())]
         for token in (bot["access_token"], human["access_token"], fixture.token):
             assert all(token.encode() not in payload for payload in evidence)
+    checks = [
+        "bidirectional_text",
+        "native_handoff_receipt",
+        "unlisted_destination",
+        "restart_deduplication",
+    ]
+    if getattr(fixture, "reconnect", None) is not None:
+        checks.append("bounded_reconnect")
+    checks.append("support_bundle_redaction")
     return {
         "verdict": "pass",
-        "checks": [
-            "bidirectional_text",
-            "native_handoff_receipt",
-            "unlisted_destination",
-            "restart_deduplication",
-            "support_bundle_redaction",
-        ],
+        "checks": checks,
     }
 
 
-async def qualify_selection(base, secret, evidence, selection, results):
+async def qualify_selection(base, secret, evidence, selection, results, irc_settings):
     async with aiohttp.ClientSession(
         timeout=aiohttp.ClientTimeout(total=10)
     ) as session:
@@ -320,7 +350,8 @@ async def qualify_selection(base, secret, evidence, selection, results):
         await wait_until(ready, budget=30)
         for name in selection:
             _, boundary = PROVIDERS[name]
-            async with boundary() as fixture:
+            settings = irc_settings if name == "irc" else {}
+            async with boundary(**settings) as fixture:
                 results[name] = {"verdict": "failed"}
                 results[name] = await qualify(
                     session, base, secret, evidence, name, fixture
@@ -335,8 +366,13 @@ def main():
     parser.add_argument("--evidence-dir", required=True, type=Path)
     parser.add_argument("--discord-wheel", type=Path)
     parser.add_argument("--telegram-wheel", type=Path)
+    parser.add_argument("--irc-wheel", type=Path)
     parser.add_argument("--matrix-port", required=True, type=int)
     parser.add_argument("--image-id", required=True)
+    parser.add_argument("--irc-host", default="127.0.0.1")
+    parser.add_argument("--irc-port", type=int)
+    parser.add_argument("--irc-container")
+    parser.add_argument("--image-id-irc", dest="image_id_irc")
     args = parser.parse_args()
     wheels = {
         name: value for name in PROVIDERS if (value := getattr(args, f"{name}_wheel"))
@@ -345,6 +381,19 @@ def main():
         parser.error("select at least one candidate wheel")
     if not 1 <= args.matrix_port <= 65535:
         parser.error("Matrix port is outside its allowed range")
+    irc_settings = {}
+    if "irc" in wheels:
+        if not args.irc_port or not 1 <= args.irc_port <= 65535:
+            parser.error("the IRC case requires an --irc-port inside its range")
+        if not args.irc_container:
+            parser.error("the IRC case requires the --irc-container name")
+        if not args.image_id_irc:
+            parser.error("the IRC case requires the --image-id-irc digest")
+        irc_settings = {
+            "host": args.irc_host,
+            "port": args.irc_port,
+            "container": args.irc_container,
+        }
     secret = sys.stdin.readline().strip()
     if not secret:
         parser.error(
@@ -362,9 +411,15 @@ def main():
             name: hashlib.sha256(
                 (Path(__file__).parent / name).read_bytes()
             ).hexdigest()
-            for name in ("qualify.sh", "qualify.py", "wire_boundaries.py")
+            for name in (
+                "qualify.sh",
+                "qualify.py",
+                "wire_boundaries.py",
+                "irc_support.py",
+            )
         },
         "image_id": args.image_id,
+        "image_id_irc": args.image_id_irc,
         "packages": {},
         "cases": {name: {"verdict": "not_run"} for name in wheels},
         "verdict": "failed",
@@ -382,6 +437,7 @@ def main():
                 args.evidence_dir,
                 wheels,
                 document["cases"],
+                irc_settings,
             )
         )
         document["verdict"] = "pass"
