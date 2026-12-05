@@ -1,17 +1,23 @@
-# Discord and Telegram qualification
+# Discord, Telegram, and IRC qualification
 
-Use this campaign to qualify one or both installed adapter wheels with
+Use this campaign to qualify one or more installed adapter wheels with
 released MEDRE and the Matrix adapter. It runs a disposable local Synapse
 server and uses the pinned Hikari and aiogram clients over loopback with
 synthetic credentials. The provider fixtures model the HTTP and Gateway
 responses needed for the route. No external bot account is needed.
+
+The IRC case additionally runs a disposable local ergo server (see
+below); its provider side is a real pydle counterpart client, not a
+fixture server.
 
 ## Prepare the wheels and environment
 
 Select exact candidate revisions and build wheels from clean checkouts, or
 use downloaded release wheels. Keep their full revisions and artifacts in
 the private campaign directory. Use a separate Python environment from
-the lab's regular Docker and hardware commands.
+the lab's regular Docker and hardware commands. The IRC case needs the
+adapter's pinned client library in the same environment:
+`uv pip install "pydle[sasl]==1.2.0"`.
 
 ```sh
 CAMPAIGN="$PWD/.local/campaigns/chat-services"
@@ -23,16 +29,20 @@ PYTHON="$CAMPAIGN/venv/bin/python"
 "$PYTHON" -m pip install "medre==0.3.0" "medre-adapter-matrix==0.3.0"
 if [ -n "${DISCORD_WHEEL:-}" ]; then "$PYTHON" -m pip install "$DISCORD_WHEEL"; fi
 if [ -n "${TELEGRAM_WHEEL:-}" ]; then "$PYTHON" -m pip install "$TELEGRAM_WHEEL"; fi
+if [ -n "${IRC_WHEEL:-}" ]; then
+	"$PYTHON" -m pip install "$IRC_WHEEL" "pydle[sasl]==1.2.0"
+fi
 "$PYTHON" -m pip check
 ```
 
-Pull the digest used by the runner once. The runner uses the local image ID
-for the entire invocation.
+Pull the digests used by the runner once. The runner uses the local image
+IDs for the entire invocation.
 
 ```sh
 docker pull matrixdotorg/synapse@sha256:673b4223c81a7634fd07d832b939a58f97081cfdaae7cdd2d1664cdcf7611b62
+docker pull ergochat/ergo@sha256:cf50544214cf196d25913553a451b766101edce114b5e005a7c063da578851a7
 MEDRE_CHAT_QUALIFICATION_PYTHON="$PYTHON" lab/chat-services/qualify.sh \
-  --discord-wheel "$DISCORD_WHEEL"
+	--discord-wheel "$DISCORD_WHEEL"
 ```
 
 Use `--telegram-wheel "$TELEGRAM_WHEEL"` for Telegram, or pass both flags
@@ -42,6 +52,36 @@ versions, the lab revision, runner hashes, and the Synapse image ID.
 It records a failed verdict if Python optimization disables assertions.
 Set `MEDRE_CHAT_SYNAPSE_IMAGE` to select a different local image for a
 separate qualification.
+
+## The IRC case
+
+`--irc-wheel "$IRC_WHEEL"` qualifies the IRC adapter against a local
+ergo server instead of a modeled provider. The runner generates a throwaway
+CA, an ergo certificate chain for `localhost`/`127.0.0.1`, and a client
+certificate into the private campaign directory, renders the network
+configuration from the image's own `default.yaml`, and starts one
+`medre-irc-ergo-*` container on an ephemeral loopback port. It exports
+`SSL_CERT_FILE` with the campaign CA, which is how the route process is
+made to trust the chain: pydle builds its TLS context with
+`ssl.SSLContext(PROTOCOL_TLS_CLIENT)` and honors that variable.
+
+The ergo accounts and channels are disposable and created at run time:
+the fixture registers `medre` (the bridge account) and `medre_human` by
+NickServ REGISTER over TLS and joins `#medre` and `#outside`. The route
+config sets the adapter's `channels` allowlist to `#medre` and carries the
+SASL PLAIN password only through
+`MEDRE_ADAPTER__IRC_BRIDGE__SASL_PASSWORD`.
+
+The case proves the same wire boundary as the other providers, adapted to
+IRC semantics: an inbound admission from `#medre` reaches the Matrix room,
+a Matrix message is delivered to the channel and confirmed through the
+server-assigned `msgid` tag on the bridge's own echo (`echo-message`), a
+line in `#outside` stays unbridged, a restart against the same SQLite
+store neither replays nor duplicates, one bounded reconnect succeeds after
+the runner restarts the ergo container, and the support bundle carries no
+credential. Because IRC has no server-side redelivery, a repeated
+identical line is a new message and is not treated as a duplicate; the
+no-replay check covers the restart.
 
 ## Read the result
 

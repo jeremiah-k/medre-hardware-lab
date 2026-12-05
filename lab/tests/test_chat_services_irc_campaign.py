@@ -110,3 +110,14 @@ def test_irc_boundary_signature_demands_the_server_coordinates(boundaries_tree):
             break
     else:
         raise AssertionError("irc_boundary fixture is missing")
+
+
+def test_documentation_describes_the_irc_campaign():
+    guide = (ROOT / "docs" / "chat-service-qualification.md").read_text(
+        encoding="utf-8"
+    )
+    assert "--irc-wheel" in guide
+    assert "ergochat/ergo@sha256:" in guide
+    assert "SSL_CERT_FILE" in guide
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "IRC" in readme
