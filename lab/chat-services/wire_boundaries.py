@@ -3,7 +3,6 @@
 import asyncio
 import json
 import os
-import subprocess
 import sys
 import zlib
 from base64 import b64encode
@@ -319,7 +318,11 @@ async def discord_boundary():
             )
 
 
-IRC_BRIDGE_NICKNAME = "medre"
+# ergo pins nickname == account name (strict reservation), so the
+# account the fixture registers carries the same long shape the route
+# is configured with; the long nick/user stress the relay prefix in
+# the ceiling measurement.
+IRC_BRIDGE_NICKNAME = "medre_bridge_qual_long"
 IRC_HUMAN_NICKNAME = "medre_human"
 IRC_CHANNEL = "#medre"
 IRC_OUTSIDE_CHANNEL = "#outside"
@@ -330,8 +333,26 @@ IRC_OUTSIDE_CHANNEL = "#outside"
 IRC_COUNTERPART_CAPABILITIES = {"message-tags"}
 
 
+def _redact_lab_line(data, encoding):
+    """Mask NickServ credential payloads before a line reaches the log.
+
+    The lab's counterpart clients keep pydle's stock wire renderer, which
+    logs every outgoing line verbatim; the provisioning REGISTER and any
+    IDENTIFY carry the disposable account passwords.
+    """
+    text = data.decode(encoding, "replace") if isinstance(data, bytes) else str(data)
+    head = text.split(" ", 2)
+    if head and head[0] == "OPER":
+        return "OPER [redacted]"
+    if len(head) >= 3 and head[0] == "PRIVMSG" and head[1].casefold() == "nickserv":
+        command = head[2].lstrip(":").split(" ", 1)
+        if command and command[0].upper() in ("REGISTER", "IDENTIFY"):
+            return "PRIVMSG NickServ :REGISTER [redacted]"
+    return text
+
+
 @asynccontextmanager
-async def irc_boundary(*, host, port, container):
+async def irc_boundary(*, host, port, oper_name, oper_password):
     """The IRC side of the qualification: real ergo server, real pydle.
 
     Unlike the Telegram and Discord fixtures, nothing is faked here: the
@@ -359,6 +380,31 @@ async def irc_boundary(*, host, port, container):
                 sasl_password=password,
                 sasl_mechanism="PLAIN" if password else None,
             )
+
+        async def _send(self, data):
+            """pydle's _send with the credential payload masked in the log.
+
+            The campaign runs with a DEBUG wire log; pydle renders every
+            outgoing line verbatim, and the provisioning REGISTER carries
+            the disposable account password. The stock body is replicated
+            WITHOUT its verbatim debug line, never delegated to.
+            """
+            if not isinstance(data, (bytes, str)):
+                data = str(data)
+            self.logger.debug(
+                ">> %s",
+                _redact_lab_line(data, getattr(self, "encoding", "utf-8")),
+            )
+            try:
+                await self.connection.send(
+                    data.encode(self.encoding) if isinstance(data, str) else data
+                )
+            except asyncio.TimeoutError:
+                self.logger.error(
+                    "send() timed out - connection appears dead, disconnecting"
+                )
+                await self.disconnect(expected=False)
+                raise
 
         async def on_raw_cap_ls(self, params):
             if len(params) == 2 and params[0] == "*":
@@ -439,12 +485,52 @@ async def irc_boundary(*, host, port, container):
                     observed.append(
                         {"text": message.params[-1], "msgid": tags.get("msgid")}
                     )
+            if str(message.command) == "QUIT":
+                source = getattr(message, "source", "") or ""
+                if source.split("!", 1)[0].casefold() == IRC_BRIDGE_NICKNAME.casefold():
+                    bridge_quit.set()
+            if str(message.command) == "JOIN":
+                source = getattr(message, "source", "") or ""
+                if source.split("!", 1)[0].casefold() == IRC_BRIDGE_NICKNAME.casefold():
+                    bridge_joined.set()
+
+    replies = []
 
     class Provisioner(pydle.Client):
         def __init__(self, nickname, password):
             self._password = password
             self._ready = asyncio.Event()
+            self.done = asyncio.Event()
             super().__init__(nickname)
+
+        async def on_raw(self, message):
+            replies.append(str(message.command))
+            await super().on_raw(message)
+
+        async def on_disconnect(self, expected):
+            self.done.set()
+
+        async def wait_done(self, timeout=30):
+            await asyncio.wait_for(self.done.wait(), timeout=timeout)
+
+        async def _send(self, data):
+            """pydle's _send with the credential payload masked in the log."""
+            if not isinstance(data, (bytes, str)):
+                data = str(data)
+            self.logger.debug(
+                ">> %s",
+                _redact_lab_line(data, getattr(self, "encoding", "utf-8")),
+            )
+            try:
+                await self.connection.send(
+                    data.encode(self.encoding) if isinstance(data, str) else data
+                )
+            except asyncio.TimeoutError:
+                self.logger.error(
+                    "send() timed out - connection appears dead, disconnecting"
+                )
+                await self.disconnect(expected=False)
+                raise
 
         async def on_notice(self, target, by, message):
             notices.append(message)
@@ -471,6 +557,8 @@ async def irc_boundary(*, host, port, container):
 
     bridge_password = f"bridge-{b64encode(os.urandom(18)).decode()}"
     human_password = f"human-{b64encode(os.urandom(18)).decode()}"
+    bridge_quit = asyncio.Event()
+    bridge_joined = asyncio.Event()
 
     bridge = Provisioner(IRC_BRIDGE_NICKNAME, bridge_password)
     await bridge.connect(host, port, tls=True, tls_verify=True)
@@ -506,6 +594,10 @@ async def irc_boundary(*, host, port, container):
             return [entry["text"] for entry in observed]
 
         @property
+        def observed(self):
+            return observed
+
+        @property
         def outbound_id(self):
             for entry in observed:
                 if entry["msgid"]:
@@ -516,29 +608,37 @@ async def irc_boundary(*, host, port, container):
             await human.rawmsg("PRIVMSG", addr, text)
 
         async def reconnect(self):
-            """Restart the ergo container; the route must reconnect bounded."""
-            await asyncio.to_thread(
-                subprocess.run,
-                ["docker", "restart", container],
-                check=True,
-                timeout=60,
-                capture_output=True,
-            )
-            async with asyncio.timeout(30):
-                while True:
-                    try:
-                        reader, writer = await asyncio.open_connection(host, port)
-                        writer.close()
-                        await writer.wait_closed()
-                        break
-                    except OSError:
-                        await asyncio.sleep(0.2)
-            nonlocal human
-            await human.disconnect(expected=False)
-            fresh = await connect_counterpart(IRC_HUMAN_NICKNAME, human_password)
-            await fresh.join(IRC_CHANNEL)
-            await fresh.join(IRC_OUTSIDE_CHANNEL)
-            human = fresh
+            """Kill the bridge's connection; the route must reconnect.
+
+            An oper KILL severs exactly the bridge's TCP session and leaves
+            the server, its port binding and the counterpart untouched —
+            restarting the container cannot be used because Docker rebinds
+            the ephemeral host port, which the adapter would never find
+            again.
+            """
+            admin = Provisioner(f"reconnect_{os.urandom(2).hex()}", "")
+            await admin.connect(host, port, tls=True, tls_verify=True)
+            try:
+                await admin._ready.wait()
+                await admin.rawmsg("OPER", oper_name, oper_password)
+                async with asyncio.timeout(15):
+                    while "381" not in replies:
+                        replies.clear()
+                        await asyncio.sleep(0.1)
+                bridge_quit.clear()
+                bridge_joined.clear()
+                await admin.rawmsg(
+                    "KILL", IRC_BRIDGE_NICKNAME, "qualification reconnect"
+                )
+                async with asyncio.timeout(15):
+                    await bridge_quit.wait()
+                # Never send into a channel the bridge has not rejoined:
+                # IRC has no history, so an earlier line would be lost.
+                async with asyncio.timeout(30):
+                    await bridge_joined.wait()
+            finally:
+                await admin.quit("reconnect done")
+                await admin.wait_done()
 
     try:
         yield IrcFixture()

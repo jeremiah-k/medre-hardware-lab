@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -30,6 +31,12 @@ PROVIDERS = {
     "discord": ("hikari", discord_boundary),
     "telegram": ("aiogram", telegram_boundary),
     "irc": ("pydle", irc_boundary),
+}
+# The credential environment field each adapter's schema actually carries.
+SECRET_FIELD = {
+    "discord": "BOT_TOKEN",
+    "telegram": "BOT_TOKEN",
+    "irc": "SASL_PASSWORD",
 }
 
 
@@ -193,19 +200,30 @@ async def qualify(session, base, secret, evidence, name, fixture):
     state.mkdir()
     config_path = state / "bridge.yaml"
     config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    if name == "irc":
+        # The external credential scan after the run needs the disposable
+        # value; the file lives in the 0700 campaign directory like the
+        # Synapse registration secret does, and the scan skips it.
+        scan_input = evidence / ".irc-scan-secret"
+        scan_input.write_text(
+            f"{name}\n{fixture.nickname}\n{fixture.token}\n", encoding="utf-8"
+        )
+        scan_input.chmod(0o600)
     values = {
         "MEDRE_HOME": str(state),
         "XDG_CONFIG_HOME": str(state / "config"),
-        f"MEDRE_ADAPTER__{name.upper()}_BRIDGE__BOT_TOKEN": fixture.token,
-        **(
-            {
-                f"MEDRE_ADAPTER__{name.upper()}_BRIDGE__SASL_PASSWORD": fixture.token,
-                f"MEDRE_ADAPTER__{name.upper()}_BRIDGE__NICKNAME": fixture.nickname,
-            }
-            if name == "irc"
-            else {}
-        ),
+        f"MEDRE_ADAPTER__{name.upper()}_BRIDGE__{SECRET_FIELD[name]}": fixture.token,
     }
+
+    facts = {}
+
+    async def stop_recorded(runtime, label):
+        try:
+            await runtime.stop()
+        except Exception as exc:
+            facts.setdefault("shutdown_errors", []).append(
+                {"session": label, "error": f"{type(exc).__name__}: {exc}"}
+            )
 
     async def timeline():
         result = await call(
@@ -270,7 +288,7 @@ async def qualify(session, base, secret, evidence, name, fixture):
 
             await wait_until(receipt_seen)
         finally:
-            await app.stop()
+            await stop_recorded(app, "first")
 
         reopened = RuntimeBuilder(loaded, paths).build()
         await reopened.start()
@@ -298,9 +316,52 @@ async def qualify(session, base, secret, evidence, name, fixture):
                 await fixture.ingress(fixture.address, 126, after_reconnect)
                 await wait_until(lambda: seen(after_reconnect))
         finally:
-            await reopened.stop()
+            await stop_recorded(reopened, "restarted")
 
         check_reverse_receipt(paths.database_path, name, fixture.outbound_id)
+
+        # Relay fidelity at the adapter's ceiling: bodies pass through the
+        # adapter untruncated (the rig config sets its hard byte ceiling),
+        # so what changes between sent and received is the server's relay
+        # prefix arithmetic on a long nick!user@host. Runs in its own
+        # session AFTER the strict one-row receipt check, because each
+        # measured delivery writes another receipt row.
+        ceiling = {}
+        if name == "irc":
+            measured = RuntimeBuilder(loaded, paths).build()
+            await measured.start()
+            try:
+                for length in (400, 440):
+                    marker = f"ceiling-{length}-"
+                    body = marker + "x" * (length - len(marker))
+                    await call(
+                        session,
+                        base,
+                        "PUT",
+                        f"/_matrix/client/v3/rooms/{quoted_room}/send/m.room.message/ceiling-{length}",
+                        token=human["access_token"],
+                        body={"msgtype": "m.text", "body": body},
+                    )
+
+                    async def delivered_ceiling():
+                        return [
+                            entry["text"]
+                            for entry in fixture.observed
+                            if marker in entry["text"]
+                        ]
+
+                    await wait_until(delivered_ceiling)
+                    received = (await delivered_ceiling())[-1]
+                    body_received = received[received.index(marker) :]
+                    ceiling[str(length)] = {
+                        "matrix_body_bytes": len(body.encode("utf-8")),
+                        "received_bytes": len(received.encode("utf-8")),
+                        "attribution_prefix": received[: received.index(marker)],
+                        "body_bytes_received": len(body_received.encode("utf-8")),
+                        "body_intact": body_received == body,
+                    }
+            finally:
+                await stop_recorded(measured, "ceiling")
 
         bundle = state / "support.zip"
         cmd = [
@@ -316,9 +377,23 @@ async def qualify(session, base, secret, evidence, name, fixture):
         ]
         output = subprocess.run(cmd, check=True, capture_output=True).stdout
         with zipfile.ZipFile(bundle) as archive:
-            evidence = [output, *(archive.read(entry) for entry in archive.namelist())]
-        for token in (bot["access_token"], human["access_token"], fixture.token):
-            assert all(token.encode() not in payload for payload in evidence)
+            payloads = [
+                output,
+                *(archive.read(entry) for entry in archive.namelist()),
+            ]
+        secrets = [
+            bot["access_token"].encode("utf-8"),
+            human["access_token"].encode("utf-8"),
+            fixture.token.encode("utf-8"),
+        ]
+        if name == "irc":
+            secrets.append(
+                base64.b64encode(
+                    f"\x00{fixture.nickname}\x00{fixture.token}".encode("utf-8")
+                )
+            )
+        for token in secrets:
+            assert all(token not in payload for payload in payloads)
     checks = [
         "bidirectional_text",
         "native_handoff_receipt",
@@ -328,10 +403,15 @@ async def qualify(session, base, secret, evidence, name, fixture):
     if getattr(fixture, "reconnect", None) is not None:
         checks.append("bounded_reconnect")
     checks.append("support_bundle_redaction")
-    return {
+    result = {
         "verdict": "pass",
         "checks": checks,
     }
+    if ceiling:
+        result["relay_ceiling"] = ceiling
+    if facts:
+        result.update(facts)
+    return result
 
 
 async def qualify_selection(base, secret, evidence, selection, results, irc_settings):
@@ -371,7 +451,8 @@ def main():
     parser.add_argument("--image-id", required=True)
     parser.add_argument("--irc-host", default="127.0.0.1")
     parser.add_argument("--irc-port", type=int)
-    parser.add_argument("--irc-container")
+    parser.add_argument("--irc-oper", default="admin")
+    parser.add_argument("--irc-oper-password")
     parser.add_argument("--image-id-irc", dest="image_id_irc")
     args = parser.parse_args()
     wheels = {
@@ -385,14 +466,15 @@ def main():
     if "irc" in wheels:
         if not args.irc_port or not 1 <= args.irc_port <= 65535:
             parser.error("the IRC case requires an --irc-port inside its range")
-        if not args.irc_container:
-            parser.error("the IRC case requires the --irc-container name")
+        if not args.irc_oper_password:
+            parser.error("the IRC case requires the --irc-oper-password")
         if not args.image_id_irc:
             parser.error("the IRC case requires the --image-id-irc digest")
         irc_settings = {
             "host": args.irc_host,
             "port": args.irc_port,
-            "container": args.irc_container,
+            "oper_name": args.irc_oper,
+            "oper_password": args.irc_oper_password,
         }
     secret = sys.stdin.readline().strip()
     if not secret:
@@ -420,6 +502,9 @@ def main():
         },
         "image_id": args.image_id,
         "image_id_irc": args.image_id_irc,
+        "log_level": os.environ.get(
+            "MEDRE_CHAT_QUALIFICATION_LOGLEVEL", "WARNING"
+        ).upper(),
         "packages": {},
         "cases": {name: {"verdict": "not_run"} for name in wheels},
         "verdict": "failed",
@@ -448,5 +533,9 @@ def main():
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.WARNING)
+    level_name = os.environ.get("MEDRE_CHAT_QUALIFICATION_LOGLEVEL", "WARNING")
+    logging.basicConfig(
+        level=getattr(logging, level_name.upper(), logging.WARNING),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
     main()

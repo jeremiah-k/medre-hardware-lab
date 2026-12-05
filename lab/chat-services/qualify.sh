@@ -12,8 +12,11 @@ if (($# == 0)) || [[ $1 == --help || $1 == -h ]]; then
 fi
 
 # Check the candidate arguments before allocating the isolated server.
+# The flag name rides in a variable: a literal dash subscript in the gate
+# below gets reformatted with spaces and silently never matches.
 args=()
 declare -A selected=()
+irc_flag="--irc-wheel"
 while (($#)); do
 	case "$1" in
 	--discord-wheel | --telegram-wheel | --irc-wheel)
@@ -82,7 +85,7 @@ port="$(docker port "$container_id" 8008/tcp | awk -F: 'NR == 1 {print $2}')"
 # image's own default.yaml, and one registration window for the two
 # disposable accounts (the runner provisions them over that TLS port).
 irc_args=()
-if [[ -n ${selected[--irc - wheel]-} ]]; then
+if [[ -n ${selected[$irc_flag]-} ]]; then
 	ergo_id="$(docker image inspect --format '{{.Id}}' "$ergo_image")"
 	mkdir -p "$evidence/ergo" "$evidence/certs"
 	chmod 700 "$evidence/ergo" "$evidence/certs"
@@ -110,9 +113,17 @@ if [[ -n ${selected[--irc - wheel]-} ]]; then
 	chmod 0644 "$evidence/certs/ca.pem" "$evidence/ergo/server.pem" "$evidence/certs/irc_bridge.pem"
 	cat "$evidence/ergo/server.pem" "$evidence/certs/ca.pem" >"$evidence/ergo/fullchain.pem"
 
+	# The reconnect leg kills the bridge's connection with an oper KILL,
+	# so the campaign owns the oper credential; docker restart cannot be
+	# used because it rebinds the ephemeral host port.
+	irc_oper="admin"
+	irc_oper_password="$("$python" -c 'import secrets; print(secrets.token_hex(16))')"
+	oper_hash="$(printf '%s\n' "$irc_oper_password" | docker run --pull=never --rm -i \
+		--entrypoint /ircd-bin/ergo "$ergo_id" genpasswd)"
 	docker run --pull=never --rm --entrypoint cat "$ergo_id" /ircd-bin/default.yaml \
 		>"$evidence/ergo-default.yaml"
 	"$python" "$root/lab/chat-services/irc_support.py" render-ergo-config \
+		--oper-password-hash "$oper_hash" \
 		"$evidence/ergo-default.yaml" "$evidence/ergo/ircd.yaml"
 	docker run --pull=never --rm --user "$uid_gid" --entrypoint /ircd-bin/ergo \
 		-v "$evidence/ergo:/ircd" "$ergo_id" initdb --quiet \
@@ -136,14 +147,38 @@ if [[ -n ${selected[--irc - wheel]-} ]]; then
 	irc_args=(
 		--irc-host 127.0.0.1
 		--irc-port "$irc_port"
-		--irc-container "$ergo_container"
+		--irc-oper "$irc_oper"
+		--irc-oper-password "$irc_oper_password"
 		--image-id-irc "$ergo_id"
 	)
 fi
 
 qualify_timeout=140
-[[ -n ${selected[--irc - wheel]-} ]] && qualify_timeout=300
+[[ -n ${selected[$irc_flag]-} ]] && qualify_timeout=300
+set +e
 printf '%s\n' "$secret" | timeout "$qualify_timeout" "$python" "$root/lab/chat-services/qualify.py" \
 	--evidence-dir "$evidence" --matrix-port "$port" --image-id "$image_id" \
 	"${irc_args[@]}" "${args[@]}" \
 	2>&1 | tee "$evidence/qualification.log"
+runner_status="${PIPESTATUS[1]}"
+set -e
+
+# The irc case leaves the disposable SASL credential in the private campaign
+# directory for a post-run scan of EVERY file the campaign wrote, in all
+# four forms the wire could carry it. The scan skips the input file itself,
+# runs even after a failed qualification, and the runner status is preserved.
+if [[ -s $evidence/.irc-scan-secret ]]; then
+	{
+		read -r _
+		read -r scan_username
+		read -r scan_secret
+	} <"$evidence/.irc-scan-secret"
+	"$python" "$root/lab/chat-services/irc_support.py" scan-credentials \
+		"$evidence" "$scan_username" "$scan_secret" \
+		"$evidence/credential-scan.json" || true
+	cat "$evidence/credential-scan.json"
+fi
+# Propagate the runner's status as the script's; the EXIT trap preserves it
+# for teardown. (A trailing explicit exit makes shellcheck flag the trap-only
+# cleanup function as unused.)
+[ "${runner_status:-1}" -eq 0 ]

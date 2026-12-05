@@ -10,10 +10,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "chat-services"))
 from irc_support import (  # noqa: E402
     ERGO_TLS_CERT,
     ERGO_TLS_KEY,
+    SCAN_INPUT_FILE,
     image_reference,
     irc_adapter_config,
     render_ergo_config,
     route_environment,
+    scan_credential_forms,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -76,6 +78,8 @@ def test_adapter_config_matches_the_published_schema():
     assert config["sasl_mechanism"] == "PLAIN"
     assert "sasl_password" not in config
     assert not any("plaintext" in key or "tls" in key for key in config)
+    # Relay fidelity is measured at the adapter's hard ceiling.
+    assert config["max_text_bytes"] == 440
 
 
 def test_adapter_config_rejects_bad_channel_shapes():
@@ -100,3 +104,43 @@ def test_image_reference_requires_a_digest_pin():
     for bad in ("ergochat/ergo:latest", "ergochat/ergo", "sha256:zz"):
         with pytest.raises(ValueError, match="digest-pinned"):
             image_reference(bad)
+
+
+def test_scan_credential_forms_counts_every_wire_form(tmp_path):
+    import base64
+    import zipfile
+
+    secret = "s3cret-value"
+    username = "medre_bridge_qual_long"
+    (tmp_path / "qualification.log").write_text(
+        f"nothing here, and the {SCAN_INPUT_FILE} is skipped\n", encoding="utf-8"
+    )
+    (tmp_path / SCAN_INPUT_FILE).write_text(f"irc\n{username}\n{secret}\n")
+    support = tmp_path / "state"
+    support.mkdir()
+    with zipfile.ZipFile(support / "support.zip", "w") as archive:
+        archive.writestr("config.yaml", "sasl_password: <redacted>")
+        archive.writestr("diagnostics.json", "clean")
+    (tmp_path / "leak.txt").write_text(f"oops {secret}", encoding="utf-8")
+    forms = scan_credential_forms(tmp_path, username, secret)
+    assert forms["raw"]["occurrences"] == 1
+    assert forms["raw"]["files"] == ["leak.txt"]
+    for form in ("base64", "base64_nul_prefixed", "base64_sasl_plain"):
+        assert forms[form]["occurrences"] == 0, form
+        assert forms[form]["files"] == []
+    assert (
+        base64.b64encode(secret.encode()).decode()
+        not in (tmp_path / "qualification.log").read_text()
+    )
+
+
+def test_scan_credential_forms_finds_the_sasl_payload_form(tmp_path):
+    import base64
+
+    secret = "pw"
+    username = "medre"
+    payload = base64.b64encode(f"\x00{username}\x00{secret}".encode()).decode()
+    (tmp_path / "wire.log").write_text(f">> AUTHENTICATE {payload}\n", encoding="utf-8")
+    forms = scan_credential_forms(tmp_path, username, secret)
+    assert forms["base64_sasl_plain"]["occurrences"] == 1
+    assert forms["raw"]["occurrences"] == 0

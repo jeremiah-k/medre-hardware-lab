@@ -37,6 +37,30 @@ def boundaries_tree():
     return ast.parse((CHAT_SERVICES / "wire_boundaries.py").read_text(encoding="utf-8"))
 
 
+def test_qualify_shell_ergo_gate_uses_the_exact_loop_key():
+    """A reformatted subscript key silently skips the whole ergo bring-up.
+
+    The formatter inserts spaces into a literal dash subscript
+    ("--irc-wheel" becomes "--irc - wheel"), so the gate must read the
+    associative array through a variable.
+    """
+    script = (CHAT_SERVICES / "qualify.sh").read_text(encoding="utf-8")
+    assert 'irc_flag="--irc-wheel"' in script
+    assert "${selected[$irc_flag]-}" in script
+    assert "selected[--" not in script
+    assert "--irc - wheel" not in script
+    # bash spells the pipeline status array in capitals.
+    assert "${PIPESTATUS[1]}" in script
+
+
+def test_qualify_shell_scans_credentials_after_the_runner():
+    script = (CHAT_SERVICES / "qualify.sh").read_text(encoding="utf-8")
+    assert "scan-credentials" in script
+    assert ".irc-scan-secret" in script
+    # The scan runs even when the qualification failed.
+    assert "runner_status" in script
+
+
 def test_qualify_shell_pins_both_server_images_and_stays_valid_bash():
     script = (CHAT_SERVICES / "qualify.sh").read_text(encoding="utf-8")
     pins = re.findall(r"(?:SYNAPSE|ERGO)_IMAGE:-([^\s\"}]+)", script)
@@ -71,12 +95,30 @@ def test_qualify_runner_registers_the_irc_case(qualify_source):
     for flag in (
         "--irc-wheel",
         "--irc-port",
-        "--irc-container",
+        "--irc-oper-password",
         "--image-id-irc",
     ):
         assert flag in qualify_source
+    # The reconnect leg kills the connection; docker restart would rebind
+    # the ephemeral host port and the adapter would never find it again.
+    assert "--irc-container" not in qualify_source
+    assert "docker restart" not in (CHAT_SERVICES / "wire_boundaries.py").read_text(
+        encoding="utf-8"
+    )
     # The verdict record hashes every runner file, the new helper included.
     assert "irc_support.py" in qualify_source
+    # DEBUG wire-log capture and the relay-ceiling measurement.
+    assert "MEDRE_CHAT_QUALIFICATION_LOGLEVEL" in qualify_source
+    assert "relay_ceiling" in qualify_source
+    assert "(400, 440)" in qualify_source
+    assert ".irc-scan-secret" in qualify_source
+    shell = (CHAT_SERVICES / "qualify.sh").read_text(encoding="utf-8")
+    assert "genpasswd" in shell
+    assert "--oper-password-hash" in shell
+    # The IRC adapter's schema carries no bot_token field; the secret
+    # environment field must be selected per provider.
+    assert "SECRET_FIELD = {" in qualify_source
+    assert '"irc": "SASL_PASSWORD"' in qualify_source
 
 
 def test_irc_boundary_stays_off_the_runner_import_path(boundaries_tree):
@@ -91,6 +133,11 @@ def test_irc_boundary_stays_off_the_runner_import_path(boundaries_tree):
     source = (CHAT_SERVICES / "wire_boundaries.py").read_text(encoding="utf-8")
     assert "async def irc_boundary" in source
     assert '"message-tags"' in source
+    # The bridge account carries a long nick/user shape so the ceiling
+    # measurement stresses the server's relay prefix.
+    match = re.search(r'IRC_BRIDGE_NICKNAME = "([^"]+)"', source)
+    assert match is not None and len(match.group(1)) >= 20
+    assert "def observed" in source
     # The counterpart never requests outside the adapter's frozen set.
     requested = ast.literal_eval(
         ast.parse(
@@ -106,7 +153,7 @@ def test_irc_boundary_signature_demands_the_server_coordinates(boundaries_tree):
     for node in ast.walk(boundaries_tree):
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "irc_boundary":
             keywords = {arg.arg for arg in node.args.kwonlyargs}
-            assert {"host", "port", "container"} <= keywords
+            assert {"host", "port", "oper_name", "oper_password"} <= keywords
             break
     else:
         raise AssertionError("irc_boundary fixture is missing")
