@@ -145,6 +145,12 @@ def test_irc_boundary_stays_off_the_runner_import_path(boundaries_tree):
     match = re.search(r'IRC_BRIDGE_NICKNAME = "([^"]+)"', source)
     assert match is not None and len(match.group(1)) >= 20
     assert "def observed" in source
+    # The raw clients must leave cleanly: no auto-reconnect, and the
+    # post-QUIT TLS teardown of the read loop is swallowed, so the
+    # campaign log carries no rig-made ERROR lines.
+    assert "RECONNECT_ON_ERROR = False" in source
+    assert "except (ssl.SSLError, ConnectionError, OSError)" in source
+    assert "wait_quit_done" in source
     # The counterpart never requests outside the adapter's frozen set.
     requested = ast.literal_eval(
         ast.parse(

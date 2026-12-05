@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import ssl
 import sys
 import zlib
 from base64 import b64encode
@@ -364,11 +365,79 @@ async def irc_boundary(*, host, port, oper_name, oper_password):
     """
     import pydle
 
+    class _QuietQuitClient(pydle.Client):
+        """A raw campaign client that leaves the server without a scene.
+
+        pydle auto-reconnects on an unexpected disconnect and its read
+        loop lets a server-initiated TLS teardown (the counterpart of the
+        client's own QUIT) escape as an unretrieved task exception; under
+        a DEBUG campaign log those render as rig-made ERROR lines that
+        invite misreads of the evidence. The adapter's own client carries
+        the same two guards (RECONNECT_ON_ERROR and a tracked read loop).
+        """
+
+        RECONNECT_ON_ERROR = False
+
+        def _reset_attributes(self):
+            super()._reset_attributes()
+            # pydle resets attributes in the middle of _disconnect, BEFORE
+            # on_disconnect fires; the bookkeeping containers must survive
+            # that reset or the dispatcher tasks spawned before it are
+            # orphaned and surface as destroyed-pending in the campaign
+            # log.
+            if getattr(self, "done", None) is None:
+                self.done = asyncio.Event()
+            if getattr(self, "_read_task", None) is None:
+                self._read_task = None
+            if getattr(self, "_raw_tasks", None) is None:
+                self._raw_tasks = set()
+
+        async def on_disconnect(self, expected):
+            self.done.set()
+
+        async def on_raw(self, message):
+            # pydle dispatches every inbound line as its own task
+            # (client.py:414); track them so a quit can reap them instead
+            # of leaking "task destroyed but it is pending" into the log.
+            task = asyncio.current_task()
+            self._raw_tasks.add(task)
+            try:
+                await super().on_raw(message)
+            finally:
+                self._raw_tasks.discard(task)
+
+        async def handle_forever(self):
+            self._read_task = asyncio.current_task()
+            try:
+                await super().handle_forever()
+            except (ssl.SSLError, ConnectionError, OSError):
+                # The server answered our QUIT by closing the TLS session.
+                pass
+
+        async def wait_quit_done(self, timeout=30):
+            """Reap the client after its own QUIT.
+
+            The read loop finishes first (it is what spawns the dispatcher
+            tasks); whatever dispatcher task is still parked on pydle's
+            internal WHOIS bookkeeping futures after that cannot complete
+            once the connection is gone, so it is cancelled instead of
+            leaked as a destroyed-pending task in the campaign log.
+            """
+            await asyncio.wait_for(self.done.wait(), timeout=timeout)
+            if self._read_task is not None:
+                try:
+                    await asyncio.wait_for(self._read_task, timeout=timeout)
+                except (ssl.SSLError, ConnectionError, OSError, asyncio.TimeoutError):
+                    pass
+            for task in list(self._raw_tasks):
+                if not task.done():
+                    task.cancel()
+
     observed = []
     notices = []
     noticed = asyncio.Event()
 
-    class Counterpart(pydle.Client):
+    class Counterpart(_QuietQuitClient):
         """See the module docstring of the campaign runner for the LS note."""
 
         def __init__(self, nickname, password=None):
@@ -496,22 +565,18 @@ async def irc_boundary(*, host, port, oper_name, oper_password):
 
     replies = []
 
-    class Provisioner(pydle.Client):
+    class Provisioner(_QuietQuitClient):
         def __init__(self, nickname, password):
             self._password = password
             self._ready = asyncio.Event()
-            self.done = asyncio.Event()
             super().__init__(nickname)
 
         async def on_raw(self, message):
             replies.append(str(message.command))
             await super().on_raw(message)
 
-        async def on_disconnect(self, expected):
-            self.done.set()
-
         async def wait_done(self, timeout=30):
-            await asyncio.wait_for(self.done.wait(), timeout=timeout)
+            await self.wait_quit_done(timeout=timeout)
 
         async def _send(self, data):
             """pydle's _send with the credential payload masked in the log."""
@@ -648,3 +713,4 @@ async def irc_boundary(*, host, port, oper_name, oper_password):
                 await client.disconnect(expected=False)
             except Exception:
                 pass
+            await client.wait_quit_done()
