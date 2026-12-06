@@ -417,16 +417,17 @@ wheels = [
 
 [[package]]
 name = "medre"
-version = "0.3.2"
+version = "0.3.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "msgspec" },
+    { name = "packaging" },
     { name = "pyyaml" },
     { name = "termaid" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/55/61/6a7a49afa4aa685441881535f77b8efca2ef69fa1e21ab5b0f09b3f6111e/medre-0.3.2.tar.gz", hash = "sha256:03bc7db32eaf93b52efd975a938115fdc8878b5cca07ffda60cafb582a7080dd", size = 3697927, upload-time = "2026-12-02T15:44:44.513Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/40/d7/584277fda62d04c6cae9478c384205d0787a2718beea94618031df8f0303/medre-0.3.3.tar.gz", hash = "sha256:7384afbfc76ebca95c143124c548f30bbc5e2bd9d460751980a58b7faa838f5b", size = 3752667, upload-time = "2026-12-06T02:11:20.856Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ec/8f/33f985c72212e5ddd0816cf45d5d97b98154f36802085bee918e76f6e69e/medre-0.3.2-py3-none-any.whl", hash = "sha256:bc513c859cb865eed89a5b57eae34d4a8b6bf98030565005f11004cca74ef7ab", size = 1291494, upload-time = "2026-12-02T15:44:42.566Z" },
+    { url = "https://files.pythonhosted.org/packages/c3/df/665403d46d70c3ed29516b0c9825b39ae51e319e9af1f2ca35509d35152b/medre-0.3.3-py3-none-any.whl", hash = "sha256:13ae0b9c1db2f5841e3999a7457f056df22cb9a0f7f9c9861884ba0ef7b2ea8e", size = 1316099, upload-time = "2026-12-06T02:11:19.312Z" },
 ]
 
 [[package]]
@@ -492,7 +493,7 @@ meshcore = [
 
 [package.metadata]
 requires-dist = [
-    { name = "medre", marker = "extra == 'hardware'", specifier = "==0.3.2" },
+    { name = "medre", marker = "extra == 'hardware'", specifier = "==0.3.3" },
     { name = "medre-adapter-lxmf", marker = "extra == 'hardware'", specifier = "==0.3.2" },
     { name = "medre-adapter-meshcore", marker = "extra == 'meshcore'", specifier = ">=0.3.0,<0.4.0" },
     { name = "medre-adapter-meshtastic", marker = "extra == 'hardware'", specifier = "==0.3.2" },
@@ -615,11 +616,11 @@ wheels = [
 
 [[package]]
 name = "packaging"
-version = "26.3"
+version = "26.4"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/7d/fa/3944b40b07da9ce895c0e6303a5ab7d53da063554f534556b134a54d6093/packaging-26.3.tar.gz", hash = "sha256:94edc256424af38762eb31306eed28beb9f0efc50a8837492c9d6fd6004aed79", size = 313412, upload-time = "2026-08-04T18:15:28.737Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c3/75/ffb1dc0ed12352139fb4ca0e3fde4325a23e3d0f3f40efe89717bc4f557b/packaging-26.4.tar.gz", hash = "sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a", size = 355877, upload-time = "2026-11-23T21:44:11.152Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/63/34/ba1c580383c9eada3711951fef0795c80b829a078d72188184bcab9dd527/packaging-26.3-py3-none-any.whl", hash = "sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c", size = 129956, upload-time = "2026-08-04T18:15:27.159Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl", hash = "sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2", size = 140049, upload-time = "2026-11-23T21:44:09.531Z" },
 ]
 
 [[package]]
@@ -954,11 +955,11 @@ wheels = [
 
 [[package]]
 name = "termaid"
-version = "0.14.1"
+version = "0.15.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/1d/8e/f8265c9229f5b1fd80e0b8af1fa09495c822048d434bbf011276686fabf9/termaid-0.14.1.tar.gz", hash = "sha256:7cfe898cea57ba647a1ac172207620a6c80ab0d5ca2418e2b7c97f0c31c68814", size = 362575, upload-time = "2026-11-25T18:56:43.101Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e2/1f/1fef711bd5a25f8e7e2471f9f695b03d43eb639346c548f4083cf5db212f/termaid-0.15.0.tar.gz", hash = "sha256:0b32934685d841e5e2009dcf373636a8f4dc07ae6f4cf374acec321b89e9c7ca", size = 418075, upload-time = "2026-12-04T16:52:59.894Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/61/dc/d58e63b99906dcfee4dc4b8bd5d0d4798db648b6c8052353752ff29f2e33/termaid-0.14.1-py3-none-any.whl", hash = "sha256:53a8a2f26c2f439ef5a155fb63a24868f4766b839624029270f63f9c3cee0a68", size = 216905, upload-time = "2026-11-25T18:56:41.723Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/67/801a8adebb15e67d847fba4c9c02c00f4a6c779c162318aa5d7b65ea6e72/termaid-0.15.0-py3-none-any.whl", hash = "sha256:49009f1d01c3548cd51cc40c423cefd7915f5f47f4fa0eba21fcf284b8f61486", size = 244286, upload-time = "2026-12-04T16:52:58.342Z" },
 ]
 
 [[package]]
