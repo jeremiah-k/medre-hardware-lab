@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+import ssl
 import sys
 import zlib
 from base64 import b64encode
@@ -315,3 +317,400 @@ async def discord_boundary():
                 acknowledged=None,
                 outbound_id="9910",
             )
+
+
+# ergo pins nickname == account name (strict reservation), so the
+# account the fixture registers carries the same long shape the route
+# is configured with; the long nick/user stress the relay prefix in
+# the ceiling measurement.
+IRC_BRIDGE_NICKNAME = "medre_bridge_qual_long"
+IRC_HUMAN_NICKNAME = "medre_human"
+IRC_CHANNEL = "#medre"
+IRC_OUTSIDE_CHANNEL = "#outside"
+
+# What the counterpart itself negotiates. The candidate adapter negotiates
+# its own capability set; the counterpart only needs message-tags so the
+# server-assigned msgid of bridged lines is visible for the receipt check.
+IRC_COUNTERPART_CAPABILITIES = {"message-tags"}
+
+
+def _redact_lab_line(data, encoding):
+    """Mask NickServ credential payloads before a line reaches the log.
+
+    The lab's counterpart clients keep pydle's stock wire renderer, which
+    logs every outgoing line verbatim; the provisioning REGISTER and any
+    IDENTIFY carry the disposable account passwords.
+    """
+    text = data.decode(encoding, "replace") if isinstance(data, bytes) else str(data)
+    head = text.split(" ", 2)
+    if head and head[0] == "OPER":
+        return "OPER [redacted]"
+    if len(head) >= 3 and head[0] == "PRIVMSG" and head[1].casefold() == "nickserv":
+        command = head[2].lstrip(":").split(" ", 1)
+        if command and command[0].upper() in ("REGISTER", "IDENTIFY"):
+            return "PRIVMSG NickServ :REGISTER [redacted]"
+    return text
+
+
+@asynccontextmanager
+async def irc_boundary(*, host, port, oper_name, oper_password):
+    """The IRC side of the qualification: real ergo server, real pydle.
+
+    Unlike the Telegram and Discord fixtures, nothing is faked here: the
+    campaign runs a disposable ergo container (see qualify.sh), and this
+    fixture provisions two accounts on it (NickServ REGISTER, SASL PLAIN),
+    keeps a human counterpart connected for ingress and observation, and
+    exposes the bridge's SASL password as ``token`` for the route
+    environment and the credential scan.
+    """
+    import pydle
+
+    class _QuietQuitClient(pydle.Client):
+        """A raw campaign client that leaves the server without a scene.
+
+        pydle auto-reconnects on an unexpected disconnect and its read
+        loop lets a server-initiated TLS teardown (the counterpart of the
+        client's own QUIT) escape as an unretrieved task exception; under
+        a DEBUG campaign log those render as rig-made ERROR lines that
+        invite misreads of the evidence. The adapter's own client carries
+        the same two guards (RECONNECT_ON_ERROR and a tracked read loop).
+        """
+
+        RECONNECT_ON_ERROR = False
+
+        def _reset_attributes(self):
+            super()._reset_attributes()
+            # pydle resets attributes in the middle of _disconnect, BEFORE
+            # on_disconnect fires; the bookkeeping containers must survive
+            # that reset or the dispatcher tasks spawned before it are
+            # orphaned and surface as destroyed-pending in the campaign
+            # log.
+            if getattr(self, "done", None) is None:
+                self.done = asyncio.Event()
+            if getattr(self, "_read_task", None) is None:
+                self._read_task = None
+            if getattr(self, "_raw_tasks", None) is None:
+                self._raw_tasks = set()
+
+        async def on_disconnect(self, expected):
+            self.done.set()
+
+        async def on_raw(self, message):
+            # pydle dispatches every inbound line as its own task
+            # (client.py:414); track them so a quit can reap them instead
+            # of leaking "task destroyed but it is pending" into the log.
+            task = asyncio.current_task()
+            self._raw_tasks.add(task)
+            try:
+                await super().on_raw(message)
+            finally:
+                self._raw_tasks.discard(task)
+
+        async def handle_forever(self):
+            self._read_task = asyncio.current_task()
+            try:
+                await super().handle_forever()
+            except (ssl.SSLError, ConnectionError, OSError):
+                # The server answered our QUIT by closing the TLS session.
+                pass
+
+        async def wait_quit_done(self, timeout=30):
+            """Reap the client after its own QUIT.
+
+            The read loop finishes first (it is what spawns the dispatcher
+            tasks); whatever dispatcher task is still parked on pydle's
+            internal WHOIS bookkeeping futures after that cannot complete
+            once the connection is gone, so it is cancelled instead of
+            leaked as a destroyed-pending task in the campaign log.
+            """
+            await asyncio.wait_for(self.done.wait(), timeout=timeout)
+            if self._read_task is not None:
+                try:
+                    await asyncio.wait_for(self._read_task, timeout=timeout)
+                except (ssl.SSLError, ConnectionError, OSError, asyncio.TimeoutError):
+                    pass
+            for task in list(self._raw_tasks):
+                if not task.done():
+                    task.cancel()
+
+    observed = []
+    notices = []
+    noticed = asyncio.Event()
+
+    class Counterpart(_QuietQuitClient):
+        """See the module docstring of the campaign runner for the LS note."""
+
+        def __init__(self, nickname, password=None):
+            self._ready = asyncio.Event()
+            self._ls_parts = []
+            super().__init__(
+                nickname,
+                sasl_username=nickname if password else None,
+                sasl_password=password,
+                sasl_mechanism="PLAIN" if password else None,
+            )
+
+        async def _send(self, data):
+            """pydle's _send with the credential payload masked in the log.
+
+            The campaign runs with a DEBUG wire log; pydle renders every
+            outgoing line verbatim, and the provisioning REGISTER carries
+            the disposable account password. The stock body is replicated
+            WITHOUT its verbatim debug line, never delegated to.
+            """
+            if not isinstance(data, (bytes, str)):
+                data = str(data)
+            self.logger.debug(
+                ">> %s",
+                _redact_lab_line(data, getattr(self, "encoding", "utf-8")),
+            )
+            try:
+                await self.connection.send(
+                    data.encode(self.encoding) if isinstance(data, str) else data
+                )
+            except asyncio.TimeoutError:
+                self.logger.error(
+                    "send() timed out - connection appears dead, disconnecting"
+                )
+                await self.disconnect(expected=False)
+                raise
+
+        async def on_raw_cap_ls(self, params):
+            if len(params) == 2 and params[0] == "*":
+                self._ls_parts.append(params[1])
+                return
+            parts = self._ls_parts
+            self._ls_parts = []
+            parts.append(params[0] if len(params) == 1 else params[1])
+            to_request = [
+                token.partition("=")[0]
+                for token in " ".join(parts).split()
+                if token.partition("=")[0] in IRC_COUNTERPART_CAPABILITIES
+            ]
+            self._capabilities_requested.update(to_request)
+            if to_request:
+                await self.rawmsg("CAP", "REQ", " ".join(to_request))
+            else:
+                await self.rawmsg("CAP", "END")
+
+        async def on_capability_message_tags_available(self, value):
+            return True
+
+        async def on_capability_account_notify_available(self, value):
+            return False
+
+        async def on_capability_away_notify_available(self, value):
+            return False
+
+        async def on_capability_extended_join_available(self, value):
+            return False
+
+        async def on_capability_multi_prefix_available(self, value):
+            return False
+
+        async def on_capability_tls_available(self, value):
+            return False
+
+        async def on_capability_account_tag_available(self, value):
+            return False
+
+        async def on_capability_cap_notify_available(self, value):
+            return True
+
+        async def on_capability_chghost_available(self, value):
+            return False
+
+        async def on_capability_echo_message_available(self, value):
+            return False
+
+        async def on_capability_invite_notify_available(self, value):
+            return False
+
+        async def on_capability_userhost_in_names_available(self, value):
+            return False
+
+        async def on_capability_monitor_notify_available(self, value):
+            return False
+
+        async def on_capability_server_time_available(self, value):
+            return False
+
+        async def on_notice(self, target, by, message):
+            notices.append(message)
+            noticed.set()
+            await super().on_notice(target, by, message)
+
+        async def on_connect(self):
+            self._ready.set()
+            await super().on_connect()
+
+        async def on_raw(self, message):
+            await super().on_raw(message)
+            if str(message.command) == "PRIVMSG":
+                source = getattr(message, "source", "") or ""
+                nick = source.split("!", 1)[0]
+                if nick.casefold() != self.nickname.casefold():
+                    tags = dict(getattr(message, "tags", None) or {})
+                    observed.append(
+                        {"text": message.params[-1], "msgid": tags.get("msgid")}
+                    )
+            if str(message.command) == "QUIT":
+                source = getattr(message, "source", "") or ""
+                if source.split("!", 1)[0].casefold() == IRC_BRIDGE_NICKNAME.casefold():
+                    bridge_quit.set()
+            if str(message.command) == "JOIN":
+                source = getattr(message, "source", "") or ""
+                if source.split("!", 1)[0].casefold() == IRC_BRIDGE_NICKNAME.casefold():
+                    bridge_joined.set()
+
+    replies = []
+
+    class Provisioner(_QuietQuitClient):
+        def __init__(self, nickname, password):
+            self._password = password
+            self._ready = asyncio.Event()
+            super().__init__(nickname)
+
+        async def on_raw(self, message):
+            replies.append(str(message.command))
+            await super().on_raw(message)
+
+        async def wait_done(self, timeout=30):
+            await self.wait_quit_done(timeout=timeout)
+
+        async def _send(self, data):
+            """pydle's _send with the credential payload masked in the log."""
+            if not isinstance(data, (bytes, str)):
+                data = str(data)
+            self.logger.debug(
+                ">> %s",
+                _redact_lab_line(data, getattr(self, "encoding", "utf-8")),
+            )
+            try:
+                await self.connection.send(
+                    data.encode(self.encoding) if isinstance(data, str) else data
+                )
+            except asyncio.TimeoutError:
+                self.logger.error(
+                    "send() timed out - connection appears dead, disconnecting"
+                )
+                await self.disconnect(expected=False)
+                raise
+
+        async def on_notice(self, target, by, message):
+            notices.append(message)
+            noticed.set()
+            await super().on_notice(target, by, message)
+
+        async def on_connect(self):
+            self._ready.set()
+            await super().on_connect()
+
+    async def register_account(client, password):
+        await client._ready.wait()
+        notices.clear()
+        await client.rawmsg("PRIVMSG", "NickServ", f"REGISTER {password}")
+        async with asyncio.timeout(15):
+            while not any("account" in line.lower() for line in notices):
+                noticed.clear()
+                await noticed.wait()
+
+    async def connect_counterpart(nickname, password):
+        client = Counterpart(nickname, password)
+        await client.connect(host, port, tls=True, tls_verify=True)
+        return client
+
+    bridge_password = f"bridge-{b64encode(os.urandom(18)).decode()}"
+    human_password = f"human-{b64encode(os.urandom(18)).decode()}"
+    bridge_quit = asyncio.Event()
+    bridge_joined = asyncio.Event()
+
+    bridge = Provisioner(IRC_BRIDGE_NICKNAME, bridge_password)
+    await bridge.connect(host, port, tls=True, tls_verify=True)
+    await register_account(bridge, bridge_password)
+    await bridge.quit("provisioned")
+
+    human = await connect_counterpart(IRC_HUMAN_NICKNAME, human_password)
+    await register_account(human, human_password)
+    await human.join(IRC_CHANNEL)
+    await human.join(IRC_OUTSIDE_CHANNEL)
+
+    class IrcFixture:
+        resend_duplicate = False
+        acknowledged = None
+        server_host = host
+        server_port = port
+        nickname = IRC_BRIDGE_NICKNAME
+
+        @property
+        def token(self):
+            return bridge_password
+
+        @property
+        def address(self):
+            return IRC_CHANNEL
+
+        @property
+        def outside(self):
+            return IRC_OUTSIDE_CHANNEL
+
+        @property
+        def send(self):
+            return [entry["text"] for entry in observed]
+
+        @property
+        def observed(self):
+            return observed
+
+        @property
+        def outbound_id(self):
+            for entry in observed:
+                if entry["msgid"]:
+                    return entry["msgid"]
+            raise AssertionError("the counterpart never saw a bridged line")
+
+        async def ingress(self, addr, msg_id, text):
+            await human.rawmsg("PRIVMSG", addr, text)
+
+        async def reconnect(self):
+            """Kill the bridge's connection; the route must reconnect.
+
+            An oper KILL severs exactly the bridge's TCP session and leaves
+            the server, its port binding and the counterpart untouched —
+            restarting the container cannot be used because Docker rebinds
+            the ephemeral host port, which the adapter would never find
+            again.
+            """
+            admin = Provisioner(f"reconnect_{os.urandom(2).hex()}", "")
+            await admin.connect(host, port, tls=True, tls_verify=True)
+            try:
+                await admin._ready.wait()
+                await admin.rawmsg("OPER", oper_name, oper_password)
+                async with asyncio.timeout(15):
+                    while "381" not in replies:
+                        replies.clear()
+                        await asyncio.sleep(0.1)
+                bridge_quit.clear()
+                bridge_joined.clear()
+                await admin.rawmsg(
+                    "KILL", IRC_BRIDGE_NICKNAME, "qualification reconnect"
+                )
+                async with asyncio.timeout(15):
+                    await bridge_quit.wait()
+                # Never send into a channel the bridge has not rejoined:
+                # IRC has no history, so an earlier line would be lost.
+                async with asyncio.timeout(30):
+                    await bridge_joined.wait()
+            finally:
+                await admin.quit("reconnect done")
+                await admin.wait_done()
+
+    try:
+        yield IrcFixture()
+    finally:
+        for client in (human, bridge):
+            try:
+                await client.disconnect(expected=False)
+            except Exception:
+                pass
+            await client.wait_quit_done()
