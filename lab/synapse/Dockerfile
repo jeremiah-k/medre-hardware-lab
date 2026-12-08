@@ -18,7 +18,7 @@
 # renovate.json); compose references this build via medre-lab/synapse-lab.
 # =============================================================================
 # Pinned upstream base (Renovate tracks this FROM digest): v1.149.0.
-FROM matrixdotorg/synapse@sha256:b425a347880b59350e76cee66da0a0aa68476b564c356952a9597f2e3fc2cfcc
+FROM matrixdotorg/synapse@sha256:e2fe2a5087ace65923dee10611996212f56219bccc56888e3585b95426dd0044
 
 RUN mkdir -p /data && chown 991:991 /data
 
