@@ -179,7 +179,7 @@ radios or install optional hardware SDKs. Black targets Python 3.12.
 Core and all seven adapter distributions have published packages through the
 0.3.0 line. The `hardware` and `meshcore` extras resolve released
 distributions from the package index, with exact versions and artifact hashes
-recorded in `uv.lock`; the host lock currently records the 0.3.0 family.
+recorded in `uv.lock`; the host lock tracks the released family.
 Hardware qualification of the host environment is tracked by its own
 campaigns, separate from Docker checkout selection.
 Local editable overrides are development experiments and do not qualify the
