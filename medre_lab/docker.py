@@ -82,6 +82,15 @@ SOURCES = {
         "medre.adapters.session.adapter",
         "/src/session",
     ),
+    # The SOGS lane's pinned PySOGS reference server. The sogs image bakes
+    # it through a build context (mounted nowhere), so it is qualified by
+    # the host-only source check like mmrelay (see docs/sogs-qualification.md).
+    "session-pysogs": (
+        "SESSION_PYSOGS_SRC",
+        "sogs/web.py",
+        "sogs.web",
+        "/opt/sogs",
+    ),
 }
 
 # MMRelay's Matrix override installs from the copied Git repository. The
@@ -109,6 +118,10 @@ OPENHOP_SOURCE_GROUP = (
 # checkout directly; the checkout feeds no rig image, so it is its own
 # qualification group outside both rig manifests.
 SESSION_SOURCE_GROUP = ("medre-adapter-session",)
+# The SOGS lane bakes the pinned PySOGS reference server into the
+# medre-lab-sogs image through a build context; the checkout is mounted
+# nowhere, so the host-only source check qualifies it (like mmrelay).
+SOGS_SOURCE_GROUP = ("session-pysogs",)
 # The default rig's manifest (checked with live container inspection by
 # lab/run-scenarios.sh) and the openHop rig's manifest (checked separately
 # while the openHop profile is up) are separate files: see prepare().
@@ -172,6 +185,10 @@ BUILD_INPUT_PATHS: dict[str, tuple[str, ...]] = {
     # The session lane builds its qualification wheel from these paths of
     # the pinned checkout; no rig image consumes them.
     "medre-adapter-session": ("pyproject.toml", "README.md", "src"),
+    # The SOGS lane's image bakes the application tree of the pinned
+    # checkout: the sogs package, whose directory also carries the web
+    # templates and static files the Flask app serves.
+    "session-pysogs": ("sogs",),
 }
 # Files of this repository that a Docker build consumes. Each one must
 # match the committed tree: a build may not consume a moving working-tree
@@ -181,6 +198,7 @@ ROOT_BUILD_INPUTS = (
     "lab/medre/Dockerfile",
     "lab/medre-openhop/Dockerfile",
     "lab/mmrelay/Dockerfile",
+    "lab/session/Dockerfile",
     "lab/openhop/Dockerfile",
     "lab/openhop/bake_pin.py",
     "lab/openhop/sources.sh",
@@ -201,8 +219,8 @@ RUNTIME_STATE_PATHS = (
 # installs it. Changing either one invalidates that verification, and the
 # cold build must be run again.
 COLD_BASE_IMAGE = (
-    "python:3.12-slim-bookworm@sha256:"
-    "935c3c5b12357a7e10caa9c1e6ca5692344d97cf229832ef584be2cec9fc03df"
+    "python:3.15-slim-bookworm@sha256:"
+    "703fe652e2a2e47adbeaad9e7513221004a80f013c7c2e01a5ddccf2854c43cc"
 )
 COLD_VERIFIED_APT_GIT = "git=1:2.39.5-0+deb12u2"
 # The repeater starts its TCP modem radio from the radio layer of the

@@ -1423,6 +1423,82 @@ services:
       ws-tls-front:
         condition: service_healthy
 
+  sogs:
+    # Session Communities server: the pinned PySOGS reference server
+    # (sources.lock.json session-pysogs; the implementation the official
+    # Session Communities run) baked at /opt/sogs over the oxen deb
+    # dependency closure (lab/session/Dockerfile). uwsgi serves the
+    # documented standalone path (workers + mule). State (db, server key,
+    # uploads) lives on the named volume; the seeded interop room is
+    # created by the container entrypoint on first start. See
+    # docs/sogs-qualification.md.
+    build:
+      context: .
+      dockerfile: lab/session/Dockerfile
+      additional_contexts:
+        # Read-only build context pointing at the host PySOGS checkout;
+        # use the session-pysogs revision selected in sources.lock.json.
+        session-pysogs-src: ${SESSION_PYSOGS_SRC:?run medre-lab docker prepare}
+    image: medre-lab/sogs-lab:latest
+    pull_policy: never
+    profiles: [session]
+    user: "1000:1000"
+    container_name: medre-lab-sogs
+    restart: unless-stopped
+    environment:
+      TZ: UTC
+    ports:
+      # Loopback only: the lab is a local, untrusted-input-safe environment.
+      - "127.0.0.1:${LAB_SOGS_PORT:-8010}:3030"
+    volumes:
+      - sogs-data:/data
+    networks:
+      - session
+    healthcheck:
+      test:
+        [
+          CMD-SHELL,
+          'python3 -c "import urllib.request; urllib.request.urlopen(''http://127.0.0.1:3030/capabilities'', timeout=5)"',
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 20s
+
+  sogs-probe:
+    # ONE-SHOT health/poll probe (lab/session/probe.py): verifies the
+    # pinned source is the running code, the seeded room answers the
+    # client-facing API, and a blinded synthetic identity round-trips one
+    # posted message through the message cursor. Offline and loopback-only
+    # by contract; run via `compose run`.
+    image: medre-lab/sogs-lab:latest
+    pull_policy: never
+    profiles: [session]
+    entrypoint: ["python3"]
+    # No -I: isolated mode drops PYTHONPATH, and the probe's pinned-source
+    # check depends on the image's /opt/sogs path entry shadowing the deb.
+    command: ["/lab-session/probe.py", "http://sogs:3030"]
+    # NO container_name: this service is run one-shot (`compose run`), and
+    # `run` cannot use a fixed container name.
+    restart: "no"
+    user: "1000:1000"
+    volumes:
+      - type: bind
+        source: ./lab/session
+        target: /lab-session
+        read_only: true
+      # Read-only state view: importing sogs validates the baked config,
+      # whose uploads_dir must exist. The probe never writes server state.
+      - type: volume
+        source: sogs-data
+        target: /data
+        read_only: true
+    networks:
+      - session
+    depends_on:
+      sogs:
+        condition: service_healthy
+
   lab-tools:
     build:
       context: .
@@ -1481,6 +1557,11 @@ networks:
   # bridge exactly like the other meshnets.
   mesh-ws:
     name: medre-lab-mesh-ws
+  # Private network for the Session Communities qualification profile: the
+  # SOGS server and the one-shot probe live here; the server's only host
+  # exposure is the loopback publish.
+  session:
+    name: medre-lab-session
 
 volumes:
   synapse-data:
@@ -1529,3 +1610,8 @@ volumes:
     name: medre-lab-mesh-ws-node
   mesh-ws-peer-node:
     name: medre-lab-mesh-ws-peer-node
+  # Session Communities server state (profile `session`): sogs.db, the
+  # server key sogs generates itself, and uploads. Teardown keeps it;
+  # lab/reset.sh wipes it.
+  sogs-data:
+    name: medre-lab-sogs-data

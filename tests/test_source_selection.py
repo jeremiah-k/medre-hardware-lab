@@ -14,6 +14,7 @@ from medre_lab.docker import (
     OPENHOP_MANIFEST,
     OPENHOP_SOURCE_GROUP,
     SESSION_SOURCE_GROUP,
+    SOGS_SOURCE_GROUP,
     SOURCES,
     lock,
 )
@@ -23,14 +24,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_committed_sources_are_complete_and_exact():
     """The lock names every Docker dependency plus the qualification-lane
-    source, and no more.
+    sources, and no more.
 
     The five original pins (the default rig) are unchanged; the openHop
-    profile adds five MORE keys, and the Session prototype lane pins its
-    own checkout, so the lock has eleven entries.
+    profile adds five MORE keys, the Session prototype lane pins its own
+    checkout, and the SOGS lane pins the PySOGS reference server, so the
+    lock has twelve entries.
     """
-    assert len(lock(ROOT)) == 11
-    assert len(SOURCES) == 11
+    assert len(lock(ROOT)) == 12
+    assert len(SOURCES) == 12
 
 
 FAMILY_REPOS = frozenset(
@@ -113,9 +115,9 @@ def test_the_source_pin_manager_extracts_exactly_the_family():
 
 
 def test_qualified_pins_move_only_with_a_requalification_round():
-    """The relay, the openHop core/repeater and the Session prototype pins
-    are qualification pins: the exact revisions the rig or the lane was
-    qualified against, asserted literally so nothing but a
+    """The relay, the openHop core/repeater, the Session prototype and the
+    PySOGS server pins are qualification pins: the exact revisions the rig
+    or the lane was qualified against, asserted literally so nothing but a
     requalification round moves them."""
     data = lock(ROOT)
     assert data["mmrelay"]["ref"] == "427cd13fc5518f9ad0dd52f1c31964d3b5ce754c"
@@ -126,6 +128,7 @@ def test_qualified_pins_move_only_with_a_requalification_round():
     assert data["medre-adapter-session"]["ref"] == (
         "836695d263cf6cb818a62b25167537045fc5e362"
     )
+    assert data["session-pysogs"]["ref"] == ("75d0ef7c01b279d7eeb182cd8f3e45325f8f940c")
 
 
 def test_openhop_candidate_pins_use_the_publishing_forks():
@@ -152,12 +155,20 @@ def test_openhop_urls_are_public_https():
 
 
 def test_source_groups_are_disjoint_and_complete():
-    """The two rig groups and the Session lane group partition the sources."""
+    """The two rig groups and the two lane groups partition the sources."""
     default = set(DEFAULT_SOURCE_GROUP)
     openhop = set(OPENHOP_SOURCE_GROUP)
     lane = set(SESSION_SOURCE_GROUP)
-    assert not default & openhop and not default & lane and not openhop & lane
-    assert default | openhop | lane == set(SOURCES)
+    sogs = set(SOGS_SOURCE_GROUP)
+    assert (
+        not default & openhop
+        and not default & lane
+        and not default & sogs
+        and not openhop & lane
+        and not openhop & sogs
+        and not lane & sogs
+    )
+    assert default | openhop | lane | sogs == set(SOURCES)
 
 
 def test_manifests_cover_their_groups():
@@ -165,6 +176,8 @@ def test_manifests_cover_their_groups():
 
     mmrelay is baked into the relay images and mounted nowhere, so it is
     qualified by the host-only source check, not by a container mount.
+    The SOGS lane's PySOGS checkout is baked into the medre-lab-sogs image
+    the same way: it is qualified by the host-only source check.
     """
     default_names = {name for names in DEFAULT_MANIFEST.values() for name in names}
     openhop_names = {name for names in OPENHOP_MANIFEST.values() for name in names}
@@ -173,6 +186,9 @@ def test_manifests_cover_their_groups():
     # The Session lane group feeds no rig container: its checkout is
     # qualified directly, mounted nowhere.
     assert not set(SESSION_SOURCE_GROUP) & (default_names | openhop_names)
+    # The SOGS group feeds no mount either: the sogs image bakes its
+    # checkout through a build context, so the host-only check covers it.
+    assert not set(SOGS_SOURCE_GROUP) & (default_names | openhop_names)
     # The default manifest must NOT name the openHop containers: the
     # default scenario suite checks it with live container inspection.
     assert "medre-lab-medre-openhop" not in DEFAULT_MANIFEST

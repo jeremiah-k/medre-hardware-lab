@@ -26,6 +26,13 @@ room semantics are retained.
   evidence, a lab-CA TLS front for `wss://` verification, and a one-shot
   probe client. Exclusive with every other topology. See [the WebSocket
   guide](../docs/websocket-qualification.md).
+- `session`: an opt-in, STANDALONE, HARDWARE-FREE qualifier for Session
+  Communities: the pinned PySOGS reference server (baked source over the
+  oxen deb dependency closure, served by uwsgi, unprivileged) hosting a
+  seeded qualification room on a private network, with a loopback-only
+  host publish for host-side adapter runs and a one-shot blinded
+  health/poll probe. Exclusive with every other topology. See [the SOGS
+  guide](../docs/sogs-qualification.md).
 
 Normal and stress are mutually exclusive: they share the MEDRE account and
 must not compete for its sync loop or radio API clients. `docker up` stops the
