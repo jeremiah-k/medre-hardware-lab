@@ -14,7 +14,7 @@ dependencies = []
 
 [project.optional-dependencies]
 hardware = [
-  "medre==0.3.4",
+  "medre==0.3.5",
   "medre-adapter-meshtastic==0.3.2",
   "medre-adapter-lxmf==0.3.2",
 ]
