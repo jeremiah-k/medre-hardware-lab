@@ -13,6 +13,7 @@ from medre_lab.docker import (
     DEFAULT_SOURCE_GROUP,
     OPENHOP_MANIFEST,
     OPENHOP_SOURCE_GROUP,
+    SESSION_SOURCE_GROUP,
     SOURCES,
     lock,
 )
@@ -21,13 +22,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_committed_sources_are_complete_and_exact():
-    """The lock names every Docker dependency, and no more.
+    """The lock names every Docker dependency plus the qualification-lane
+    source, and no more.
 
     The five original pins (the default rig) are unchanged; the openHop
-    profile adds five MORE keys, so the lock has ten entries.
+    profile adds five MORE keys, and the Session prototype lane pins its
+    own checkout, so the lock has eleven entries.
     """
-    assert len(lock(ROOT)) == 10
-    assert len(SOURCES) == 10
+    assert len(lock(ROOT)) == 11
+    assert len(SOURCES) == 11
 
 
 FAMILY_REPOS = frozenset(
@@ -110,14 +113,18 @@ def test_the_source_pin_manager_extracts_exactly_the_family():
 
 
 def test_qualified_pins_move_only_with_a_requalification_round():
-    """The relay and the openHop core/repeater pins are qualification
-    pins: the exact revisions the rigs were qualified against, asserted
-    literally so nothing but a requalification round moves them."""
+    """The relay, the openHop core/repeater and the Session prototype pins
+    are qualification pins: the exact revisions the rig or the lane was
+    qualified against, asserted literally so nothing but a
+    requalification round moves them."""
     data = lock(ROOT)
     assert data["mmrelay"]["ref"] == "427cd13fc5518f9ad0dd52f1c31964d3b5ce754c"
     assert data["openhop-core"]["ref"] == ("7eb2b9ea44de6ae2b7a02993a93e75d7cb8c49a6")
     assert data["openhop-repeater"]["ref"] == (
         "a261da7d834fe6ea8f638772654b25b98828d9b1"
+    )
+    assert data["medre-adapter-session"]["ref"] == (
+        "836695d263cf6cb818a62b25167537045fc5e362"
     )
 
 
@@ -145,11 +152,12 @@ def test_openhop_urls_are_public_https():
 
 
 def test_source_groups_are_disjoint_and_complete():
-    """The default group and the openHop group partition the sources."""
+    """The two rig groups and the Session lane group partition the sources."""
     default = set(DEFAULT_SOURCE_GROUP)
     openhop = set(OPENHOP_SOURCE_GROUP)
-    assert not default & openhop
-    assert default | openhop == set(SOURCES)
+    lane = set(SESSION_SOURCE_GROUP)
+    assert not default & openhop and not default & lane and not openhop & lane
+    assert default | openhop | lane == set(SOURCES)
 
 
 def test_manifests_cover_their_groups():
@@ -162,6 +170,9 @@ def test_manifests_cover_their_groups():
     openhop_names = {name for names in OPENHOP_MANIFEST.values() for name in names}
     assert default_names == set(DEFAULT_SOURCE_GROUP) - {"mmrelay"}
     assert openhop_names == set(OPENHOP_SOURCE_GROUP)
+    # The Session lane group feeds no rig container: its checkout is
+    # qualified directly, mounted nowhere.
+    assert not set(SESSION_SOURCE_GROUP) & (default_names | openhop_names)
     # The default manifest must NOT name the openHop containers: the
     # default scenario suite checks it with live container inspection.
     assert "medre-lab-medre-openhop" not in DEFAULT_MANIFEST

@@ -20,6 +20,7 @@ continue to own routing, rendering, encoding and transport behavior.
 | Docker `websocket`               | Meshtastic WebSocket PhoneAPI round trip, 4001 slot eviction + reconnect, bounded soak | Same; opt-in, standalone, hardware-free; [WebSocket guide](docs/websocket-qualification.md)                                                 |
 | Native services                  | Chatmail and SimpleX recipient-side publication campaigns                              | Dedicated accounts/profiles; [campaign guide](docs/service-qualification.md)                                                                |
 | Chat services                    | Discord, Telegram, and IRC installed-wheel routes through local Matrix                 | Isolated Python environment and Docker. [Chat service guide](docs/chat-service-qualification.md)                                            |
+| Session prototype                | The text-only prototype adapter's SDK-free lane, offline against its fake swarm        | Isolated Python environment; no Docker, no SDK, no Session network. [Session guide](docs/session-qualification.md)                          |
 | Hardware                         | Two-way ordinary-text routing between two physical transport pairs                     | Linux, Python 3.12+, two boards per selected transport                                                                                      |
 | Mixed                            | Docker relay with an explicitly mapped physical serial radio                           | [Generic serial overlay](examples/hybrid/README.md); live qualification required                                                            |
 
@@ -179,7 +180,7 @@ radios or install optional hardware SDKs. Black targets Python 3.12.
 Core and all seven adapter distributions have published packages through the
 0.3.0 line. The `hardware` and `meshcore` extras resolve released
 distributions from the package index, with exact versions and artifact hashes
-recorded in `uv.lock`; the host lock currently records the 0.3.0 family.
+recorded in `uv.lock`; the host lock tracks the released family.
 Hardware qualification of the host environment is tracked by its own
 campaigns, separate from Docker checkout selection.
 Local editable overrides are development experiments and do not qualify the
