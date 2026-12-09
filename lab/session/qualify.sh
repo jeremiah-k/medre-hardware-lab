@@ -61,9 +61,12 @@ if [[ -e $evidence ]]; then
 	exit 2
 fi
 mkdir -p "$evidence"
+# The suite changes directory into the checkout, so the campaign paths
+# must be absolute: resolve the fresh evidence directory up front.
+evidence="$(cd "$evidence" && pwd -P)"
 
 # The lane qualifies exactly the lock's pinned prototype revision; the
-# checkout must sit on it with a clean tracked tree.
+# checkout must sit on it with a clean tree.
 adapter_ref="$("$python" "$root/lab/session/session_support.py" verify-checkout \
 	"$root" "$checkout")"
 
@@ -102,6 +105,14 @@ set +e
 suite_status="${PIPESTATUS[0]}"
 set -e
 
+# The verdict may claim a pinned checkout only while the tree the suite
+# ran from still matches the pin: verify again before recording.
+pinned=yes
+if ! "$python" "$root/lab/session/session_support.py" verify-checkout \
+	"$root" "$checkout" >/dev/null 2>&1; then
+	pinned=no
+fi
+
 # The verdict records the pin, the provenance-checked wheel, the installed
 # versions and the runner digests; it is written even after a failed suite.
 "$campaign_python" "$root/lab/session/session_support.py" write-verdict \
@@ -109,6 +120,7 @@ set -e
 	--adapter-ref "$adapter_ref" \
 	--medre-version "$medre_version" \
 	--status "$suite_status" \
+	--checkout-pinned "$pinned" \
 	--wheel "$wheel"
 printf 'Evidence: %s\n' "$evidence"
 [ "$suite_status" -eq 0 ]

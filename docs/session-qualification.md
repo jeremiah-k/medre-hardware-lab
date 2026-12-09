@@ -53,8 +53,9 @@ versions, the wheel's SHA-256 with the installed distribution's own
 direct-url hash proving the tested bytes are the built bytes, the
 runner digests, and the per-check facts:
 
-- `pinned_checkout` — the checkout sat on the lock's pin with a clean
-  tracked tree.
+- `pinned_checkout` — the checkout matched the lock's pin with a clean
+  tree (no modified, untracked, or ignored Python files) before the
+  suite and again before the verdict.
 - `sdk_free_environment` — the campaign environment imports no
   session-python.
 - `wheel_provenance` — the installed distribution hashes to the built

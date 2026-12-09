@@ -43,6 +43,11 @@ def make_pinned_checkout(tmp_path: Path) -> tuple[Path, Path, str]:
     checkout.mkdir()
     (checkout / "src").mkdir()
     (checkout / "src" / "marker.py").write_text("# pinned bytes\n", encoding="utf-8")
+    # The real adapter ignores pytest's own artifacts; the fixture mirrors
+    # that so cache checks behave as they do in a fetched checkout.
+    (checkout / ".gitignore").write_text(
+        "__pycache__/\n.pytest_cache/\n", encoding="utf-8"
+    )
     run_git(checkout, "init", "-q", "-b", "main")
     run_git(checkout, "add", "-A")
     run_git(checkout, "commit", "-q", "-m", "prototype")
@@ -127,11 +132,20 @@ def test_runner_selects_the_adapter_s_own_sdk_free_lane(runner_script):
 
 def test_runner_qualifies_the_pinned_checkout(runner_script):
     assert "verify-checkout" in runner_script
+    # The checkout is verified before the suite and again before the
+    # verdict records the pinned_checkout fact.
+    assert runner_script.count("verify-checkout") >= 2
     subprocess.run(["bash", "-n", str(SESSION_DIR / "qualify.sh")], check=True)
     # The runner surfaces the helper's recovery hint: a checkout off its
     # pin tells the operator exactly which command moves it back.
     support_source = (SESSION_DIR / "session_support.py").read_text(encoding="utf-8")
     assert "medre-lab sources fetch" in support_source
+
+
+def test_runner_resolves_a_relative_evidence_directory(runner_script):
+    """A relative --evidence-dir must survive the suite's cd into the
+    checkout: the runner resolves it to an absolute path."""
+    assert 'evidence="$(cd "$evidence" && pwd -P)"' in runner_script
 
 
 def test_support_module_stays_standard_library_only(support_tree):
@@ -159,7 +173,34 @@ def test_verify_checkout_requires_the_pinned_head(tmp_path):
 def test_verify_checkout_refuses_a_modified_checkout(tmp_path):
     root, checkout, head = make_pinned_checkout(tmp_path)
     (checkout / "src" / "marker.py").write_text("# edited\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="tracked files are modified"):
+    with pytest.raises(ValueError, match="modified or untracked files"):
+        session_support.verify_checkout(root, checkout)
+
+
+def test_verify_checkout_refuses_untracked_files(tmp_path):
+    root, checkout, head = make_pinned_checkout(tmp_path)
+    (checkout / "tests").mkdir()
+    (checkout / "tests" / "test_probe.py").write_text(
+        "def test_probe():\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="modified or untracked files"):
+        session_support.verify_checkout(root, checkout)
+
+
+def test_verify_checkout_passes_pytest_caches_but_refuses_hidden_python(tmp_path):
+    """Pytest artifacts the suite itself creates never trip the check;
+    a test file hidden behind an ignore rule still does."""
+    root, checkout, head = make_pinned_checkout(tmp_path)
+    caches = checkout / "tests" / "__pycache__"
+    caches.mkdir(parents=True)
+    (caches / "probe.cpython-312.pyc").write_bytes(b"")
+    (checkout / ".pytest_cache").mkdir()
+    assert session_support.verify_checkout(root, checkout) == head
+    hidden = checkout / "tests" / "test_probe.py"
+    hidden.write_text("def test_probe():\n", encoding="utf-8")
+    exclude = checkout / ".git" / "info" / "exclude"
+    exclude.write_text("tests/test_probe.py\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="ignored Python files"):
         session_support.verify_checkout(root, checkout)
 
 
@@ -211,6 +252,7 @@ def test_verdict_records_the_lane_facts(tmp_path, monkeypatch):
         medre_version="0.3.4",
         status=0,
         wheel=wheel,
+        checkout_pinned=True,
     )
     assert document["qualification"] == "session_sdk_free_prototype"
     assert document["adapter_ref"] == head
@@ -230,8 +272,23 @@ def test_verdict_records_the_lane_facts(tmp_path, monkeypatch):
         medre_version="0.3.4",
         status=1,
         wheel=wheel,
+        checkout_pinned=True,
     )
     assert failed["verdict"] == "failed"
+
+    # A checkout that drifted off the pin while the suite ran keeps the
+    # verdict honest: the check reads false and the run fails.
+    (evidence / "drifted").mkdir()
+    drifted = session_support.write_verdict(
+        evidence / "drifted",
+        adapter_ref=head,
+        medre_version="0.3.4",
+        status=0,
+        wheel=wheel,
+        checkout_pinned=False,
+    )
+    assert drifted["checks"]["pinned_checkout"] is False
+    assert drifted["verdict"] == "failed"
 
 
 def test_documentation_describes_the_prototype_lane():

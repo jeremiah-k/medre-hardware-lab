@@ -42,9 +42,9 @@ LANE_CHECKS = (
 def verify_checkout(root, checkout):
     """The lane qualifies exactly the lock's pinned commit.
 
-    Returns the pinned ref. A checkout on another revision or with
-    modified tracked files is refused: the qualification inputs are the
-    committed tree at the pin.
+    Returns the pinned ref. A checkout on another revision, with
+    modified tracked files, or with stray untracked files is refused:
+    the qualification inputs are the committed tree at the pin.
     """
     root = Path(root)
     checkout = Path(checkout)
@@ -66,9 +66,25 @@ def verify_checkout(root, checkout):
             f"{checkout}: HEAD {head} differs from the pinned prototype "
             f"{entry['ref']}; run: medre-lab sources fetch"
         )
-    dirty = git("status", "--porcelain", "--untracked-files=no")
+    dirty = git("status", "--porcelain")
     if dirty:
-        raise ValueError(f"{checkout}: tracked files are modified")
+        raise ValueError(
+            f"{checkout}: modified or untracked files are not qualification inputs"
+        )
+    # Pytest collects and the wheel build read ignored files under these
+    # paths like committed ones, but pytest's own caches must pass.
+    hidden = [
+        path
+        for path in git(
+            "ls-files", "--others", "-i", "--exclude-standard", "--", "src", "tests"
+        ).splitlines()
+        if path.endswith(".py")
+    ]
+    if hidden:
+        raise ValueError(
+            f"{checkout}: ignored Python files under src or tests are not "
+            "qualification inputs"
+        )
     return head
 
 
@@ -142,10 +158,17 @@ def runner_digests(directory):
     }
 
 
-def write_verdict(evidence_dir, *, adapter_ref, medre_version, status, wheel):
-    """Record the run's verdict; every failure mode still writes one."""
+def write_verdict(
+    evidence_dir, *, adapter_ref, medre_version, status, wheel, checkout_pinned
+):
+    """Record the run's verdict; every failure mode still writes one.
+
+    checkout_pinned records whether the checkout still matched the
+    lock's pin when the run's inputs were consumed.
+    """
     checks = dict.fromkeys(LANE_CHECKS, False)
-    checks["pinned_checkout"] = True
+    if checkout_pinned:
+        checks["pinned_checkout"] = True
     checks["sdk_free_environment"] = True
     digest = wheel_digest(wheel)
     checks["wheel_provenance"] = installed_wheel_matches(digest)
@@ -192,6 +215,7 @@ def main():
     verdict.add_argument("--adapter-ref", required=True)
     verdict.add_argument("--medre-version", required=True)
     verdict.add_argument("--status", required=True, type=int)
+    verdict.add_argument("--checkout-pinned", required=True, choices=("yes", "no"))
     verdict.add_argument("--wheel", required=True, type=Path)
 
     args = parser.parse_args()
@@ -209,6 +233,7 @@ def main():
             medre_version=args.medre_version,
             status=args.status,
             wheel=args.wheel,
+            checkout_pinned=args.checkout_pinned == "yes",
         )
         if document["verdict"] != "pass":
             return 1
