@@ -417,7 +417,7 @@ wheels = [
 
 [[package]]
 name = "medre"
-version = "0.3.4"
+version = "0.3.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "msgspec" },
@@ -425,9 +425,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "termaid" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/29/a9/7fc0275e577d06020bcf7f4b5e2d3a7527f67f9a736fe5e259a03c591ec7/medre-0.3.4.tar.gz", hash = "sha256:b23dd66a3f5cfd925a7c50f971b74e9c7f2c561d84b80c18f0a44fbaacb9d783", size = 3764804, upload-time = "2026-12-09T03:54:42.126Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a7/72/484f29c3a851320b00438e1fe737ddabe4746a9613f42299f9477c0ae3c3/medre-0.3.5.tar.gz", hash = "sha256:f38279e9caebd6e889682e17299916e9ac9df06ad73bf11cffc7056e4e1acab3", size = 3796460, upload-time = "2026-12-09T17:42:54.518Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cb/21/bd3b44756334f39f09341553426d6cd4bcb5813210603b5e06819b30158a/medre-0.3.4-py3-none-any.whl", hash = "sha256:7daf5eb05de7be0262b954ac4e1496c30809c32b981caa38e5b61094549edeae", size = 1319571, upload-time = "2026-12-09T03:54:40.742Z" },
+    { url = "https://files.pythonhosted.org/packages/49/bc/063f4d600bdae7c0e895053a42428e5081fdc8485966c092ac7321607564/medre-0.3.5-py3-none-any.whl", hash = "sha256:e23d479f0872965f9097a3f61f568445fae48c61bac60419926839f3afc1c69c", size = 1330887, upload-time = "2026-12-09T17:42:52.268Z" },
 ]
 
 [[package]]
@@ -493,7 +493,7 @@ meshcore = [
 
 [package.metadata]
 requires-dist = [
-    { name = "medre", marker = "extra == 'hardware'", specifier = "==0.3.4" },
+    { name = "medre", marker = "extra == 'hardware'", specifier = "==0.3.5" },
     { name = "medre-adapter-lxmf", marker = "extra == 'hardware'", specifier = "==0.3.2" },
     { name = "medre-adapter-meshcore", marker = "extra == 'meshcore'", specifier = ">=0.3.0,<0.4.0" },
     { name = "medre-adapter-meshtastic", marker = "extra == 'hardware'", specifier = "==0.3.2" },
