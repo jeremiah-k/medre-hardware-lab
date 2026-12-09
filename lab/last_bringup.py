@@ -23,7 +23,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 # Keep in step with medre_lab.presets.TOPOLOGIES (a test pins both sides).
-TOPOLOGIES = ("base", "normal", "stress", "openhop", "openhop-radio", "websocket")
+TOPOLOGIES = (
+    "base",
+    "normal",
+    "stress",
+    "openhop",
+    "openhop-radio",
+    "websocket",
+    "session",
+)
 
 RECORD_RELPATH = Path("lab/state/last-bringup.json")
 

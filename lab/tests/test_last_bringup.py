@@ -98,13 +98,13 @@ def test_topology_vocabularies_stay_in_step():
 
 
 def test_up_sh_records_on_every_path_that_leaves_a_rig_up():
-    """The openHop profiles and the websocket profile exit early, so all
-    four paths must call the recorder; the plain path records after the
-    version record, before the final banner."""
+    """The openHop profiles, the websocket profile and the session profile
+    exit early, so all five paths must call the recorder; the plain path
+    records after the version record, before the final banner."""
     calls = UP_SH.count("write_last_bringup_record")
-    # one definition + four call sites (plain, openhop, openhop-radio,
-    # websocket)
-    assert calls == 5
+    # one definition + five call sites (plain, openhop, openhop-radio,
+    # websocket, session)
+    assert calls == 6
     assert "python3 lab/last_bringup.py" in UP_SH
     plain_call = UP_SH.index("write_last_bringup_record", UP_SH.index("lab/VERSION"))
     assert UP_SH.index('log "Interop lab is UP"') > plain_call

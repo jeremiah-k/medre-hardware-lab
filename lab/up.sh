@@ -10,7 +10,7 @@
 # Idempotent: safe to re-run; existing state (credentials, rooms, volumes) is
 # reused. Use lab/reset.sh for a clean slate.
 #
-# Usage: lab/up.sh [--reset] [--skip-build] [--skip-smoke] [--with-medre] [--normal] [--openhop] [--openhop-radio] [--websocket]
+# Usage: lab/up.sh [--reset] [--skip-build] [--skip-smoke] [--with-medre] [--normal] [--openhop] [--openhop-radio] [--websocket] [--session]
 # =============================================================================
 set -euo pipefail
 
@@ -67,6 +67,7 @@ WITH_NORMAL=0
 WITH_OPENHOP=0
 WITH_OPENHOP_RADIO=0
 WITH_WEBSOCKET=0
+WITH_SESSION=0
 FLAGS=()
 for arg in "$@"; do
 	FLAGS+=("${arg}")
@@ -79,9 +80,10 @@ for arg in "$@"; do
 	--openhop) WITH_OPENHOP=1 ;;
 	--openhop-radio) WITH_OPENHOP_RADIO=1 ;;
 	--websocket) WITH_WEBSOCKET=1 ;;
+	--session) WITH_SESSION=1 ;;
 	*)
 		echo "Unknown option: ${arg}" >&2
-		echo "Usage: lab/up.sh [--reset] [--skip-build] [--skip-smoke] [--with-medre] [--normal] [--openhop] [--openhop-radio] [--websocket]" >&2
+		echo "Usage: lab/up.sh [--reset] [--skip-build] [--skip-smoke] [--with-medre] [--normal] [--openhop] [--openhop-radio] [--websocket] [--session]" >&2
 		exit 2
 		;;
 	esac
@@ -118,8 +120,17 @@ fi
 # all. Sharing a bring-up with another topology would blur which client
 # owns the slot.
 if ((WITH_WEBSOCKET)) &&
-	((WITH_OPENHOP_RADIO || WITH_OPENHOP || WITH_MEDRE || WITH_NORMAL)); then
-	echo "ERROR: --websocket is mutually exclusive with --openhop-radio, --openhop, --with-medre and --normal" >&2
+	((WITH_OPENHOP_RADIO || WITH_OPENHOP || WITH_MEDRE || WITH_NORMAL || WITH_SESSION)); then
+	echo "ERROR: --websocket is mutually exclusive with --openhop-radio, --openhop, --with-medre, --normal and --session" >&2
+	exit 2
+fi
+
+# The Session Communities qualification rig is STANDALONE: its SOGS server
+# owns the private session network and the loopback publish belongs to the
+# qualification client alone. It needs no Synapse, no radios and no relays.
+if ((WITH_SESSION)) &&
+	((WITH_OPENHOP_RADIO || WITH_OPENHOP || WITH_MEDRE || WITH_NORMAL || WITH_WEBSOCKET)); then
+	echo "ERROR: --session is mutually exclusive with --openhop-radio, --openhop, --with-medre, --normal and --websocket" >&2
 	exit 2
 fi
 
@@ -208,6 +219,8 @@ write_last_bringup_record() {
 		topology="openhop-radio"
 	elif ((WITH_WEBSOCKET)); then
 		topology="websocket"
+	elif ((WITH_SESSION)); then
+		topology="session"
 	fi
 	log "Recording lab/state/last-bringup.json (topology ${topology})"
 	local -a record_args=()
@@ -312,6 +325,8 @@ RELAYS=(a b)
 if ((SKIP_BUILD)); then
 	if ((WITH_OPENHOP_RADIO)); then
 		images=(medre-lab/openhop-radio-relay:latest medre-lab/openhop-repeater:latest medre-lab/medre-openhop-dev:latest)
+	elif ((WITH_SESSION)); then
+		images=(medre-lab/sogs-lab:latest)
 	elif ((WITH_WEBSOCKET)); then
 		images=(medre-lab/meshtasticd-lab:latest medre-lab/ws-tls-front:latest medre-lab/lab-tools:latest)
 	elif ((WITH_OPENHOP)); then
@@ -711,6 +726,63 @@ EOF
   TLS front:      medre-lab-ws-tls-front (lab CA; wss:// via ws-tls-front:8443 inside the network)
   Probe:          docker compose --profile websocket run --rm ws-probe python3 /scenarios/lib/ws_client.py --help
   Scenarios:      lab/run-scenarios.sh websocket-roundtrip websocket-4001-reconnect websocket-soak
+  Teardown:       lab/down.sh
+EOF
+	write_last_bringup_record
+	exit 0
+fi
+
+# --- SESSION COMMUNITIES qualification profile (OPT-IN, standalone) -----------
+# A hardware-free rig for the Session Communities server: the pinned PySOGS
+# source (sources.lock.json session-pysogs; the reference implementation the
+# official Session Communities run and the adapter's qualification
+# reference) served by uwsgi on the private session network, with a
+# loopback-only host publish for host-side adapter runs. State (db, the
+# server key sogs generates itself, uploads) lives on the named volume; the
+# seeded interop room is created by the container entrypoint on first
+# start. See docs/sogs-qualification.md.
+if ((WITH_SESSION)); then
+	COMPOSE=(docker compose --profile session)
+
+	# --- Build -------------------------------------------------------------
+	if ((! SKIP_BUILD)); then
+		log "Building images (PySOGS server wrapper)"
+		"${COMPOSE[@]}" build --pull sogs
+	else
+		log "Skipping image build"
+	fi
+
+	# --- Bring-up ----------------------------------------------------------
+	log "Starting the SOGS server (seeded interop room, persistent state)"
+	"${COMPOSE[@]}" up -d --no-build sogs
+
+	report_health_wait medre-lab-sogs 240
+
+	log "Capturing SOGS rig logs"
+	docker logs medre-lab-sogs >"${LOG_DIR}/sogs-${TS}.log" 2>&1 || true
+
+	SOGS_BASE="$(awk '$1 == "FROM" {print $2; exit}' lab/session/Dockerfile)"
+	SOGS_IMAGE_ID="$(docker inspect --type container --format '{{.Image}}' medre-lab-sogs)"
+	SOGS_REF="$(git -C "${LAB_ROOT}/sources/session-pysogs" rev-parse HEAD)"
+	SOGS_DEBS="$(docker exec medre-lab-sogs dpkg-query --show --showformat='${Package}=${Version}\n' python3-sogs python3-session-util python3-oxenmq python3-oxenc uwsgi uwsgi-plugin-python3 2>/dev/null | tr '\n' ' ')"
+	SOGS_PUBKEY="$(docker exec medre-lab-sogs python3 -c 'from sogs import crypto; print(crypto.server_pubkey_hex)')"
+	LAB_SOGS_PORT="${LAB_SOGS_PORT:-8010}"
+
+	python3 lab/version_record.py set session_profile <<EOF
+  pysogs_declared_source: ${LAB_ROOT}/sources/session-pysogs @ ${SOGS_REF} (the sources.lock.json pin)
+  sogs_declared_base: ${SOGS_BASE}
+  sogs_image_id: ${SOGS_IMAGE_ID}
+  sogs_debs: ${SOGS_DEBS}(the floating deb closure: the oxen Session/Oxen bindings plus the uwsgi serving stack; the application code is the pinned checkout)
+  topology: sogs on the private medre-lab-session network; host publish 127.0.0.1:${LAB_SOGS_PORT}->3030 (loopback only)
+  room: interop (seeded by the container entrypoint on first start)
+  client: sogs-probe one-shot container (sogs-lab image; lab/session/probe.py)
+EOF
+
+	log "Session Communities qualification profile is UP"
+	cat <<EOF
+  sogs server:    medre-lab-sogs (uwsgi :3030 inside medre-lab-session)
+  host room URL:  http://127.0.0.1:${LAB_SOGS_PORT}/interop?public_key=${SOGS_PUBKEY}
+  Probe:          docker compose --profile session run --rm sogs-probe
   Teardown:       lab/down.sh
 EOF
 	write_last_bringup_record
