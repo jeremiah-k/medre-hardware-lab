@@ -198,6 +198,7 @@ ROOT_BUILD_INPUTS = (
     "lab/medre/Dockerfile",
     "lab/medre-openhop/Dockerfile",
     "lab/mmrelay/Dockerfile",
+    "lab/session/Dockerfile",
     "lab/openhop/Dockerfile",
     "lab/openhop/bake_pin.py",
     "lab/openhop/sources.sh",
