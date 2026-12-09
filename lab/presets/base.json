@@ -42,6 +42,10 @@
     "openhop-repeater": {
       "url": "https://github.com/jeremiah-k/openhop_repeater.git",
       "ref": "a261da7d834fe6ea8f638772654b25b98828d9b1"
+    },
+    "medre-adapter-session": {
+      "url": "https://github.com/jeremiah-k/medre-adapter-session.git",
+      "ref": "836695d263cf6cb818a62b25167537045fc5e362"
     }
   },
   "suite": [

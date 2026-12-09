@@ -317,7 +317,7 @@ def test_load_refuses_unrecorded_pins_and_proceeds_through_membership(
         ).strip()
         assert head == fake_pins[key]["ref"]
     summary = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-    assert summary["lock_changed"] is True and summary["verified_pins"] == 10
+    assert summary["lock_changed"] is True and summary["verified_pins"] == 11
 
 
 def test_load_is_idempotent_when_pins_already_match(tmp_path, monkeypatch, capsys):

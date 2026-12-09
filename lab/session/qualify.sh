@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+# The Session prototype lane: qualify the pinned checkout's SDK-free test
+# suite offline. No Docker, no SDK, no Session network — the adapter's
+# scripted fake swarm stands in for the peers (docs/session-qualification.md).
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+python="${MEDRE_SESSION_QUALIFICATION_PYTHON:-python3}"
+medre_version="0.3.4"
+checkout="$root/sources/medre-adapter-session"
+if (($# == 0)) || [[ $1 == --help || $1 == -h ]]; then
+	echo "Usage: $0 --evidence-dir DIR [--checkout DIR] [--medre-version X.Y.Z]"
+	exit 0
+fi
+
+args=()
+while (($#)); do
+	case "$1" in
+	--checkout)
+		if (($# < 2)); then
+			echo "$1 requires a checkout directory" >&2
+			exit 2
+		fi
+		checkout="$2"
+		args+=("$1" "$2")
+		shift 2
+		;;
+	--medre-version)
+		if (($# < 2)) || [[ ! $2 =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+			echo "$1 requires a released core version" >&2
+			exit 2
+		fi
+		medre_version="$2"
+		args+=("$1" "$2")
+		shift 2
+		;;
+	--evidence-dir)
+		if (($# < 2)); then
+			echo "$1 requires a directory" >&2
+			exit 2
+		fi
+		evidence="$2"
+		args+=("$1" "$2")
+		shift 2
+		;;
+	*)
+		echo "Unknown argument: $1" >&2
+		exit 2
+		;;
+	esac
+done
+
+if [[ -z ${evidence:-} ]]; then
+	echo "--evidence-dir is required" >&2
+	exit 2
+fi
+if [[ -e $evidence ]]; then
+	echo "$evidence exists; each qualification writes a fresh evidence directory" >&2
+	exit 2
+fi
+mkdir -p "$evidence"
+
+# The lane qualifies exactly the lock's pinned prototype revision; the
+# checkout must sit on it with a clean tracked tree.
+adapter_ref="$("$python" "$root/lab/session/session_support.py" verify-checkout \
+	"$root" "$checkout")"
+
+# The campaign environment installs the released core, the adapter's own
+# test pins, and the wheel built from the pinned checkout --no-deps, so no
+# session-python arrives. The absence is a gate, not a hope: with the SDK
+# importable the run would be the SDK lane, a different evidence class.
+"$python" -m venv "$evidence/venv"
+campaign_python="$evidence/venv/bin/python"
+"$campaign_python" -m pip install --quiet "medre==$medre_version"
+mapfile -t test_deps < <(
+	"$campaign_python" "$root/lab/session/session_support.py" test-deps "$checkout"
+)
+"$campaign_python" -m pip install --quiet "${test_deps[@]}"
+mkdir "$evidence/dist"
+"$campaign_python" -m pip wheel --no-deps --quiet --wheel-dir "$evidence/dist" \
+	"$checkout" >/dev/null 2>&1
+wheel="$(printf '%s\n' "$evidence"/dist/medre_adapter_session-*.whl)"
+[[ -f $wheel ]] || {
+	echo "the pinned checkout did not build the adapter wheel" >&2
+	exit 1
+}
+"$campaign_python" -m pip install --quiet --no-deps "$wheel"
+"$campaign_python" "$root/lab/session/session_support.py" assert-sdk-free
+
+# The suite runs from the pinned checkout so its conftest and fake swarm
+# fixtures load; the tested code is the installed wheel (provenance is
+# recorded in the verdict). Offline: the fake swarm is scripted loopback
+# material and the lane performs no Session network I/O.
+sdk_free_args=(-m "not sdk")
+set +e
+(
+	cd "$checkout"
+	"$campaign_python" -m pytest "${sdk_free_args[@]}"
+) 2>&1 | tee "$evidence/qualification.log"
+suite_status="${PIPESTATUS[0]}"
+set -e
+
+# The verdict records the pin, the provenance-checked wheel, the installed
+# versions and the runner digests; it is written even after a failed suite.
+"$campaign_python" "$root/lab/session/session_support.py" write-verdict \
+	--evidence-dir "$evidence" \
+	--adapter-ref "$adapter_ref" \
+	--medre-version "$medre_version" \
+	--status "$suite_status" \
+	--wheel "$wheel"
+printf 'Evidence: %s\n' "$evidence"
+[ "$suite_status" -eq 0 ]
