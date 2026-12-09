@@ -46,6 +46,10 @@
     "medre-adapter-session": {
       "url": "https://github.com/jeremiah-k/medre-adapter-session.git",
       "ref": "836695d263cf6cb818a62b25167537045fc5e362"
+    },
+    "session-pysogs": {
+      "url": "https://github.com/session-foundation/session-pysogs.git",
+      "ref": "75d0ef7c01b279d7eeb182cd8f3e45325f8f940c"
     }
   },
   "suite": [

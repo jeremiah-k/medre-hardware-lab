@@ -82,6 +82,15 @@ SOURCES = {
         "medre.adapters.session.adapter",
         "/src/session",
     ),
+    # The SOGS lane's pinned PySOGS reference server. The sogs image bakes
+    # it through a build context (mounted nowhere), so it is qualified by
+    # the host-only source check like mmrelay (see docs/sogs-qualification.md).
+    "session-pysogs": (
+        "SESSION_PYSOGS_SRC",
+        "sogs/web.py",
+        "sogs.web",
+        "/opt/sogs",
+    ),
 }
 
 # MMRelay's Matrix override installs from the copied Git repository. The
@@ -109,6 +118,10 @@ OPENHOP_SOURCE_GROUP = (
 # checkout directly; the checkout feeds no rig image, so it is its own
 # qualification group outside both rig manifests.
 SESSION_SOURCE_GROUP = ("medre-adapter-session",)
+# The SOGS lane bakes the pinned PySOGS reference server into the
+# medre-lab-sogs image through a build context; the checkout is mounted
+# nowhere, so the host-only source check qualifies it (like mmrelay).
+SOGS_SOURCE_GROUP = ("session-pysogs",)
 # The default rig's manifest (checked with live container inspection by
 # lab/run-scenarios.sh) and the openHop rig's manifest (checked separately
 # while the openHop profile is up) are separate files: see prepare().
@@ -172,6 +185,10 @@ BUILD_INPUT_PATHS: dict[str, tuple[str, ...]] = {
     # The session lane builds its qualification wheel from these paths of
     # the pinned checkout; no rig image consumes them.
     "medre-adapter-session": ("pyproject.toml", "README.md", "src"),
+    # The SOGS lane's image bakes the application tree of the pinned
+    # checkout: the sogs package, whose directory also carries the web
+    # templates and static files the Flask app serves.
+    "session-pysogs": ("sogs",),
 }
 # Files of this repository that a Docker build consumes. Each one must
 # match the committed tree: a build may not consume a moving working-tree
