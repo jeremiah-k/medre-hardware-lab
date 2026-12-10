@@ -231,17 +231,42 @@ def test_a_simulated_bring_up_leaves_the_checkout_clean(tmp_path: Path):
     assert status.stdout == ""
 
 
+# Each child slows its own read of the record. An unlocked
+# read-modify-write then loses a lane on every run instead of only when
+# process startups happen to interleave.
+SLOW_WRITER = """
+import sys
+import time
+
+sys.path.insert(0, sys.argv[1])
+import bringup_record
+
+real_read = bringup_record.read_record
+
+
+def slow_read(lab_root):
+    record = real_read(lab_root)
+    time.sleep(0.3)
+    return record
+
+
+bringup_record.read_record = slow_read
+sys.exit(
+    bringup_record.main(["--lab-root", sys.argv[2], "--topology", sys.argv[3]])
+)
+"""
+
+
 def test_concurrent_lane_publications_keep_every_entry(tmp_path: Path):
     write_lock(tmp_path)
-    script = ROOT / "lab/bringup_record.py"
     children = [
         subprocess.Popen(
             [
                 sys.executable,
-                str(script),
-                "--lab-root",
+                "-c",
+                SLOW_WRITER,
+                str(ROOT / "lab"),
                 str(tmp_path),
-                "--topology",
                 lane,
             ],
             stdout=subprocess.PIPE,
