@@ -229,3 +229,36 @@ def test_a_simulated_bring_up_leaves_the_checkout_clean(tmp_path: Path):
         check=True,
     )
     assert status.stdout == ""
+
+
+def test_concurrent_lane_publications_keep_every_entry(tmp_path: Path):
+    write_lock(tmp_path)
+    script = ROOT / "lab/bringup_record.py"
+    children = [
+        subprocess.Popen(
+            [
+                sys.executable,
+                str(script),
+                "--lab-root",
+                str(tmp_path),
+                "--topology",
+                lane,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for lane in bringup_record.TOPOLOGIES
+    ]
+    try:
+        for child in children:
+            _, stderr = child.communicate(timeout=15)
+            assert child.returncode == 0, stderr
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.communicate()
+    assert set(bringup_record.read_record(tmp_path)["lanes"]) == set(
+        bringup_record.TOPOLOGIES
+    )

@@ -20,6 +20,7 @@ sorted keys, two-space indent, trailing newline.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -45,7 +46,7 @@ def lock_sha256(lab_root: Path) -> str:
 
 
 def read_record(lab_root: Path) -> dict:
-    """The committed record, or an empty one when no lane has recorded yet."""
+    """The local record, or an empty one when no lane has recorded yet."""
     path = Path(lab_root) / RECORD_RELPATH
     if not path.is_file():
         return {"lanes": {}, "schema": SCHEMA}
@@ -80,37 +81,43 @@ def write_record(
     expected_lock_sha256: str | None = None,
     host: str | None = None,
 ) -> dict:
-    """Update the topology lane's entry in lab/BRINGUP.json and return it."""
+    """Serialize the lane update against other bring-up record writers."""
     if topology not in TOPOLOGIES:
         raise ValueError(
             f"topology {topology!r} must be one of: {', '.join(TOPOLOGIES)}"
         )
     if not (Path(lab_root) / "sources.lock.json").is_file():
         raise ValueError("sources.lock.json is missing; the record describes no rig")
-    digest = lock_sha256(lab_root)
-    if expected_lock_sha256 is not None and digest != expected_lock_sha256:
-        raise ValueError("source lock changed during bring-up")
-    entry = {
-        "flags": list(flags),
-        "host": host or socket.gethostname(),
-        "pins": parse_pins(pins),
-        "recorded_at": recorded_at
-        or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "sources_lock_sha256": digest,
-    }
-    record = read_record(lab_root)
-    record["lanes"][topology] = entry
     target = Path(lab_root) / RECORD_RELPATH
     target.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(dir=target.parent, prefix=".BRINGUP-")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(record, stream, indent=2, sort_keys=True)
-            stream.write("\n")
-        os.replace(name, target)
-    finally:
-        Path(name).unlink(missing_ok=True)
-    return record
+    # Never lock the JSON inode: os.replace publishes a different inode.
+    # This lock serializes record publication, not topology operations.
+    with target.with_suffix(".lock").open("a+b") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        digest = lock_sha256(lab_root)
+        if expected_lock_sha256 is not None and digest != expected_lock_sha256:
+            raise ValueError("source lock changed during bring-up")
+        entry = {
+            "flags": list(flags),
+            "host": host or socket.gethostname(),
+            "pins": parse_pins(pins),
+            "recorded_at": recorded_at
+            or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "sources_lock_sha256": digest,
+        }
+        record = read_record(lab_root)
+        record["lanes"][topology] = entry
+        fd, name = tempfile.mkstemp(dir=target.parent, prefix=".BRINGUP-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(record, stream, indent=2, sort_keys=True)
+                stream.write("\n")
+            if lock_sha256(lab_root) != digest:
+                raise ValueError("source lock changed while recording bring-up")
+            os.replace(name, target)
+        finally:
+            Path(name).unlink(missing_ok=True)
+        return record
 
 
 def main(argv: list[str] | None = None) -> int:
