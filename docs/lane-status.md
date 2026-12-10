@@ -12,8 +12,9 @@ lab state: a normal bring-up leaves the checkout clean, and entries
 persist across lane switches, so the file answers per lane on the host.
 The committed [`lab/BRINGUP.json`](../lab/BRINGUP.json) is the empty
 schema fixture the record follows. `lab/VERSION` (gitignored) keeps the
-host-side sections with the runtime details that are not pins: firmware
-strings, image IDs, installed deb closures and evidence paths.
+host-side sections with the runtime details and evidence paths of the last
+bring-up; the lane record names the firmware, image and deb values that
+bring-up ran on.
 
 **Pins.** Pins are named only in their authorities: `sources.lock.json`
 for the checkouts each rig builds from, the `FROM` line of each wrapper
