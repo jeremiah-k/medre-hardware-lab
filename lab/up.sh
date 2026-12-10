@@ -200,13 +200,19 @@ die() {
 	exit 1
 }
 
-# --- Last-bringup record ------------------------------------------------------
+# --- Bring-up records ----------------------------------------------------------
 # lab/state/last-bringup.json names the CHOICES of the last completed
 # bring-up (topology + flags) and the sources.lock.json content hash it
 # was provisioned from. medre-lab preset save consumes it; generated
-# state (tokens, rooms) is deliberately not part of the record. Written
-# on every exit path that leaves a rig UP (both openHop profiles exit
-# early, so each one records on its own).
+# state (tokens, rooms) is deliberately not part of the record. The same
+# call updates the per-lane record (lab/state/BRINGUP.json), which keeps
+# one entry per topology naming when that lane last came up, at which
+# source and image pins, on which host; entries persist across lane
+# switches. The record is lab state: a normal bring-up leaves the
+# checkout clean, and the committed lab/BRINGUP.json is its schema
+# fixture. Both records are written on every exit path that leaves a
+# rig UP (the opt-in profiles exit early, so each one records on its
+# own).
 write_last_bringup_record() {
 	local topology="base"
 	if ((WITH_MEDRE)); then
@@ -231,6 +237,66 @@ write_last_bringup_record() {
 	python3 lab/last_bringup.py --topology "${topology}" \
 		--expected-lock-sha256 "${BRINGUP_LOCK_SHA256}" "${record_args[@]}" >/dev/null ||
 		die "could not record lab/state/last-bringup.json"
+
+	# The lane record's pins are the values this path already verified and
+	# printed; nothing is probed anew. Each topology names the pins that
+	# define ITS rig (see the matching lab/VERSION sections).
+	local -a lane_args=()
+	case "${topology}" in
+	base | stress | normal)
+		lane_args+=(
+			"--pin=mmrelay_branch=${BRANCH}"
+			"--pin=mmrelay_head=${HEAD_SHA}"
+			"--pin=medre_core=${MEDRE_CORE_REF}"
+			"--pin=medre_matrix=${MEDRE_MATRIX_REF}"
+			"--pin=meshtasticd_base=${MESHTASTICD_REF}"
+			"--pin=meshtasticd_firmware=${MESHTASTICD_FIRMWARE}"
+			"--pin=meshtasticd_image_id=${MESHTASTICD_IMAGE_ID}"
+			"--pin=synapse_base=${SYNAPSE_REF}"
+			"--pin=synapse_image_id=${SYNAPSE_IMAGE_ID}"
+		)
+		if [[ ${topology} != base ]]; then
+			lane_args+=(
+				"--pin=medre_meshtastic=$(git -C "${MEDRE_MESHTASTIC_SRC}" rev-parse HEAD)"
+			)
+		fi
+		if [[ ${topology} == normal ]]; then
+			lane_args+=(
+				"--pin=medre_lxmf=$(git -C "${MEDRE_LXMF_SRC}" rev-parse HEAD)"
+			)
+		fi
+		;;
+	openhop | openhop-radio)
+		lane_args+=(
+			"--pin=openhop_core=${OPENHOP_CORE_REF}"
+			"--pin=openhop_repeater=${OPENHOP_REPEATER_REF}"
+			"--pin=medre_openhop=${MEDRE_OPENHOP_REF}"
+			"--pin=adapter_meshcore=${MEDRE_MESHCORE_REF}"
+			"--pin=adapter_meshtastic=${MEDRE_MESHTASTIC_OPENHOP_REF}"
+		)
+		;;
+	websocket)
+		lane_args+=(
+			"--pin=meshtasticd_base=${MESHTASTICD_REF}"
+			"--pin=ws_node_image_id=${WS_NODE_IMAGE_ID}"
+			"--pin=ws_peer_image_id=${WS_PEER_IMAGE_ID}"
+			"--pin=ws_node_firmware=${WS_NODE_FIRMWARE}"
+			"--pin=ws_peer_firmware=${WS_PEER_FIRMWARE}"
+		)
+		;;
+	session)
+		lane_args+=(
+			"--pin=pysogs_ref=${SOGS_REF}"
+			"--pin=sogs_base=${SOGS_BASE}"
+			"--pin=sogs_debs=${SOGS_DEBS}"
+			"--pin=sogs_image_id=${SOGS_IMAGE_ID}"
+		)
+		;;
+	esac
+	python3 lab/bringup_record.py --topology "${topology}" \
+		--expected-lock-sha256 "${BRINGUP_LOCK_SHA256}" \
+		"${record_args[@]}" "${lane_args[@]}" >/dev/null ||
+		die "could not record lab/state/BRINGUP.json"
 }
 
 # Topology modes are mutually exclusive: BOTH run a medre instance as
@@ -1555,6 +1621,7 @@ SYNAPSE_REF="$(awk '$1 == "FROM" {print $2; exit}' lab/synapse/Dockerfile)"
 # --skip-build a previously built wrapper need not match the current FROM.
 MESHTASTICD_IMAGE_ID="$(docker inspect --type container --format '{{.Image}}' medre-lab-mesh-a)"
 SYNAPSE_IMAGE_ID="$(docker inspect --type container --format '{{.Image}}' medre-lab-synapse)"
+MESHTASTICD_FIRMWARE="$(docker exec medre-lab-mesh-a meshtasticd -V 2>/dev/null | tail -1)"
 cat >lab/VERSION <<EOF
 # hardware-lab version record (rewritten by lab/up.sh at each bring-up)
 recorded_at: $(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -1565,7 +1632,7 @@ mmrelay:
 images:
   meshtasticd_declared_base: ${MESHTASTICD_REF}
   meshtasticd_local_image_id: ${MESHTASTICD_IMAGE_ID}
-  meshtasticd_firmware: $(docker exec medre-lab-mesh-a meshtasticd -V 2>/dev/null | tail -1)
+  meshtasticd_firmware: ${MESHTASTICD_FIRMWARE}
   meshtasticd_fallback: meshtastic/meshtasticd@sha256:23e92b1331a3a471eaef0c63cbca4365ca40b3111a9781cfdbe5a5114e5773d4 # 2.7.26, last stable that passed the mesh probe; pin here temporarily if an alpha breaks bring-up
   synapse_declared_base: ${SYNAPSE_REF}
   synapse_local_image_id: ${SYNAPSE_IMAGE_ID}
