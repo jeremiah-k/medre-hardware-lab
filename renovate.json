@@ -48,6 +48,12 @@
       "enabled": false
     },
     {
+      "description": "The SOGS lane pins ubuntu 24.04 because the oxen deb closure and the uwsgi plugin packages it installs are built for that release; a base bump needs a lane requalification round rather than an automated digest refresh",
+      "matchFileNames": ["lab/session/Dockerfile"],
+      "matchPackageNames": ["ubuntu"],
+      "enabled": false
+    },
+    {
       "description": "Trunk tool pins are refreshed by deliberate trunk upgrade rounds, not tracked as dependencies",
       "matchFileNames": [".trunk/trunk.yaml"],
       "enabled": false
