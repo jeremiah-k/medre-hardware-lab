@@ -296,7 +296,7 @@ write_last_bringup_record() {
 	python3 lab/bringup_record.py --topology "${topology}" \
 		--expected-lock-sha256 "${BRINGUP_LOCK_SHA256}" \
 		"${record_args[@]}" "${lane_args[@]}" >/dev/null ||
-		die "could not record lab/state/BRINGUP.json"
+		die "could not record lab/state/BRINGUP.json; a malformed record blocks every lane: preserve and remove it, then retry"
 }
 
 # Topology modes are mutually exclusive: BOTH run a medre instance as
