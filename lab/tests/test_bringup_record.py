@@ -248,6 +248,28 @@ def test_a_simulated_bring_up_leaves_the_checkout_clean(tmp_path: Path):
     assert status.stdout == ""
 
 
+def test_the_failure_handler_feeds_the_container_list_to_the_filter():
+    """started_by_this_run reads the running project containers from stdin.
+    A bare command substitution lets it read the script's stdin instead,
+    which is empty under a non-interactive bring-up, so the handler would
+    release nothing: a failed bring-up strands every container it
+    started. The listing is also a docker probe like any other: it sits
+    behind the docker phase (pre-docker refusals never consult docker)
+    and tolerates the daemon failing under the caller's set -e.
+    """
+    piped = re.search(
+        r'names="\$\(docker ps .+?\|\s*started_by_this_run \|\| true\s*\)"',
+        UP_SH,
+        re.S,
+    )
+    assert piped, "the handler pipes the running container list into the filter"
+    assert "com.docker.compose.project=" in piped.group(0)
+    bare = UP_SH.replace(piped.group(0), "")
+    assert "$(started_by_this_run)" not in bare
+    gate = UP_SH.index("if ((PRE_DOCKER_PHASE)); then")
+    assert UP_SH.index(piped.group(0)) > gate
+
+
 # Each child slows its own read of the record. An unlocked
 # read-modify-write then loses a lane on every run instead of only when
 # process startups happen to interleave.

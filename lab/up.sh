@@ -148,9 +148,14 @@ log() { printf '\n=== %s ===\n' "$*"; }
 # the containers that were already running when the bring-up began are left
 # untouched, so a failed re-run never tears down a rig it did not start.
 PRE_EXISTING_CONTAINERS=""
+# Nothing of this run can be running before the pre-existing snapshot is
+# taken: every earlier step is a read-only check, so a die before it must
+# not consult docker at all.
+PRE_DOCKER_PHASE=0
 
 record_pre_existing_containers() {
 	PRE_EXISTING_CONTAINERS="$(docker ps --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-medre-lab}" --format '{{.Names}}' 2>/dev/null || true)"
+	PRE_DOCKER_PHASE=1
 }
 
 # The containers this run started: the ones that were not running before.
@@ -171,7 +176,13 @@ capture_failure_diagnostics() {
 	if [[ -n ${reason} ]]; then
 		printf '%s\n' "${reason}" >"${dir}/reason.txt"
 	fi
-	names="$(started_by_this_run)"
+	# The listing is a probe like any other docker call: it must tolerate
+	# the daemon failing (the handler runs under the caller's set -e) and
+	# stay out of pre-docker refusals entirely.
+	names=""
+	if ((PRE_DOCKER_PHASE)); then
+		names="$(docker ps --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME:-medre-lab}" --format '{{.Names}}' 2>/dev/null | started_by_this_run || true)"
+	fi
 	if [[ -z ${names} ]]; then
 		return 0
 	fi
