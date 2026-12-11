@@ -417,7 +417,7 @@ wheels = [
 
 [[package]]
 name = "medre"
-version = "0.3.5"
+version = "0.3.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "msgspec" },
@@ -425,9 +425,9 @@ dependencies = [
     { name = "pyyaml" },
     { name = "termaid" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a7/72/484f29c3a851320b00438e1fe737ddabe4746a9613f42299f9477c0ae3c3/medre-0.3.5.tar.gz", hash = "sha256:f38279e9caebd6e889682e17299916e9ac9df06ad73bf11cffc7056e4e1acab3", size = 3796460, upload-time = "2026-12-09T17:42:54.518Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/88/eb/38205e9d8bbef1e2ee0a26021dd5897fb66ac66aa307631bb8e3c914d568/medre-0.3.6.tar.gz", hash = "sha256:d6dde7dbc623a102422546752432975ac042887dd69a27a1dbf53f920eae8668", size = 3841801, upload-time = "2026-12-11T03:54:44.205Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/49/bc/063f4d600bdae7c0e895053a42428e5081fdc8485966c092ac7321607564/medre-0.3.5-py3-none-any.whl", hash = "sha256:e23d479f0872965f9097a3f61f568445fae48c61bac60419926839f3afc1c69c", size = 1330887, upload-time = "2026-12-09T17:42:52.268Z" },
+    { url = "https://files.pythonhosted.org/packages/26/62/417b055a00be5b9a36c9ba21d79e71efa49872302a40b38ead3b4435b556/medre-0.3.6-py3-none-any.whl", hash = "sha256:ee93121e7c8a5282c0e60ca3293211ac7ed4d9f8839ec436cb4ea1b82612ca91", size = 1354121, upload-time = "2026-12-11T03:54:42.1Z" },
 ]
 
 [[package]]
@@ -493,7 +493,7 @@ meshcore = [
 
 [package.metadata]
 requires-dist = [
-    { name = "medre", marker = "extra == 'hardware'", specifier = "==0.3.5" },
+    { name = "medre", marker = "extra == 'hardware'", specifier = "==0.3.6" },
     { name = "medre-adapter-lxmf", marker = "extra == 'hardware'", specifier = "==0.3.2" },
     { name = "medre-adapter-meshcore", marker = "extra == 'meshcore'", specifier = ">=0.3.0,<0.4.0" },
     { name = "medre-adapter-meshtastic", marker = "extra == 'hardware'", specifier = "==0.3.2" },
@@ -956,11 +956,11 @@ wheels = [
 
 [[package]]
 name = "termaid"
-version = "0.15.0"
+version = "0.16.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/e2/1f/1fef711bd5a25f8e7e2471f9f695b03d43eb639346c548f4083cf5db212f/termaid-0.15.0.tar.gz", hash = "sha256:0b32934685d841e5e2009dcf373636a8f4dc07ae6f4cf374acec321b89e9c7ca", size = 418075, upload-time = "2026-12-04T16:52:59.894Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/61/ca/88239187a49a0795db44ebd0e996d45c1dd80204f079daf9d09e2a724f0f/termaid-0.16.0.tar.gz", hash = "sha256:511f7b7340bb8e0d962a80792854d6e6467cdfd2597da57d9b69e8430f290738", size = 490190, upload-time = "2026-12-10T12:22:56.217Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/cc/67/801a8adebb15e67d847fba4c9c02c00f4a6c779c162318aa5d7b65ea6e72/termaid-0.15.0-py3-none-any.whl", hash = "sha256:49009f1d01c3548cd51cc40c423cefd7915f5f47f4fa0eba21fcf284b8f61486", size = 244286, upload-time = "2026-12-04T16:52:58.342Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/f3/e70e48129ba02ac07448733f69ee421ca8fa53156e29f5e344c8065e0d44/termaid-0.16.0-py3-none-any.whl", hash = "sha256:514badbdbb9e7dbc4b984fd4df057a8a47c7714a22e63b1afb390a3982beb84e", size = 290611, upload-time = "2026-12-10T12:22:54.738Z" },
 ]
 
 [[package]]
