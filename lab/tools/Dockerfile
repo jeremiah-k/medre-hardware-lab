@@ -11,7 +11,7 @@
 # behaves exactly like CI) for provisioning, smoke tests, and state queries.
 # =============================================================================
 
-# The pinned vodozemac release publishes CPython 3.14 Linux wheels.
+# The pinned vodozemac release publishes CPython 3.15 Linux wheels.
 FROM python:3.15-slim-bookworm@sha256:703fe652e2a2e47adbeaad9e7513221004a80f013c7c2e01a5ddccf2854c43cc
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -26,7 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN pip install --no-cache-dir --only-binary=vodozemac \
     "requests==2.34.2" \
     "mtjk==2.7.11.post15" \
-    "vodozemac==0.9.0.post2"
+    "vodozemac==0.10.0"
 
 COPY lab/tools/ /opt/lab-tools/
 
