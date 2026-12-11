@@ -63,6 +63,24 @@
       "matchDatasources": ["custom.trunk-cli"],
       "minimumReleaseAge": "0 days",
       "automerge": false
+    },
+    {
+      "description": "Update the uv tooling used by CI together each Monday",
+      "matchDepNames": ["astral-sh/setup-uv", "astral-sh/uv", "uv", "uv_build"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "uv toolchain",
+      "schedule": ["* * * * 1"]
+    },
+    {
+      "description": "Update Python test tooling together each Monday",
+      "matchManagers": ["pep621"],
+      "matchPackageNames": [
+        "pytest",
+        "pytest-asyncio"
+      ],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "Python test tooling",
+      "schedule": ["* * * * 1"]
     }
   ],
   "customDatasources": {
