@@ -244,8 +244,10 @@ write_last_bringup_record() {
 	local -a lane_args=()
 	case "${topology}" in
 	base | stress | normal)
+		if [[ -z ${HEAD_SHA} ]]; then
+			die "mmrelay checkout has no HEAD to record; the lane record cannot name what the rig ran on"
+		fi
 		lane_args+=(
-			"--pin=mmrelay_branch=${BRANCH}"
 			"--pin=mmrelay_head=${HEAD_SHA}"
 			"--pin=medre_core=${MEDRE_CORE_REF}"
 			"--pin=medre_matrix=${MEDRE_MATRIX_REF}"
@@ -255,6 +257,12 @@ write_last_bringup_record() {
 			"--pin=synapse_base=${SYNAPSE_REF}"
 			"--pin=synapse_image_id=${SYNAPSE_IMAGE_ID}"
 		)
+		# A fetched sources checkout sits detached at its pin, where
+		# --show-current is empty; the record refuses empty pin values,
+		# so the branch pin rides along only when a branch exists.
+		if [[ -n ${BRANCH} ]]; then
+			lane_args+=("--pin=mmrelay_branch=${BRANCH}")
+		fi
 		if [[ ${topology} != base ]]; then
 			lane_args+=(
 				"--pin=medre_meshtastic=$(git -C "${MEDRE_MESHTASTIC_SRC}" rev-parse HEAD)"

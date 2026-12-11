@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -125,6 +126,8 @@ def test_pins_are_validated(tmp_path: Path):
     write_lock(tmp_path)
     with pytest.raises(ValueError, match="KEY=VALUE"):
         bringup_record.write_record(tmp_path, "base", [], ["novalue"])
+    with pytest.raises(ValueError, match="KEY=VALUE"):
+        bringup_record.write_record(tmp_path, "base", [], ["mmrelay_branch="])
     with pytest.raises(ValueError, match="snake_case"):
         bringup_record.write_record(tmp_path, "base", [], ["Upper=x"])
     with pytest.raises(ValueError, match="duplicate"):
@@ -168,6 +171,20 @@ def test_up_sh_writes_the_lane_record_after_the_state_record():
     assert "could not record lab/state/BRINGUP.json" in UP_SH
     assert ">lab/BRINGUP.json" not in UP_SH
     assert "record lab/BRINGUP.json" not in UP_SH
+
+
+def test_up_sh_records_the_mmrelay_branch_only_when_the_checkout_has_one():
+    """A fetched sources checkout is detached at its pin: git --show-current
+    is empty there, and the record refuses an empty pin value, so the
+    wiring must not pass one. The head pin carries the revision either
+    way, and a checkout without a HEAD cannot be recorded at all.
+    """
+    branch_gate = UP_SH.index("if [[ -n ${BRANCH} ]]; then")
+    branch_pin = UP_SH.index('"--pin=mmrelay_branch=${BRANCH}"')
+    assert branch_pin > branch_gate
+    bare = UP_SH.replace('"--pin=mmrelay_branch=${BRANCH}"', "")
+    assert '"--pin=mmrelay_branch="' not in bare
+    assert "cannot name what the rig ran on" in UP_SH
 
 
 def test_the_record_paths_split_between_fixture_and_state():
