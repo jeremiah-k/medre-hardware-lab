@@ -22,6 +22,9 @@ def test_the_lab_tools_vodozemac_pin_ships_cpython_315_wheels():
     match = re.search(r'"vodozemac==([^"]+)"', text)
     assert match, "lab/tools pins vodozemac exactly so channel setup matches CI"
     major, minor = (int(part) for part in match.group(1).split(".")[:2])
-    assert (major, minor) >= VODOZEMAC_WHEEL_FLOOR, (
+    assert (
+        major,
+        minor,
+    ) >= VODOZEMAC_WHEEL_FLOOR, (
         "the pinned python:3.15 base needs a vodozemac release with cp315 wheels"
     )
