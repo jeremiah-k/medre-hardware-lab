@@ -74,10 +74,7 @@
     {
       "description": "Update Python test tooling together each Monday",
       "matchManagers": ["pep621"],
-      "matchPackageNames": [
-        "pytest",
-        "pytest-asyncio"
-      ],
+      "matchPackageNames": ["pytest", "pytest-asyncio"],
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "Python test tooling",
       "schedule": ["* * * * 1"]
