@@ -15,9 +15,10 @@ fixture server.
 Select exact candidate revisions and build wheels from clean checkouts, or
 use downloaded release wheels. Keep their full revisions and artifacts in
 the private campaign directory. Use a separate Python environment from
-the lab's regular Docker and hardware commands. The IRC case needs the
-adapter's pinned client library in the same environment:
-`uv pip install "pydle[sasl]==1.2.0"`.
+the lab's regular Docker and hardware commands. Set at least one of
+`DISCORD_WHEEL`, `TELEGRAM_WHEEL`, or `IRC_WHEEL` to an absolute wheel path.
+Resolve the selected wheels together with the two released packages so an
+incompatible candidate fails installation instead of silently replacing core.
 
 ```sh
 CAMPAIGN="$PWD/.local/campaigns/chat-services"
@@ -25,13 +26,10 @@ install -d -m 700 "$CAMPAIGN"
 python3.12 -m venv "$CAMPAIGN/venv"
 PYTHON="$CAMPAIGN/venv/bin/python"
 
-# Install the core and Matrix adapter, then each selected candidate wheel.
-"$PYTHON" -m pip install "medre==0.3.0" "medre-adapter-matrix==0.3.0"
-if [ -n "${DISCORD_WHEEL:-}" ]; then "$PYTHON" -m pip install "$DISCORD_WHEEL"; fi
-if [ -n "${TELEGRAM_WHEEL:-}" ]; then "$PYTHON" -m pip install "$TELEGRAM_WHEEL"; fi
-if [ -n "${IRC_WHEEL:-}" ]; then
-	"$PYTHON" -m pip install "$IRC_WHEEL" "pydle[sasl]==1.2.0"
-fi
+"$PYTHON" -m pip install "medre==0.3.6" "medre-adapter-matrix==0.3.3" \
+    ${DISCORD_WHEEL:+"$DISCORD_WHEEL"} \
+    ${TELEGRAM_WHEEL:+"$TELEGRAM_WHEEL"} \
+    ${IRC_WHEEL:+"$IRC_WHEEL"}
 "$PYTHON" -m pip check
 ```
 
@@ -48,7 +46,8 @@ MEDRE_CHAT_QUALIFICATION_PYTHON="$PYTHON" lab/chat-services/qualify.sh \
 Use `--telegram-wheel "$TELEGRAM_WHEEL"` for Telegram, or pass both flags
 to qualify both wheels. The runner verifies each wheel's SHA-256 against
 its installed distribution metadata and records those hashes, package
-versions, the lab revision, runner hashes, and the Synapse image ID.
+versions including the resolved `mindroom-nio` SDK, the lab revision,
+runner hashes, and the Synapse image ID.
 It records a failed verdict if Python optimization disables assertions.
 Set `MEDRE_CHAT_SYNAPSE_IMAGE` to select a different local image for a
 separate qualification.
