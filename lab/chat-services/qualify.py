@@ -41,7 +41,7 @@ SECRET_FIELD = {
 
 
 def installed_selection(wheels):
-    names = {"medre", "medre-adapter-matrix"}
+    names = {"medre", "medre-adapter-matrix", "mindroom-nio"}
     records = {}
     for provider, wheel in wheels.items():
         name = f"medre-adapter-{provider}"
