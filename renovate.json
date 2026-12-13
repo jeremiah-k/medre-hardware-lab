@@ -14,6 +14,7 @@
     "enabled": true
   },
   "automerge": false,
+  "rebaseWhen": "behind-base-branch",
   "packageRules": [
     {
       "description": "requires-python is a deliberate support floor, not a pinnable version: pinning it to one CPython release breaks install on every other supported Python",
