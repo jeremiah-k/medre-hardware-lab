@@ -32,13 +32,25 @@
       "rangeStrategy": "bump"
     },
     {
-      "description": "MEDRE core and its adapter family requalify as one set; bundle their bumps into a single medre family PR instead of one PR per repository",
+      "description": "MEDRE core and its adapter family requalify as one set; bundle their bumps into a single medre family PR instead of one PR per repository. The names cover the source pins tracked from the GitHub mains and the published distributions the lab installs, so a core or adapter release lands in the same family PR instead of opening on its own",
       "matchDepNames": [
         "jeremiah-k/medre",
         "jeremiah-k/medre-adapter-matrix",
         "jeremiah-k/medre-adapter-meshtastic",
         "jeremiah-k/medre-adapter-lxmf",
-        "jeremiah-k/medre-adapter-meshcore"
+        "jeremiah-k/medre-adapter-meshcore",
+        "medre",
+        "medre-adapter-matrix",
+        "medre-adapter-meshtastic",
+        "medre-adapter-lxmf",
+        "medre-adapter-meshcore",
+        "medre-adapter-xmpp",
+        "medre-adapter-simplexchat",
+        "medre-adapter-chatmail",
+        "medre-adapter-telegram",
+        "medre-adapter-discord",
+        "medre-adapter-bitchat",
+        "medre-adapter-irc"
       ],
       "groupName": "medre family"
     },

@@ -2,6 +2,7 @@ import json
 import re
 import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -76,7 +77,11 @@ def test_family_pins_move_with_one_grouped_update():
         for r in _renovate_config()["packageRules"]
         if r.get("groupName") == "medre family"
     )
-    grouped = {f"https://github.com/{name}.git" for name in rule["matchDepNames"]}
+    grouped = {
+        f"https://github.com/{name}.git"
+        for name in rule["matchDepNames"]
+        if name.startswith("jeremiah-k/")
+    }
     assert grouped == FAMILY_REPOS
     family = {k: v for k, v in data.items() if v["url"] in grouped}
     assert len(family) == 7
@@ -85,6 +90,30 @@ def test_family_pins_move_with_one_grouped_update():
     assert data["medre-adapter-meshtastic"]["ref"] == (
         data["medre-adapter-meshtastic-openhop"]["ref"]
     )
+
+
+def test_installed_family_distributions_stay_in_the_family_group():
+    """The published distributions the lab installs belong to the same
+    requalification set as the source pins, so they must travel in the
+    family pull request instead of opening one of their own."""
+    rule = next(
+        r
+        for r in _renovate_config()["packageRules"]
+        if r.get("groupName") == "medre family"
+    )
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    declared = {
+        re.split(r"[<>=!\[\s]", requirement, maxsplit=1)[0]
+        for group in project.get("optional-dependencies", {}).values()
+        for requirement in group
+    }
+    family = {
+        name
+        for name in declared
+        if name == "medre" or name.startswith("medre-adapter-")
+    }
+    assert family
+    assert family <= set(rule["matchDepNames"])
 
 
 def test_the_source_pin_manager_extracts_exactly_the_family():
