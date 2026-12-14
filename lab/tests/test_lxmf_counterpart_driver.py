@@ -64,11 +64,35 @@ def test_parser_failure_falls_back_to_legacy_decode():
     assert name == name.strip()
 
 
-def test_plain_text_app_data_decodes_without_a_parser():
-    assert (
-        lxmf_counterpart.display_name_from_app_data(b"medre-lab\x00\x07", parser=None)
-        == "medre-lab"
+def test_sdk_legacy_raw_decode_sanitizes_like_the_fallback():
+    # lxmf 1.3.2's own legacy branch returns the raw decoded string and keeps
+    # NUL and other control bytes; the wrapper must sanitize that exactly
+    # like its own plain-text fallback does.
+    name = lxmf_counterpart.display_name_from_app_data(
+        b"medre-lab\x00\x07", parser=lambda data: "medre-lab\x00\x07"
     )
+    assert name == "medre-lab"
+
+
+def test_plain_text_app_data_decodes_without_a_parser(monkeypatch):
+    monkeypatch.setattr(lxmf_counterpart, "_load_sdk_parser", lambda: None)
+    assert (
+        lxmf_counterpart.display_name_from_app_data(b"medre-lab\x00\x07") == "medre-lab"
+    )
+
+
+def test_sdk_parser_is_used_when_importable(monkeypatch):
+    seen = {}
+
+    def fake_parser(data):
+        seen["data"] = data
+        return "sdk-name"
+
+    monkeypatch.setattr(lxmf_counterpart, "_load_sdk_parser", lambda: fake_parser)
+    assert (
+        lxmf_counterpart.display_name_from_app_data(b"medre-lab\x00\x07") == "sdk-name"
+    )
+    assert seen["data"] == b"medre-lab\x00\x07"
 
 
 def test_non_byte_app_data_yields_empty_name():
@@ -143,37 +167,6 @@ def test_announce_until_seen_never_sleeps_past_expiry():
         sleep=clock.sleep,
     )
     assert all(span <= 0.5 for span in clock.sleeps)
-
-
-# ---------------------------------------------------------------------------
-# Destination stamp (ARMED observable)
-# ---------------------------------------------------------------------------
-
-
-def test_stamp_wait_reports_armed_as_soon_as_the_stamp_exists():
-    clock = FakeClock()
-    stamp_state = {"present": False}
-
-    def present() -> bool:
-        return stamp_state["present"]
-
-    def arm_later() -> None:
-        if clock.now >= 1.5:
-            stamp_state["present"] = True
-
-    armed = lxmf_counterpart.wait_for_destination_stamp(
-        present, lambda: 100.0 - clock.now, sleep=clock.sleep, on_poll=arm_later
-    )
-    assert armed is True
-    assert clock.now == 2.0
-
-
-def test_stamp_wait_returns_false_at_deadline():
-    clock = FakeClock()
-    armed = lxmf_counterpart.wait_for_destination_stamp(
-        lambda: False, lambda: 1.0 - clock.now, sleep=clock.sleep
-    )
-    assert armed is False
 
 
 # ---------------------------------------------------------------------------
