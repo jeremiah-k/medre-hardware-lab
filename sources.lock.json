@@ -13,7 +13,7 @@
   },
   "medre-adapter-lxmf": {
     "url": "https://github.com/jeremiah-k/medre-adapter-lxmf.git",
-    "ref": "aabd5a429f6330ddbbc25845ef8b88ab71da382b"
+    "ref": "2ff66b58c672d51327333ee9ccbe7e446ebb0396"
   },
   "mmrelay": {
     "url": "https://github.com/jeremiah-k/meshtastic-matrix-relay.git",
@@ -25,7 +25,7 @@
   },
   "medre-adapter-meshcore": {
     "url": "https://github.com/jeremiah-k/medre-adapter-meshcore.git",
-    "ref": "5542bb0515e86f1085a6ab5201baff7a48eda64f"
+    "ref": "6669623decc9c052a330e238eba029906151b94a"
   },
   "medre-adapter-meshtastic-openhop": {
     "url": "https://github.com/jeremiah-k/medre-adapter-meshtastic.git",
