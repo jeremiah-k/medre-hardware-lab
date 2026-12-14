@@ -57,7 +57,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --from=builder /install /usr/local
 
-RUN mkdir -p /app /data /config && chown -R mmrelay:mmrelay /app /data
+# Pre-own the plugin roots so a fresh state volume seeds them for uid 1000:
+# the scenario plugin is bind-mounted at /data/plugins/custom, and Docker
+# would otherwise create that parent as root, leaving the relay unable to
+# create /data/plugins/community and /data/plugins/core at startup.
+RUN mkdir -p /app /data /config \
+    /data/plugins/custom /data/plugins/community /data/plugins/core \
+    && chown -R mmrelay:mmrelay /app /data
 
 ARG BUILD_DATE
 ARG VCS_REF
