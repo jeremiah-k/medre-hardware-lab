@@ -16,13 +16,20 @@ RNS/LXMF stack):
 Behavior (the counterpart is the LXMF peer of medre's lxmf0 adapter):
   1. Own RNS instance over the loopback-only config (127.0.0.1 UDP pair,
      share_instance = No — never reaches a physical interface).
-  2. Registers its delivery identity on a real LXMRouter and announces once,
-     so medre learns the path to the peer's (stable, bootstrapped) delivery
-     destination hash — the one lab/up.sh substituted into the medre config.
+  2. Registers its delivery identity on a real LXMRouter and re-requests its
+     announce until medre observes one, so medre learns the path to the
+     peer's (stable, bootstrapped) delivery destination hash — the one
+     lab/up.sh substituted into the medre config. Stamp-enforcing Reticulum
+     defers announce emission until the destination's proof-of-work stamp is
+     generated, so a single announce request is not visibility; the driver
+     re-requests on a fixed interval and reports ARMED once its stamp is
+     persisted (the observable lab/up.sh gates the first marker on).
   3. Listens for medre's periodic announces (aspect filter "lxmf.delivery")
      and records the medre destination hash + display name.
   4. Waits for an inbound message containing --expect-text (the room fan-out
-     leg: matrix -> medre lxmf0 -> counterpart) and records it.
+     leg: matrix -> medre lxmf0 -> counterpart) and records it, keeping a
+     bounded reserve so the outbound leg retains a real delivery opportunity
+     even when the expectation never arrives.
   5. Sends --send-text to medre's delivery destination (opportunistic
      delivery), waiting for the delivery receipt (the counterpart -> medre ->
      #lab-bridge leg).
@@ -31,6 +38,7 @@ Behavior (the counterpart is the LXMF peer of medre's lxmf0 adapter):
 
 stdout protocol (parsed/teed by lab/up.sh):
   LXMF_COUNTERPART_READY={json}    after init + announce (readiness gate)
+  LXMF_COUNTERPART_ARMED={json}    after the destination announce stamp is persisted
   LXMF_COUNTERPART_MESSAGE={json}  per inbound message
   LXMF_COUNTERPART_RESULT={json}   final verdict
 """
@@ -48,13 +56,141 @@ import time
 
 RESULT_PREFIX = "LXMF_COUNTERPART_RESULT="
 READY_PREFIX = "LXMF_COUNTERPART_READY="
+ARMED_PREFIX = "LXMF_COUNTERPART_ARMED="
 MESSAGE_PREFIX = "LXMF_COUNTERPART_MESSAGE="
 APP_NAME = "lxmf"
 ASPECT = "delivery"
 
+# A stamp-enforcing Reticulum mines the destination's proof-of-work stamp
+# before emitting its announce (observed 1-30s warm, minutes under load), so
+# the announce request is repeated until the relay actually observes us.
+ANNOUNCE_RETRY_SECONDS = 10.0
+# Announce-stamp polling granularity while waiting to arm.
+STAMP_POLL_SECONDS = 0.5
+# Leg polling granularity for inbound expectation and delivery receipts.
+LEG_POLL_SECONDS = 0.5
+# Time kept aside for the outbound leg when an --expect-text leg is armed,
+# so a never-arriving expectation cannot starve the outbound direction of
+# its bounded delivery opportunity.
+OUTBOUND_LEG_RESERVE_SECONDS = 30.0
+
 
 def utcnow() -> str:
     return datetime.datetime.now(datetime.UTC).isoformat()
+
+
+def display_name_from_app_data(
+    app_data: object, parser: "callable | None" = None
+) -> str:
+    """Best-effort display string from an LXMF announce app_data blob.
+
+    LXMF >= 0.5 packs peer data as msgpack ([display_name, stamp_cost,
+    functionality, stamp_cost]); the SDK's ``display_name_from_app_data``
+    is the authoritative parser and is used whenever importable. Without
+    the SDK, plain-text app data (legacy announce format) is decoded as
+    UTF-8 with replacement and truncated at the first NUL byte.
+    """
+    if isinstance(app_data, str):
+        return app_data.strip()
+    if not isinstance(app_data, (bytes, bytearray)):
+        return ""
+    if parser is None:
+        try:
+            import LXMF  # noqa: PLC0415 - pinned SDK, container-local
+        except Exception:  # noqa: BLE001 - host-side tests run without the SDK
+            parser = None
+        else:
+            parser = LXMF.display_name_from_app_data
+    if parser is not None:
+        try:
+            name = parser(bytes(app_data))
+        except Exception:  # noqa: BLE001 - diagnostics only
+            name = None
+        if isinstance(name, str):
+            return name.replace("\x00", "").strip()
+    try:
+        return (
+            bytes(app_data).decode("utf-8", errors="replace").split("\x00")[0].strip()
+        )
+    except Exception:  # noqa: BLE001 - best-effort decode
+        return ""
+
+
+def announce_until_seen(
+    announce: "callable",
+    seen: "callable",
+    remaining: "callable",
+    *,
+    interval: float = ANNOUNCE_RETRY_SECONDS,
+    clock: "callable" = time.monotonic,
+    sleep: "callable" = time.sleep,
+    poll: float = LEG_POLL_SECONDS,
+    on_poll: "callable | None" = None,
+) -> int:
+    """Request own announces until ``seen()`` holds or the budget expires.
+
+    Returns the number of announce requests issued. ``remaining()`` reports
+    the seconds left before the overall deadline.
+    """
+    requested = 0
+    next_request_at: float | None = None
+    while not seen() and remaining() > 0:
+        now = clock()
+        if next_request_at is None or now >= next_request_at:
+            announce()
+            requested += 1
+            next_request_at = now + interval
+        if on_poll is not None:
+            on_poll()
+        sleep(poll)
+    return requested
+
+
+def wait_for_destination_stamp(
+    stamp_present: "callable",
+    remaining: "callable",
+    *,
+    poll: float = STAMP_POLL_SECONDS,
+    sleep: "callable" = time.sleep,
+    on_poll: "callable | None" = None,
+) -> bool:
+    """Poll until the delivery destination holds its announce stamp.
+
+    Reticulum defers announce emission until the proof-of-work stamp for
+    the destination is generated and persisted; peers cannot discover this
+    destination before it exists.
+    """
+    while remaining() > 0:
+        if stamp_present():
+            return True
+        if on_poll is not None:
+            on_poll()
+        sleep(poll)
+    return bool(stamp_present())
+
+
+def wait_until(
+    condition: "callable",
+    until_monotonic: float,
+    *,
+    clock: "callable" = time.monotonic,
+    sleep: "callable" = time.sleep,
+    poll: float = LEG_POLL_SECONDS,
+    on_poll: "callable | None" = None,
+) -> bool:
+    """Poll ``condition()`` until it holds or ``until_monotonic`` passes."""
+    while not condition():
+        if clock() >= until_monotonic:
+            return bool(condition())
+        if on_poll is not None:
+            on_poll()
+        sleep(poll)
+    return True
+
+
+def outbound_reserve_seconds(*, send_text: bool) -> float:
+    """Reserve kept aside for the outbound leg on this run."""
+    return OUTBOUND_LEG_RESERVE_SECONDS if send_text else 0.0
 
 
 class AnnounceCollector:
@@ -76,14 +212,7 @@ class AnnounceCollector:
             if isinstance(destination_hash, (bytes, bytearray))
             else str(destination_hash)
         )
-        name = ""
-        if isinstance(app_data, (bytes, bytearray)):
-            # LXMF app_data: [display name][\x00?stamp cost] — keep printable text.
-            try:
-                name = bytes(app_data).decode("utf-8", errors="replace")
-            except Exception:  # noqa: BLE001 - best-effort decode
-                name = ""
-        name = name.split("\x00")[0].strip()
+        name = display_name_from_app_data(app_data)
         if hash_hex not in self.announces:
             self.announces[hash_hex] = {"display_name": name}
             self.first_seen_at = self.first_seen_at or utcnow()
@@ -122,6 +251,9 @@ def main() -> int:
         "sent_delivered": False,
         "medre_announce_seen": False,
         "medre_destination_hash": None,
+        "announce_requests": 0,
+        "announce_failures": 0,
+        "stamp_armed": False,
         "errors": [],
     }
     deadline = time.monotonic() + args.timeout
@@ -181,12 +313,32 @@ def main() -> int:
 
     router.register_delivery_callback(on_delivery)
 
-    # Announce ourselves once so medre learns the path to the peer hash.
-    try:
-        router.announce(own_hash)
-        result["self_announced"] = True
-    except Exception as exc:  # noqa: BLE001 - report, keep listening
-        result["errors"].append(f"self announce failed: {exc}")
+    announce_state = {"requested": 0, "failures": 0}
+
+    def request_announce() -> None:
+        """One announce request; emission is stamp-gated inside the SDK."""
+        try:
+            router.announce(own_hash)
+            announce_state["requested"] += 1
+        except Exception as exc:  # noqa: BLE001 - report, keep listening
+            announce_state["failures"] += 1
+            result["errors"].append(f"self announce failed: {exc}")
+
+    armed = {"done": False}
+
+    def arm_step() -> None:
+        """Emit ARMED once the destination's announce stamp is persisted."""
+        if armed["done"]:
+            return
+        if getattr(delivery_destination, "stamp", None):
+            armed["done"] = True
+            result["stamp_armed"] = True
+            print(ARMED_PREFIX + json.dumps({"at": utcnow()}), flush=True)
+
+    # Announce ourselves (first request) so medre learns the path to the
+    # peer hash; the loop below re-requests until medre actually observes us.
+    request_announce()
+    result["self_announced"] = True
 
     collector = AnnounceCollector()
     RNS.Transport.register_announce_handler(collector)
@@ -204,8 +356,15 @@ def main() -> int:
 
     # ---- Leg 1: wait for medre's announce (path discovery) ----------------
     peer_hash: str | None = None
-    while not collector.announces and remaining() > 0:
-        time.sleep(0.5)
+    announce_state["requested"] += announce_until_seen(
+        request_announce,
+        lambda: bool(collector.announces),
+        remaining,
+        on_poll=arm_step,
+    )
+    arm_step()
+    result["announce_requests"] = announce_state["requested"]
+    result["announce_failures"] = announce_state["failures"]
     if collector.announces:
         result["medre_announce_seen"] = True
         result["medre_announces"] = collector.announces
@@ -224,8 +383,14 @@ def main() -> int:
         with received_lock:
             return any(args.expect_text in str(m.get("content", "")) for m in received)
 
-    while not has_expected() and remaining() > 0:
-        time.sleep(0.5)
+    def expected_or_arm() -> bool:
+        arm_step()
+        return has_expected()
+
+    leg2_until = time.monotonic() + max(
+        0.0, remaining() - outbound_reserve_seconds(send_text=bool(args.send_text))
+    )
+    wait_until(expected_or_arm, leg2_until, clock=time.monotonic, sleep=time.sleep)
     with received_lock:
         result["received"] = list(received)
     if args.expect_text and not has_expected():
@@ -266,9 +431,13 @@ def main() -> int:
                 # LXMF 1.2.1 API (handle_message was removed); the medre
                 # adapter session uses the same entry point.
                 router.handle_outbound(lxmsg)
-                while not delivered.is_set() and remaining() > 0:
-                    time.sleep(0.5)
-                result["sent_delivered"] = delivered.is_set()
+                result["sent_delivered"] = wait_until(
+                    delivered.is_set,
+                    time.monotonic() + remaining(),
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                )
+                arm_step()
                 if not delivered.is_set():
                     result["errors"].append("outbound not DELIVERED before deadline")
         except Exception as exc:  # noqa: BLE001 - diagnostics
