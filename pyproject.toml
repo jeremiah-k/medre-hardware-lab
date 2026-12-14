@@ -14,9 +14,9 @@ dependencies = []
 
 [project.optional-dependencies]
 hardware = [
-  "medre==0.3.8",
-  "medre-adapter-meshtastic==0.3.3",
-  "medre-adapter-lxmf==0.3.2",
+  "medre==0.3.9",
+  "medre-adapter-meshtastic==0.3.4",
+  "medre-adapter-lxmf==0.3.3",
 ]
 meshcore = ["medre-adapter-meshcore>=0.3.0,<0.4.0"]
 dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "PyYAML"]
