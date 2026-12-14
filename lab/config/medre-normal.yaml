@@ -37,11 +37,14 @@
 #   the only cross-bridge surface is Matrix, where mmrelay marks its own
 #   sends and every other bridge's re-bridge terminates on its own mesh.
 #   The stress `medre` profile keeps the shared-mesh loop case documented.
-# - Trust: peer relay authorization lives on the mmrelay side (generated
-#   mmrelay configs list the peer relay bot AND @medre:lab.test under
-#   `normal`). The matrix adapter exposes no operator-facing MXID allowlist;
-#   inbound peer claims ride on event metadata as unverified source
-#   observations (core 93f43311 native-facts contract).
+# - Trust: the matrix adapter gates MEDRE envelopes on exact Matrix user IDs
+#   (trusted_relays; an empty list would trust no peer). medre-normal trusts
+#   exactly @relay-a:lab.test and @relay-b:lab.test — an unlisted sender's
+#   MEDRE envelope is dropped as untrusted, while ordinary messages without
+#   the reserved medre namespace are not gated by trusted_relays. A listed
+#   relay only passes the gate: claimed provenance remains an unverified
+#   source observation. The mmrelay side is unchanged (generated mmrelay
+#   configs list the peer relay bot AND @medre:lab.test under `normal`).
 # - All other lab rooms (#lab-alpha-*, #lab-beta-*, #lab-other,
 #   #lab-bridge-e2ee) are mapped NOWHERE by this config.
 # =============================================================================
@@ -81,6 +84,12 @@ adapters:
       room_allowlist:
         - "__ROOM_BRIDGE__" # substituted by lab/up.sh
         - "__ROOM_BRIDGE_CH2__"
+      # Peer-relay trust gate: exact MXIDs whose MEDRE envelopes are admitted
+      # into medre-normal; unlisted senders' MEDRE envelopes are dropped as
+      # untrusted (ordinary messages are not gated by trusted_relays).
+      trusted_relays:
+        - "@relay-a:lab.test"
+        - "@relay-b:lab.test"
       relay_prefix: "[{sender}/{origin_label}]: " # radio -> Matrix attribution
 
   meshtastic:
