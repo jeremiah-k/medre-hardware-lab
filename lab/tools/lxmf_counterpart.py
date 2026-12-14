@@ -79,6 +79,29 @@ def utcnow() -> str:
     return datetime.datetime.now(datetime.UTC).isoformat()
 
 
+def _load_sdk_parser() -> "callable | None":
+    """Return the pinned SDK's announce app data parser, or ``None``.
+
+    The SDK is container-local; host-side environments may run without it.
+    """
+    try:
+        import LXMF  # noqa: PLC0415 - pinned SDK, container-local
+    except Exception:  # noqa: BLE001 - host-side tests run without the SDK
+        return None
+    return LXMF.display_name_from_app_data
+
+
+def _sanitize_display_name(name: str) -> str:
+    """Apply one control policy to every decode path.
+
+    The SDK's own legacy branch returns the raw decoded string and keeps
+    NUL and other control bytes; collapsing both decode paths onto this
+    sanitizer keeps the recorded display string independent of whether the
+    SDK happened to be importable.
+    """
+    return "".join(ch for ch in name if ch >= " ").strip()
+
+
 def display_name_from_app_data(
     app_data: object, parser: "callable | None" = None
 ) -> str:
@@ -88,30 +111,23 @@ def display_name_from_app_data(
     functionality, stamp_cost]); the SDK's ``display_name_from_app_data``
     is the authoritative parser and is used whenever importable. Without
     the SDK, plain-text app data (legacy announce format) is decoded as
-    UTF-8 with replacement and truncated at the first NUL byte.
+    UTF-8 with replacement. Both paths share one sanitizer.
     """
     if isinstance(app_data, str):
-        return app_data.strip()
+        return _sanitize_display_name(app_data)
     if not isinstance(app_data, (bytes, bytearray)):
         return ""
     if parser is None:
-        try:
-            import LXMF  # noqa: PLC0415 - pinned SDK, container-local
-        except Exception:  # noqa: BLE001 - host-side tests run without the SDK
-            parser = None
-        else:
-            parser = LXMF.display_name_from_app_data
+        parser = _load_sdk_parser()
     if parser is not None:
         try:
             name = parser(bytes(app_data))
         except Exception:  # noqa: BLE001 - diagnostics only
             name = None
         if isinstance(name, str):
-            return name.replace("\x00", "").strip()
+            return _sanitize_display_name(name)
     try:
-        return (
-            bytes(app_data).decode("utf-8", errors="replace").split("\x00")[0].strip()
-        )
+        return _sanitize_display_name(bytes(app_data).decode("utf-8", errors="replace"))
     except Exception:  # noqa: BLE001 - best-effort decode
         return ""
 
@@ -144,29 +160,6 @@ def announce_until_seen(
             on_poll()
         sleep(poll)
     return requested
-
-
-def wait_for_destination_stamp(
-    stamp_present: "callable",
-    remaining: "callable",
-    *,
-    poll: float = STAMP_POLL_SECONDS,
-    sleep: "callable" = time.sleep,
-    on_poll: "callable | None" = None,
-) -> bool:
-    """Poll until the delivery destination holds its announce stamp.
-
-    Reticulum defers announce emission until the proof-of-work stamp for
-    the destination is generated and persisted; peers cannot discover this
-    destination before it exists.
-    """
-    while remaining() > 0:
-        if stamp_present():
-            return True
-        if on_poll is not None:
-            on_poll()
-        sleep(poll)
-    return bool(stamp_present())
 
 
 def wait_until(
