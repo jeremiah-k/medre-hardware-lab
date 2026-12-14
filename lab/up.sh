@@ -1489,6 +1489,27 @@ if ((! SKIP_SMOKE)); then
 		if ((LXMF_READY)); then
 			# Room -> LXMF leg: the counterpart must receive a copy of a human
 			# text sent into #lab-bridge while it is armed.
+			# Stamp-enforcing Reticulum defers the counterpart's announce
+			# emission until its proof-of-work stamp is persisted; gate the
+			# first marker on that observable with a bounded grace window and
+			# proceed regardless, letting the configured lxmf-bridge retries
+			# absorb late stamps.
+			ARMED_WAIT=0
+			for _attempt in $(seq 1 30); do
+				if grep -q "LXMF_COUNTERPART_ARMED=" "${LXMF_LOG}" 2>/dev/null; then
+					ARMED_WAIT=1
+					break
+				fi
+				if ! kill -0 "${LXMF_PID}" 2>/dev/null; then
+					break
+				fi
+				sleep 2
+			done
+			if ((ARMED_WAIT)); then
+				log "LXMF counterpart announce stamped (armed)"
+			else
+				log "LXMF counterpart stamp not observed in grace window; proceeding on retries"
+			fi
 			"${COMPOSE[@]}" exec -T lab-tools python - "${LXMF_RX_MARKER}" <<'PYLXMFSEND'
 import sys
 import time

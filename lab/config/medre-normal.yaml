@@ -152,3 +152,21 @@ routes:
     enabled: true
     source_room: "__ROOM_BRIDGE__"
     dest_channel: "__LXMF_PEER_DEST__"
+    retry:
+      # Stamp-enforcing Reticulum mines the peer destination's proof-of-work
+      # announce stamp before its announce is emitted (observed ~1s warm to
+      # minutes under load), so a send to a freshly started peer transiently
+      # reports pending native destination discovery. A bounded schedule
+      # lets the leg converge inside the smoke window; delivery still
+      # requires a real handoff receipt, and no other route declares a
+      # policy, so single-attempt behavior is unchanged elsewhere.
+      enabled: true
+      max_attempts: 12
+      backoff_base: 5.0
+      max_delay_seconds: 20.0
+
+retry:
+  # Executes the per-route retry schedules above. Only lxmf-bridge declares
+  # one; routes admitted without a retry policy keep today's single-attempt
+  # behavior (their failures still classify transiently but never schedule).
+  enabled: true
