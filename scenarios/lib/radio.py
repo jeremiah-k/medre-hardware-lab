@@ -28,6 +28,11 @@ Subcommands:
         Send a TELEMETRY_APP packet (Telemetry time + device_metrics
         battery_level/voltage/air_util_tx) so mmrelay's telemetry plugin
         records real graph rows. Prints the transmitted packet id.
+    send-mesh-beacon HOST PORT NAME MESSAGE [--channel N]
+        Send a MESH_BEACON_APP packet carrying a channel offer invitation
+        (synthetic 32-byte PSK, region/preset metadata) so mmrelay's mesh
+        beacon plugin announces it and can render its QR code. Prints the
+        transmitted packet id and beacon identity metadata.
     listen HOST PORT --timeout S [--expect-text X] [--expect-reply-id P]
         Sniff the node's fromRadio stream (PEER nodes only: never attach a
         second client to a relay-connected node). Print the first matching
@@ -213,6 +218,39 @@ def send_telemetry(
     }
 
 
+def send_mesh_beacon(
+    interface,
+    name: str,
+    message: str,
+    channel: int | None,
+    region: int = 1,
+    preset: int = 0,
+) -> dict:
+    """Send a MESH_BEACON_APP packet with a concrete channel offer."""
+    from meshtastic import portnums_pb2
+    from meshtastic.protobuf import mesh_beacon_pb2
+
+    beacon = mesh_beacon_pb2.MeshBeacon()
+    beacon.message = message
+    beacon.offer_channel.name = name
+    beacon.offer_channel.psk = bytes((0xC3,)) * 32
+    beacon.offer_region = int(region)
+    beacon.offer_preset = int(preset)
+    sent = _send_app_packet(
+        interface, portnums_pb2.PortNum.MESH_BEACON_APP, beacon, channel
+    )
+    return {
+        "packet_id": sent["packet_id"],
+        "beacon": {
+            "name": name,
+            "message": message,
+            "sender_num": node_info(interface)["my_node_num"],
+            "region": int(region),
+            "preset": int(preset),
+        },
+    }
+
+
 def _decoded(packet: dict) -> dict:
     decoded = packet.get("decoded")
     return decoded if isinstance(decoded, dict) else {}
@@ -348,6 +386,14 @@ def main() -> int:
     p.add_argument("--voltage", type=float, default=4.1)
     p.add_argument("--air-util-tx", type=float, default=0.12)
     p.add_argument("--channel", type=int, default=None)
+    p = sub.add_parser("send-mesh-beacon")
+    p.add_argument("host")
+    p.add_argument("port", type=int)
+    p.add_argument("name")
+    p.add_argument("message")
+    p.add_argument("--channel", type=int, default=None)
+    p.add_argument("--region", type=int, default=1)
+    p.add_argument("--preset", type=int, default=0)
     p = sub.add_parser("listen")
     p.add_argument("host")
     p.add_argument("port", type=int)
@@ -425,6 +471,20 @@ def main() -> int:
                         args.voltage,
                         args.air_util_tx,
                         args.channel,
+                    )
+                )
+            )
+            return 0
+        if args.command == "send-mesh-beacon":
+            print(
+                json.dumps(
+                    send_mesh_beacon(
+                        interface,
+                        args.name,
+                        args.message,
+                        args.channel,
+                        args.region,
+                        args.preset,
                     )
                 )
             )

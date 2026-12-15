@@ -3,14 +3,14 @@
 # Scenario: normal-attachments
 #
 # THE ATTACHMENT/PLUGIN DELIVERY PROOF on the normal topology: against the
-# LIVE MMRelay core plugins (map + telemetry), end to end through real
-# MMRelay/Matrix/meshtasticd, in the plaintext bridge room AND the persistent
-# encrypted stretch room.
+# LIVE MMRelay core plugins (map + telemetry + mesh_beacon), end to end
+# through real MMRelay/Matrix/meshtasticd, in the plaintext bridge room AND the
+# persistent encrypted stretch room.
 #
 # Rig contract exercised here (lab/up.sh --normal, generated configs):
 #   * relay-a (generated mmrelay-a.yaml) maps #lab-bridge (ch0),
 #     #lab-bridge-ch2 (ch2) and #lab-bridge-e2ee:lab.test (channel 0), and
-#     activates core plugins `map` + `telemetry`.
+#     activates core plugins `map` + `telemetry` + `mesh_beacon`.
 #   * relay-b maps ONLY the two plaintext bridge rooms: mapping the e2ee room
 #     on both relays would duplicate the radio-origin fanout (the
 #     normal-fanout/parity exactly-once contract breaks), so relay-a-only
@@ -43,6 +43,10 @@
 #      and no decryption-failure/refusal lines appended to relay-a's log.
 #      The ✅ reaction on the command event is plaintext m.reaction
 #      (matrix-nio does not megolm-encrypt reactions).
+#   4. Mesh Beacon leg: a-peer injects a MESH_BEACON_APP channel offer on
+#      MeshA. relay-a captures it, announces it in the plaintext bridge room
+#      (and encrypted in the e2ee room), and `!beacons qr <id>` delivers a
+#      mesh-beacon-<id>.png m.image attachment with the full PNG contract.
 #
 # Verdict policy: every leg runs; a leg failure FAILs the scenario with the
 # evidence collected so far (the plugins' own ❌ refusal notices are captured
@@ -105,14 +109,14 @@ mapped_channel() {
 }
 
 E2EE_ALIAS="${ROOM_BRIDGE_E2EE_ALIAS:-#lab-bridge-e2ee:lab.test}"
-for plugin in map telemetry; do
+for plugin in map telemetry mesh_beacon; do
 	if ! plugin_active "${GEN_A}" "${plugin}"; then
 		SC_SKIP "generated relay-a config does not activate the core ${plugin} plugin" \
 			"checked: plugins.${plugin}.active in ${GEN_A}" $'\n'"REQUIREMENT FOR THE RIG: rerun lab/up.sh --normal so the generated mmrelay configs carry plugins.${plugin}: active: true (lab/config/mmrelay-a.yaml contract)"
 	fi
 done
-SC_PASS "generated relay-a config activates core map + telemetry plugins" \
-	"plugins.map.active=true plugins.telemetry.active=true in ${GEN_A}"
+SC_PASS "generated relay-a config activates core map + telemetry + mesh_beacon plugins" \
+	"plugins.map.active=true plugins.telemetry.active=true plugins.mesh_beacon.active=true in ${GEN_A}"
 
 E2EE_CHANNEL_A="$(mapped_channel "${GEN_A}" "${E2EE_ALIAS}")"
 if [[ -z ${E2EE_CHANNEL_A} ]]; then
@@ -361,7 +365,67 @@ SC_PASS "[${E2EE_LABEL}] no plaintext m.image fallback from relay-a in the windo
 wait_success_reaction "${ROOM_E2EE_ID}" "${CMD_EVENT_E2EE}" "${SINCE_E2EE}" "${E2EE_LABEL}"
 
 # =============================================================================
-# Act 4: relay-a log scan (bytes appended during the scenario window only)
+# Act 4: Mesh Beacon capture, announcement, and QR attachment
+# =============================================================================
+BEACON_NAME="Bcn$(date +%s | tail -c 6)$(printf '%02d' $(($$ % 100)))"
+BEACON_MESSAGE="LABBEACON-$(date +%s)-$$"
+BEACON_SINCE="$(date +%s%3N)"
+capture out lib_py radio.py send-mesh-beacon "${NODE_A_PEER_HOST}" "${NODE_A_PEER_PORT}" \
+	"${BEACON_NAME}" "${BEACON_MESSAGE}"
+((SC_STATUS == 0)) || SC_FAIL "[mesh-beacon] MESH_BEACON_APP injection failed" "${out}"
+SC_PASS "[mesh-beacon] channel offer injected on MeshA" \
+	"packet_id=$(jq_get "${out}" packet_id | tr -d '"') name=${BEACON_NAME} message=${BEACON_MESSAGE} peer=${NODE_A_PEER_HOST}:${NODE_A_PEER_PORT}"
+
+capture out lib_py mx_events.py wait "${ROOM_ID}" \
+	--sender "${BOT_A_MXID}" --event-type m.room.message \
+	--body-contains "${BEACON_NAME}" --since-ms "${BEACON_SINCE}" --timeout "${MATRIX_WAIT_SECONDS}"
+if ((SC_STATUS != 0)); then
+	SC_FAIL "[mesh-beacon] no announcement from relay-a in ${ROOM_ID} within ${MATRIX_WAIT_SECONDS}s" \
+		"wait verdict: ${out}"
+fi
+BEACON_BODY="$(printf '%s' "${out}" | tools_exec python3 -c 'import json,sys; print(json.load(sys.stdin)["event"]["content"].get("body",""))')"
+[[ ${BEACON_BODY} == *"${BEACON_NAME}"* && ${BEACON_BODY} == *"${BEACON_MESSAGE}"* ]] ||
+	SC_FAIL "[mesh-beacon] announcement body does not carry the beacon identity" "${BEACON_BODY}"
+# shellcheck disable=SC2016 # Child-language regex syntax, not a host-shell read.
+BEACON_ID="$(printf '%s' "${BEACON_BODY}" | tools_exec python3 -c 'import re,sys; m=re.search(r"Saved as `([0-9a-f]{8})`", sys.stdin.read()); print(m.group(1) if m else "")')"
+[[ -n ${BEACON_ID} ]] ||
+	SC_FAIL "[mesh-beacon] announcement missing saved record id" "${BEACON_BODY}"
+SC_PASS "[mesh-beacon] relay-a announced the captured invitation" \
+	"beacon_id=${BEACON_ID} room=${ROOM_ID} body=${BEACON_BODY}"
+
+capture enc_beacon lib_py mx_events.py wait "${ROOM_E2EE_ID}" \
+	--sender "${BOT_A_MXID}" --event-type m.room.encrypted \
+	--since-ms "${BEACON_SINCE}" --timeout "${MATRIX_WAIT_SECONDS}"
+if ((SC_STATUS != 0)); then
+	SC_FAIL "[mesh-beacon] encrypted-room announcement was not megolm-delivered" \
+		"wait verdict: ${enc_beacon}"
+fi
+[[ $(jq_get "${enc_beacon}" event.content.algorithm | tr -d '"') == "m.megolm.v1.aes-sha2" ]] ||
+	SC_FAIL "[mesh-beacon] encrypted-room announcement is not megolm" "${enc_beacon}"
+capture leaked_beacon lib_py mx_events.py scan "${ROOM_E2EE_ID}" \
+	--sender "${BOT_A_MXID}" --body-contains "${BEACON_NAME}" \
+	--since-ms "${BEACON_SINCE}" --limit 50
+BEACON_LEAK_COUNT="$(printf '%s' "${leaked_beacon}" | grep -c '"matches": \[\]' || true)"
+((BEACON_LEAK_COUNT == 1)) ||
+	SC_FAIL "[mesh-beacon] plaintext announcement leaked into the encrypted room" "${leaked_beacon}"
+SC_PASS "[mesh-beacon] announcement encrypted in e2ee room with no plaintext leak" \
+	"beacon_id=${BEACON_ID} room=${ROOM_E2EE_ID}"
+
+QR_SINCE="$(date +%s%3N)"
+capture out lib_py mx_user.py send "${HUMAN_ALICE_LOCALPART}" "${ROOM_ID}" \
+	"${BOT_A_MXID} !beacons qr ${BEACON_ID}"
+((SC_STATUS == 0)) || SC_FAIL "[mesh-beacon] !beacons qr send failed" "${out}"
+capture qr lib_py mx_events.py wait "${ROOM_ID}" \
+	--sender "${BOT_A_MXID}" --event-type m.room.message --msgtype m.image \
+	--since-ms "${QR_SINCE}" --timeout "${MATRIX_WAIT_SECONDS}"
+if ((SC_STATUS != 0)); then
+	SC_FAIL "[mesh-beacon] no QR attachment from relay-a within ${MATRIX_WAIT_SECONDS}s" \
+		"wait verdict: ${qr}"
+fi
+assert_png_attachment "${qr}" "mesh-beacon-qr" "mesh-beacon-${BEACON_ID}.png"
+
+# =============================================================================
+# Act 5: relay-a log scan (bytes appended during the scenario window only)
 # =============================================================================
 if [[ -n ${LOG_A_OFFSET} ]]; then
 	LOG_HITS="$(tools_exec tail -c "+$((LOG_A_OFFSET + 1))" "${MEDRE_QUEUE_LOG_A}" 2>/dev/null |
