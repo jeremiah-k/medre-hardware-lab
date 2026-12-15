@@ -59,7 +59,7 @@ mode does not require privileged Docker containers.
 ```sh
 uv run --no-sync medre-lab sources fetch
 uv run --no-sync medre-lab docker up --profile normal
-uv run --no-sync medre-lab docker test normal-fanout normal-parity normal-replies normal-reactions normal-lxmf normal-untrusted
+uv run --no-sync medre-lab docker test normal-fanout normal-parity normal-replies normal-reactions normal-lxmf normal-untrusted normal-attachments
 uv run --no-sync medre-lab docker down
 ```
 

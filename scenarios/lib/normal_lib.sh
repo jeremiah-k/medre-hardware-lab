@@ -25,7 +25,8 @@
 #   NODE_C_PEER_HOST/PORT     MeshC tooling peer (inject/sniff surface)
 #   NODE_C_MEDRE_HOST         MeshC medre-owned node (documentation only)
 #   MESHNET_C                 MeshC meshnet label (empty = unasserted)
-#   ROOM_BRIDGE_CH0_ALIAS / ROOM_BRIDGE_CH2_ALIAS
+#   ROOM_BRIDGE_CH0_ALIAS / ROOM_BRIDGE_CH2_ALIAS /
+#   ROOM_BRIDGE_E2EE_ALIAS    encrypted stretch room (relay-a maps it ONLY)
 #   MEDRE_NORMAL_LXMF         "1" when the LXMF counterpart is live
 #   MEDRE_NORMAL_LXMF_ADAPTER lxmf adapter id in envelopes/refs
 #   MEDRE_QUEUE_LOG_A/B       mmrelay queue logs inside lab-tools
@@ -49,6 +50,7 @@ NODE_C_PEER_PORT="${NODE_C_PEER_PORT:-4403}"
 MESHNET_C="${MESHNET_C:-}"
 ROOM_BRIDGE_CH0_ALIAS="${ROOM_BRIDGE_CH0_ALIAS:-#lab-bridge:lab.test}"
 ROOM_BRIDGE_CH2_ALIAS="${ROOM_BRIDGE_CH2_ALIAS:-#lab-bridge-ch2:lab.test}"
+ROOM_BRIDGE_E2EE_ALIAS="${ROOM_BRIDGE_E2EE_ALIAS:-#lab-bridge-e2ee:lab.test}"
 MEDRE_NORMAL_LXMF="${MEDRE_NORMAL_LXMF:-}"
 MEDRE_NORMAL_LXMF_ADAPTER="${MEDRE_NORMAL_LXMF_ADAPTER:-lxmf0}"
 MEDRE_QUEUE_LOG_A="${MEDRE_QUEUE_LOG_A:-/state/mmrelay-a/logs/mmrelay.log}"
@@ -69,7 +71,8 @@ MEDRE_SCHEMA_CONTAINER="${MEDRE_NORMAL_SERVICE}"
 export MEDRE_NORMAL_SERVICE MEDRE_NORMAL_DB MEDRE_NORMAL_BOT_MXID \
 	MEDRE_NORMAL_RADIO_ADAPTER NORMAL_MMRELAY_SERVICES NORMAL_PEER_SERVICES \
 	NODE_C_MEDRE_HOST NODE_C_PEER_HOST NODE_C_PEER_PORT MESHNET_C \
-	ROOM_BRIDGE_CH0_ALIAS ROOM_BRIDGE_CH2_ALIAS MEDRE_NORMAL_LXMF \
+	ROOM_BRIDGE_CH0_ALIAS ROOM_BRIDGE_CH2_ALIAS ROOM_BRIDGE_E2EE_ALIAS \
+	MEDRE_NORMAL_LXMF \
 	MEDRE_NORMAL_LXMF_ADAPTER MEDRE_QUEUE_LOG_A MEDRE_QUEUE_LOG_B \
 	MEDRE_QUEUE_CONTAINER_A MEDRE_QUEUE_CONTAINER_B \
 	MEDRE_DB MEDRE_DB_A MEDRE_DB_B MEDRE_RELAY_SERVICES MEDRE_SCHEMA_CONTAINER
@@ -171,12 +174,14 @@ require_normal_rig() {
 }
 
 # --- Room resolution (bridge rooms) ----------------------------------------------
-# Sets ROOM_BRIDGE_CH0_ID (required), ROOM_BRIDGE_CH2_ID and ROOM_OTHER_ID
-# (optional; empty when unresolvable - per-variant SKIPs handle them).
+# Sets ROOM_BRIDGE_CH0_ID (required), ROOM_BRIDGE_CH2_ID, ROOM_OTHER_ID and
+# ROOM_BRIDGE_E2EE_ID (optional; empty when unresolvable - per-variant SKIPs
+# handle them).
 resolve_bridge_rooms() {
 	local _al
 	local alias_localparts=()
-	for _al in "${ROOM_BRIDGE_CH0_ALIAS:-}" "${ROOM_BRIDGE_CH2_ALIAS:-}" "${ROOM_OTHER_ALIAS:-}"; do
+	for _al in "${ROOM_BRIDGE_CH0_ALIAS:-}" "${ROOM_BRIDGE_CH2_ALIAS:-}" \
+		"${ROOM_BRIDGE_E2EE_ALIAS:-}" "${ROOM_OTHER_ALIAS:-}"; do
 		[[ -n ${_al} ]] || continue
 		_al="${_al#\#}"
 		alias_localparts+=("${_al%%:*}")
@@ -186,16 +191,20 @@ resolve_bridge_rooms() {
 	if ! resolved=$(lib_py resolve.py "${alias_localparts[@]}" 2>&1); then
 		SC_SKIP "cannot resolve rooms from runtime.json" "${resolved}"
 	fi
-	local key_ch0="${ROOM_BRIDGE_CH0_ALIAS#\#}" key_ch2="${ROOM_BRIDGE_CH2_ALIAS#\#}" key_ot="${ROOM_OTHER_ALIAS#\#}"
-	key_ch0="${key_ch0%%:*}" key_ch2="${key_ch2%%:*}" key_ot="${key_ot%%:*}"
+	local key_ch0="${ROOM_BRIDGE_CH0_ALIAS#\#}" key_ch2="${ROOM_BRIDGE_CH2_ALIAS#\#}"
+	local key_e2ee="${ROOM_BRIDGE_E2EE_ALIAS#\#}" key_ot="${ROOM_OTHER_ALIAS#\#}"
+	key_ch0="${key_ch0%%:*}" key_ch2="${key_ch2%%:*}"
+	key_e2ee="${key_e2ee%%:*}" key_ot="${key_ot%%:*}"
 	ROOM_BRIDGE_CH0_ID=""
 	ROOM_BRIDGE_CH2_ID=""
+	ROOM_BRIDGE_E2EE_ID=""
 	ROOM_OTHER_ID=""
 	local line
 	while IFS= read -r line; do
 		case "${line}" in
 		"${key_ch0}"=*) ROOM_BRIDGE_CH0_ID="${line#*=}" ;;
 		"${key_ch2}"=*) ROOM_BRIDGE_CH2_ID="${line#*=}" ;;
+		"${key_e2ee}"=*) ROOM_BRIDGE_E2EE_ID="${line#*=}" ;;
 		"${key_ot}"=*) ROOM_OTHER_ID="${line#*=}" ;;
 		esac
 	done <<<"${resolved}"
@@ -204,6 +213,8 @@ resolve_bridge_rooms() {
 			"resolution output: ${resolved}" $'\n'"publish ROOM_BRIDGE_CH0_ALIAS in lab/state/scenario.env if the rig names the room differently"
 	[[ -n ${ROOM_BRIDGE_CH2_ID} ]] ||
 		SC_LOG "NOTE: #lab-bridge-ch2 unresolved - the ch2 variants will SKIP (publish ROOM_BRIDGE_CH2_ALIAS)"
+	[[ -n ${ROOM_BRIDGE_E2EE_ID} ]] ||
+		SC_LOG "NOTE: #lab-bridge-e2ee unresolved - the encrypted-room attachment variants will SKIP (publish ROOM_BRIDGE_E2EE_ALIAS)"
 	[[ -n ${ROOM_OTHER_ID} ]] ||
 		SC_LOG "NOTE: unmapped room unresolved - scenarios using it will SKIP (publish ROOM_OTHER_ALIAS)"
 }

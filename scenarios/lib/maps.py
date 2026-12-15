@@ -9,6 +9,13 @@ Reads (mode=ro, WAL-aware):
     rows-for-radio  DB PACKET_ID         -> rows keyed by meshtastic packet id
     count           DB                   -> SELECT COUNT(*) FROM message_map
     dump            DB [LIMIT]           -> recent rows (id desc)
+    plugin-data     DB PLUGIN [--wait S] [--contains SUBSTR]
+                                         -> plugin_data rows for PLUGIN
+                                           (data JSON-decoded; read-only -
+                                           the telemetry-ingestion gate;
+                                           --contains polls until a row's
+                                           raw data carries SUBSTR, so
+                                           stale rows never satisfy it)
 
 Write (used only to seed the packet-id-0 reaction target and to remove the
 seed in teardown; the seed row is created fresh per run and deleted after):
@@ -62,6 +69,48 @@ def wait_row(
         time.sleep(1.0)
 
 
+def wait_plugin_data(
+    db: str, plugin_name: str, timeout: float, contains: str | None = None
+) -> tuple[list[dict[str, Any]] | None, str]:
+    """Poll plugin_data for PLUGIN_NAME rows until a match appears.
+
+    With `contains`, a row counts only when its RAW data string carries that
+    substring - stale rows from earlier runs never satisfy the poll.
+    """
+    deadline = time.monotonic() + timeout
+    last_error = ""
+    while time.monotonic() < deadline:
+        try:
+            with contextlib.closing(connect(db, write=False)) as conn:
+                rows = [
+                    dict(row)
+                    for row in conn.execute(
+                        "SELECT meshtastic_id, data FROM plugin_data"
+                        " WHERE plugin_name = ?",
+                        (plugin_name,),
+                    )
+                ]
+            if contains is not None and not any(
+                contains in str(row.get("data") or "") for row in rows
+            ):
+                last_error = f"no plugin_data row containing {contains!r} yet"
+            else:
+                decoded = []
+                for row in rows:
+                    try:
+                        row["data"] = json.loads(row.get("data") or "null")
+                    except (TypeError, ValueError):
+                        pass
+                    decoded.append(row)
+                if decoded:
+                    return decoded, ""
+                last_error = "no plugin_data rows yet"
+        except sqlite3.Error as exc:
+            last_error = str(exc)
+        time.sleep(1.0)
+    return None, last_error
+
+
 def main() -> int:
     import argparse
 
@@ -88,6 +137,11 @@ def main() -> int:
     p = sub.add_parser("dump")
     db_arg(p)
     p.add_argument("--limit", type=int, default=10)
+    p = sub.add_parser("plugin-data")
+    db_arg(p)
+    p.add_argument("plugin")
+    p.add_argument("--wait", type=float, default=0.0)
+    p.add_argument("--contains", default=None)
     p = sub.add_parser("seed")
     p.add_argument("db")
     p.add_argument("packet_id")
@@ -138,6 +192,49 @@ def main() -> int:
         with contextlib.closing(connect(args.db, write=False)) as conn:
             row = conn.execute("SELECT COUNT(*) AS n FROM message_map").fetchone()
         print(json.dumps({"count": row["n"], "db": args.db}))
+        return 0
+
+    if args.command == "plugin-data":
+        if args.wait:
+            rows, last_error = wait_plugin_data(
+                args.db, args.plugin, args.wait, args.contains
+            )
+            if rows is None:
+                print(
+                    json.dumps(
+                        {
+                            "rows": [],
+                            "waited": True,
+                            "plugin": args.plugin,
+                            "db": args.db,
+                            "error": last_error
+                            or "timed out waiting for plugin_data row",
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+                return 1
+        else:
+            with contextlib.closing(connect(args.db, write=False)) as conn:
+                rows = [
+                    dict(row)
+                    for row in conn.execute(
+                        "SELECT meshtastic_id, data FROM plugin_data"
+                        " WHERE plugin_name = ?",
+                        (args.plugin,),
+                    )
+                ]
+            for row in rows:
+                try:
+                    row["data"] = json.loads(row.get("data") or "null")
+                except (TypeError, ValueError):
+                    pass
+        print(
+            json.dumps(
+                {"rows": rows, "plugin": args.plugin, "db": args.db},
+                ensure_ascii=False,
+            )
+        )
         return 0
 
     if args.command == "dump":
