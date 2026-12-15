@@ -109,8 +109,11 @@ Provisioned accounts/rooms/tokens come from `lab/state/runtime.json`
 
 1. **echo_observed plugin mount (needed by `blank-reply-plugin`)** — DONE in
    the committed compose: `lab/plugins/echo_observed.py` binds to
-   `/data/plugins/custom/echo_observed.py` with `ECHO_OBSERVED_PATH` env per
-   relay. Still needed from the config generator:
+   `/data/plugins/custom/echo_observed/echo_observed.py` (the loader resolves
+   `custom-plugin` names as `<custom>/<name>/` directories) with
+   `ECHO_OBSERVED_PATH` env per relay. The relay image pre-owns the plugin
+   roots; state volumes created before image fix #80 need an explicit
+   `lab/up.sh --reset` to reseed them. Still needed from the config generator:
    ```yaml
    custom-plugins:
      echo_observed:
