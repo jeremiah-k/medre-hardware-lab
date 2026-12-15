@@ -1249,10 +1249,15 @@ fi
 for entry in "${CHANNEL_ENTRIES[@]}"; do
 	# shellcheck disable=SC2086
 	read -r host prim_name prim_psk sec_idx sec_name sec_psk <<<"${entry}"
+	# Firmware 2.8.x strips position payloads (and refuses periodic position
+	# broadcasts) when the channel's position_precision is 0, the proto default.
+	# Lab channels use private PSKs, so full precision (32) is permitted.
 	configure_channel "${host}" 0 name "${prim_name}"
 	configure_channel "${host}" 0 psk "${prim_psk}"
+	configure_channel "${host}" 0 module_settings.position_precision 32
 	configure_channel "${host}" "${sec_idx}" name "${sec_name}"
 	configure_channel "${host}" "${sec_idx}" psk "${sec_psk}"
+	configure_channel "${host}" "${sec_idx}" module_settings.position_precision 32
 	echo "  ${host}: primary=${prim_name} secondary[${sec_idx}]=${sec_name}"
 done
 # Re-check readiness after channel writes (CI-lifted wait-after-config pattern)
