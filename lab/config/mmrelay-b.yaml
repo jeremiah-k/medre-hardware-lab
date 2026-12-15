@@ -17,7 +17,6 @@ matrix:
   trusted_relays: ["@relay-a:lab.test"]
   e2ee:
     enabled: true
-    store_path: "/data/matrix/store"
 
 matrix_rooms:
   - id: "#lab-alpha-ch0:lab.test"
