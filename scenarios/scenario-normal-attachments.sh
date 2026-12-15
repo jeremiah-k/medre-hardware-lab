@@ -209,6 +209,32 @@ sleep "${SETTLE_SECONDS}"
 # =============================================================================
 # Shared assertion helpers
 # =============================================================================
+# Count only a valid, successful scan response. Missing or malformed matches
+# must not be treated as evidence that plaintext was absent.
+scan_match_count() {
+	printf '%s' "$1" | tools_exec python3 -c '
+import json, sys
+matches = json.load(sys.stdin)["matches"]
+if not isinstance(matches, list) or not all(isinstance(item, dict) for item in matches):
+    raise ValueError("invalid scan result")
+print(len(matches))'
+}
+
+# Megolm ciphertext is a string; a recipient-keyed Olm object is not evidence.
+megolm_fields() {
+	printf '%s' "$1" | tools_exec python3 -c '
+import json, sys
+content = json.load(sys.stdin)["event"]["content"]
+if (content.get("algorithm") != "m.megolm.v1.aes-sha2"
+    or not isinstance(content.get("ciphertext"), str)
+    or not content["ciphertext"]
+    or not isinstance(content.get("session_id"), str)
+    or not content["session_id"]
+    or any(key in content for key in ("url", "file", "msgtype", "body"))):
+    raise ValueError("invalid Megolm content")
+print(json.dumps({"algorithm": content["algorithm"], "session_id": content["session_id"], "has_ciphertext": True}))'
+}
+
 # wait_success_reaction ROOM_ID CMD_EVENT SINCE_MS LABEL
 #   relay-a must react ✅ on the SCENARIO-AUTHORED command event (the command
 #   is a plaintext m.room.message from @alice; relay-a's reactions/events are
@@ -255,7 +281,7 @@ assert_png_attachment() {
 	((SC_STATUS == 0)) || SC_FAIL "[${label}] authenticated media download failed" "${dl}"
 	magic="$(jq_get "${dl}" first_bytes_hex | tr -d '"')"
 	size="$(jq_get "${dl}" size | tr -d '"')"
-	[[ ${magic} == 89504e47* ]] ||
+	[[ ${magic} == 89504e470d0a1a0a ]] ||
 		SC_FAIL "[${label}] downloaded media is not a PNG (magic ${magic})" "${dl}"
 	SC_PASS "[${label}] m.image attachment verified (fields + authenticated download + PNG magic)" \
 		"filename=${filename} mxc=${mxc} size=${size} magic=${magic} mimetype=image/png"
@@ -318,51 +344,25 @@ if ((SC_STATUS != 0)); then
 	SC_FAIL "[${E2EE_LABEL}] no m.room.encrypted response from relay-a within ${MATRIX_WAIT_SECONDS}s" \
 		"wait verdict: ${enc}" $'\n'"plaintext m.image scan in window: ${leaked}"
 fi
-ENC_FIELDS="$(printf '%s' "${enc}" | tools_exec python3 -c '
-import json, sys
-content = json.load(sys.stdin)["event"]["content"]
-ciphertext = content.get("ciphertext")
-if isinstance(ciphertext, dict):
-    session_id = next(iter(ciphertext), "")
-    body = ciphertext.get(session_id) or {}
-    has_ciphertext = isinstance(body, dict) and bool(body.get("ciphertext"))
-    ciphertext_type = body.get("type") if isinstance(body, dict) else None
-else:
-    session_id = content.get("session_id") or ""
-    has_ciphertext = isinstance(ciphertext, str) and bool(ciphertext)
-    ciphertext_type = None
-print(json.dumps({
-    "algorithm": content.get("algorithm"),
-    "session_id": session_id,
-    "has_ciphertext": has_ciphertext,
-    "ciphertext_type": ciphertext_type,
-    "top_level_url": "url" in content,
-    "top_level_msgtype": content.get("msgtype"),
-    "top_level_file": "file" in content,
-}, ensure_ascii=False))')"
-[[ $(jq_get "${ENC_FIELDS}" algorithm | tr -d '"') == "m.megolm.v1.aes-sha2" ]] ||
-	SC_FAIL "[${E2EE_LABEL}] response is m.room.encrypted but not megolm" "${ENC_FIELDS}"
-[[ $(jq_get "${ENC_FIELDS}" has_ciphertext) == "true" ]] ||
-	SC_FAIL "[${E2EE_LABEL}] megolm event carries no ciphertext" "${ENC_FIELDS}"
-[[ $(jq_get "${ENC_FIELDS}" session_id | tr -d '"') != "" ]] ||
-	SC_FAIL "[${E2EE_LABEL}] megolm event carries no session id" "${ENC_FIELDS}"
-[[ $(jq_get "${ENC_FIELDS}" top_level_url) == "false" && $(jq_get "${ENC_FIELDS}" top_level_msgtype) == "null" && $(jq_get "${ENC_FIELDS}" top_level_file) == "false" ]] ||
-	SC_FAIL "[${E2EE_LABEL}] megolm event leaks top-level plaintext content fields" "${ENC_FIELDS}"
+ENC_FIELDS="$(megolm_fields "${enc}")" ||
+	SC_FAIL "[${E2EE_LABEL}] malformed encrypted event" "${enc}"
 SC_PASS "[${E2EE_LABEL}] relay-a response is megolm (m.room.encrypted, no top-level plaintext fields)" \
 	"fields=${ENC_FIELDS}"
+
+# Observe the command completion before checking for a plaintext fallback.
+wait_success_reaction "${ROOM_E2EE_ID}" "${CMD_EVENT_E2EE}" "${SINCE_E2EE}" "${E2EE_LABEL}"
 
 # Negative: no plaintext attachment fallback from relay-a in the window.
 capture leaked lib_py mx_events.py scan "${ROOM_E2EE_ID}" \
 	--sender "${BOT_A_MXID}" --msgtype m.image \
 	--since-ms "${SINCE_E2EE}" --limit 100
-LEAK_COUNT="$(printf '%s' "${leaked}" | grep -c '"msgtype": "m.image"' || true)"
+((SC_STATUS == 0)) || SC_FAIL "[${E2EE_LABEL}] plaintext fallback scan failed" "${leaked}"
+LEAK_COUNT="$(scan_match_count "${leaked}")" ||
+	SC_FAIL "[${E2EE_LABEL}] invalid plaintext fallback scan result" "${leaked}"
 ((LEAK_COUNT == 0)) ||
 	SC_FAIL "[${E2EE_LABEL}] plaintext m.image fallback leaked into the encrypted room" "${leaked}"
 SC_PASS "[${E2EE_LABEL}] no plaintext m.image fallback from relay-a in the window" \
 	"scanned room=${ROOM_E2EE_ID} since=${SINCE_E2EE} matches=${LEAK_COUNT}"
-
-# ✅ reaction on the command event (m.reaction is not megolm-encrypted by nio).
-wait_success_reaction "${ROOM_E2EE_ID}" "${CMD_EVENT_E2EE}" "${SINCE_E2EE}" "${E2EE_LABEL}"
 
 # =============================================================================
 # Act 4: Mesh Beacon capture, announcement, and QR attachment
@@ -400,15 +400,17 @@ if ((SC_STATUS != 0)); then
 	SC_FAIL "[mesh-beacon] encrypted-room announcement was not megolm-delivered" \
 		"wait verdict: ${enc_beacon}"
 fi
-[[ $(jq_get "${enc_beacon}" event.content.algorithm | tr -d '"') == "m.megolm.v1.aes-sha2" ]] ||
-	SC_FAIL "[mesh-beacon] encrypted-room announcement is not megolm" "${enc_beacon}"
+BEACON_ENC_FIELDS="$(megolm_fields "${enc_beacon}")" ||
+	SC_FAIL "[mesh-beacon] encrypted-room event is not valid megolm" "${enc_beacon}"
 capture leaked_beacon lib_py mx_events.py scan "${ROOM_E2EE_ID}" \
 	--sender "${BOT_A_MXID}" --body-contains "${BEACON_NAME}" \
 	--since-ms "${BEACON_SINCE}" --limit 50
-BEACON_LEAK_COUNT="$(printf '%s' "${leaked_beacon}" | grep -c '"matches": \[\]' || true)"
-((BEACON_LEAK_COUNT == 1)) ||
+((SC_STATUS == 0)) || SC_FAIL "[mesh-beacon] plaintext announcement scan failed" "${leaked_beacon}"
+BEACON_LEAK_COUNT="$(scan_match_count "${leaked_beacon}")" ||
+	SC_FAIL "[mesh-beacon] invalid plaintext announcement scan result" "${leaked_beacon}"
+((BEACON_LEAK_COUNT == 0)) ||
 	SC_FAIL "[mesh-beacon] plaintext announcement leaked into the encrypted room" "${leaked_beacon}"
-SC_PASS "[mesh-beacon] announcement encrypted in e2ee room with no plaintext leak" \
+SC_PASS "[mesh-beacon] megolm event observed in beacon window; no matching plaintext announcement" \
 	"beacon_id=${BEACON_ID} room=${ROOM_E2EE_ID}"
 
 QR_SINCE="$(date +%s%3N)"
@@ -428,7 +430,9 @@ assert_png_attachment "${qr}" "mesh-beacon-qr" "mesh-beacon-${BEACON_ID}.png"
 # Act 5: relay-a log scan (bytes appended during the scenario window only)
 # =============================================================================
 if [[ -n ${LOG_A_OFFSET} ]]; then
-	LOG_HITS="$(tools_exec tail -c "+$((LOG_A_OFFSET + 1))" "${MEDRE_QUEUE_LOG_A}" 2>/dev/null |
+	capture log_window tools_exec tail -c "+$((LOG_A_OFFSET + 1))" "${MEDRE_QUEUE_LOG_A}"
+	((SC_STATUS == 0)) || SC_FAIL "cannot read relay-a log window" "${log_window}"
+	LOG_HITS="$(printf '%s' "${log_window}" |
 		grep -E 'Failed to decrypt|Unable to decrypt|cannot generate map|cannot generate graph' || true)"
 	[[ -z ${LOG_HITS} ]] ||
 		SC_FAIL "relay-a log shows decryption-failure/refusal lines in the scenario window" \
