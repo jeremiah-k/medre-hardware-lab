@@ -47,7 +47,7 @@ Synthetic mesh keys are generated in ignored `lab/config/meshnet.env`.
 The normal standing suite is:
 
 ```sh
-medre-lab docker test normal-fanout normal-parity normal-replies normal-reactions normal-lxmf normal-untrusted
+medre-lab docker test normal-fanout normal-parity normal-replies normal-reactions normal-lxmf normal-untrusted normal-attachments
 ```
 
 The broader scenario registry is in `lab/run-scenarios.sh` and detailed scenario

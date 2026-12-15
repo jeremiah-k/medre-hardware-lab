@@ -96,6 +96,7 @@ ALL_SCENARIOS=(
 	normal-reactions
 	normal-lxmf
 	normal-untrusted
+	normal-attachments
 )
 
 # Scenarios deliberately NOT run (policy decisions recorded with reasons).

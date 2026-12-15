@@ -94,7 +94,11 @@ if NORMAL_PROFILE:
 
 # Membership per room (admin creates and never needs inviting).
 BRIDGED_LOCALPARTS = ["relay-a", "relay-b", "relay-c", "untrusted", "alice", "bob"]
-E2EE_LOCALPARTS = ["relay-a", "relay-b", "untrusted"]
+# admin + alice join so scenarios can drive human commands (and receive the
+# bridge's responses) in the persistent encrypted stretch room; invite/join
+# are idempotent ("already in the room" tolerated), so re-provisioning never
+# disturbs the existing members.
+E2EE_LOCALPARTS = ["relay-a", "relay-b", "untrusted", "alice"]
 OTHER_LOCALPARTS = ["relay-a", "relay-b", "relay-c", "untrusted", "alice", "bob"]
 # Bridge rooms (normal profile): every bridge + the humans, NOT the parked
 # relay-c. The medre bot joins the bridge rooms only here — under the stress
