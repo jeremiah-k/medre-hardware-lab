@@ -19,6 +19,15 @@ Subcommands:
         reply_id=REPLY_ID, emoji=1} and print the transmitted packet id.
         This mirrors mmrelay's own send_text_reply packet construction, with
         the emoji flag set the way device tapbacks set it.
+    send-position HOST PORT LATITUDE LONGITUDE [--precision-bits N] [--channel N]
+        Send a POSITION_APP packet (Position latitude_i/longitude_i in
+        deg*1e7 + precision_bits) so the mesh's node DB gains a real node
+        location (the map plugin's input). Prints the transmitted packet id.
+    send-telemetry HOST PORT BATTERY_LEVEL [--voltage V] [--air-util-tx V]
+        [--channel N]
+        Send a TELEMETRY_APP packet (Telemetry time + device_metrics
+        battery_level/voltage/air_util_tx) so mmrelay's telemetry plugin
+        records real graph rows. Prints the transmitted packet id.
     listen HOST PORT --timeout S [--expect-text X] [--expect-reply-id P]
         Sniff the node's fromRadio stream (PEER nodes only: never attach a
         second client to a relay-connected node). Print the first matching
@@ -129,6 +138,79 @@ def send_reaction(interface, key: str, reply_id: int, channel: int | None) -> di
 
     sent = interface._sendPacket(mesh_packet, destinationId=BROADCAST_ADDR)
     return {"packet_id": getattr(sent, "id", mesh_packet.id)}
+
+
+def _send_app_packet(interface, portnum, payload_msg, channel: int | None) -> dict:
+    """Wrap one protobuf payload in Data{portnum} + MeshPacket and send it."""
+    from meshtastic import mesh_pb2
+
+    data_msg = mesh_pb2.Data()
+    data_msg.portnum = portnum
+    data_msg.payload = payload_msg.SerializeToString()
+
+    mesh_packet = mesh_pb2.MeshPacket()
+    mesh_packet.channel = int(channel) if channel is not None else 0
+    mesh_packet.decoded.CopyFrom(data_msg)
+    mesh_packet.id = interface._generatePacketId()
+
+    sent = interface._sendPacket(mesh_packet, destinationId=BROADCAST_ADDR)
+    return {"packet_id": getattr(sent, "id", mesh_packet.id)}
+
+
+def send_position(
+    interface,
+    latitude: float,
+    longitude: float,
+    precision_bits: int,
+    channel: int | None,
+) -> dict:
+    """Send a POSITION_APP packet (Position latitude_i/longitude_i/precision_bits)."""
+    from meshtastic import mesh_pb2, portnums_pb2
+
+    position = mesh_pb2.Position()
+    position.latitude_i = int(round(float(latitude) * 1e7))
+    position.longitude_i = int(round(float(longitude) * 1e7))
+    position.precision_bits = int(precision_bits)
+    sent = _send_app_packet(
+        interface, portnums_pb2.PortNum.POSITION_APP, position, channel
+    )
+    return {
+        "packet_id": sent["packet_id"],
+        "position": {
+            "latitude": float(latitude),
+            "longitude": float(longitude),
+            "precision_bits": int(precision_bits),
+        },
+    }
+
+
+def send_telemetry(
+    interface,
+    battery_level: int,
+    voltage: float,
+    air_util_tx: float,
+    channel: int | None,
+) -> dict:
+    """Send a TELEMETRY_APP packet (Telemetry time + device_metrics)."""
+    from meshtastic import portnums_pb2, telemetry_pb2
+
+    telemetry = telemetry_pb2.Telemetry()
+    telemetry.time = int(time.time())
+    telemetry.device_metrics.battery_level = int(battery_level)
+    telemetry.device_metrics.voltage = float(voltage)
+    telemetry.device_metrics.air_util_tx = float(air_util_tx)
+    sent = _send_app_packet(
+        interface, portnums_pb2.PortNum.TELEMETRY_APP, telemetry, channel
+    )
+    return {
+        "packet_id": sent["packet_id"],
+        "telemetry": {
+            "time": telemetry.time,
+            "battery_level": int(battery_level),
+            "voltage": float(voltage),
+            "air_util_tx": float(air_util_tx),
+        },
+    }
 
 
 def _decoded(packet: dict) -> dict:
@@ -252,6 +334,20 @@ def main() -> int:
     p.add_argument("key")
     p.add_argument("reply_id", type=int)
     p.add_argument("--channel", type=int, default=None)
+    p = sub.add_parser("send-position")
+    p.add_argument("host")
+    p.add_argument("port", type=int)
+    p.add_argument("latitude", type=float)
+    p.add_argument("longitude", type=float)
+    p.add_argument("--precision-bits", type=int, default=32)
+    p.add_argument("--channel", type=int, default=None)
+    p = sub.add_parser("send-telemetry")
+    p.add_argument("host")
+    p.add_argument("port", type=int)
+    p.add_argument("battery_level", type=int)
+    p.add_argument("--voltage", type=float, default=4.1)
+    p.add_argument("--air-util-tx", type=float, default=0.12)
+    p.add_argument("--channel", type=int, default=None)
     p = sub.add_parser("listen")
     p.add_argument("host")
     p.add_argument("port", type=int)
@@ -304,6 +400,32 @@ def main() -> int:
             print(
                 json.dumps(
                     send_reaction(interface, args.key, args.reply_id, args.channel)
+                )
+            )
+            return 0
+        if args.command == "send-position":
+            print(
+                json.dumps(
+                    send_position(
+                        interface,
+                        args.latitude,
+                        args.longitude,
+                        args.precision_bits,
+                        args.channel,
+                    )
+                )
+            )
+            return 0
+        if args.command == "send-telemetry":
+            print(
+                json.dumps(
+                    send_telemetry(
+                        interface,
+                        args.battery_level,
+                        args.voltage,
+                        args.air_util_tx,
+                        args.channel,
+                    )
                 )
             )
             return 0

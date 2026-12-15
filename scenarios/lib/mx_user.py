@@ -10,7 +10,12 @@ Subcommands:
     send LOCALPART ROOM_ID BODY [--emote]  send m.text (or m.emote)
     reply LOCALPART ROOM_ID TARGET BODY   send with m.in_reply_to relation
     react LOCALPART ROOM_ID TARGET KEY    send an m.annotation reaction
-Prints JSON {event_id, sender, kind} on success.
+    media-download LOCALPART MXC_URI      GET mxc:// via the AUTHENTICATED
+                                          client media API
+                                          (/_matrix/client/v1/media/download)
+Prints JSON {event_id, sender, kind} on success; media-download prints
+JSON {ok, status, size, content_type, first_bytes_hex} (exit 1 on a failed
+download).
 """
 
 from __future__ import annotations
@@ -116,6 +121,43 @@ def send_reaction(token: str, room_id: str, target: str, key: str) -> dict:
     return {"event_id": event_id, "kind": "reaction"}
 
 
+def download_media(token: str, mxc_uri: str) -> dict:
+    """Download media via the authenticated client media API.
+
+    Uses /_matrix/client/v1/media/download (Bearer token required; the
+    unauthenticated legacy /_matrix/media endpoint is NOT used). Prints the
+    download's verdict; the bytes themselves are not forwarded - the scenario
+    asserts on the leading magic bytes.
+    """
+    parts = urllib.parse.urlsplit(mxc_uri)
+    server = parts.netloc
+    media_id = parts.path.lstrip("/")
+    if parts.scheme != "mxc" or not server or not media_id or "/" in media_id:
+        raise SystemExit(f"not a single-server mxc:// URI: {mxc_uri!r}")
+    quoted = (
+        urllib.parse.quote(server, safe="")
+        + "/"
+        + urllib.parse.quote(media_id, safe="")
+    )
+    response = matrix_request(
+        "GET", f"/_matrix/client/v1/media/download/{quoted}", token, timeout=60
+    )
+    if response.status_code >= 400:
+        return {
+            "ok": False,
+            "status": response.status_code,
+            "error": response.text[:300],
+        }
+    body = response.content
+    return {
+        "ok": True,
+        "status": response.status_code,
+        "size": len(body),
+        "content_type": response.headers.get("Content-Type", ""),
+        "first_bytes_hex": body[:8].hex(),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -137,6 +179,9 @@ def main() -> int:
     p.add_argument("room_id")
     p.add_argument("target")
     p.add_argument("key")
+    p = sub.add_parser("media-download")
+    p.add_argument("localpart")
+    p.add_argument("mxc_uri")
 
     args = parser.parse_args()
     if args.command == "token":
@@ -168,6 +213,10 @@ def main() -> int:
             )
         )
         return 0
+    if args.command == "media-download":
+        verdict = download_media(token, args.mxc_uri)
+        print(json.dumps(verdict, ensure_ascii=False))
+        return 0 if verdict.get("ok") else 1
     return 2
 
 
