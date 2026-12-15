@@ -38,6 +38,8 @@ plugins:
     active: true
   telemetry:
     active: true
+  mesh_beacon:
+    active: true
 
 custom-plugins:
   echo_observed:
