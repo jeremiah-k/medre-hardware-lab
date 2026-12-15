@@ -2,8 +2,8 @@
 
 Use this lane to qualify the Session adapter prototype's SDK-free
 behavior against a released MEDRE core. The Session adapter is a
-text-only prototype for allowlisted one-to-one peers and is still under
-review; the lab treats it as a prototype qualification, not a release
+text-only prototype for allowlisted peers and configured signed Communities
+and is still under review; the lab treats it as a prototype qualification, not a release
 qualification: the lane records no release metadata and the adapter is
 not registered in core by the lab.
 
@@ -41,7 +41,7 @@ lab/session/qualify.sh --evidence-dir "$CAMPAIGN/sdkfree-1"
 
 Pass `--checkout DIR` to qualify a checkout at another path and
 `--medre-version X.Y.Z` to select the released core the prototype must
-work against; the default is the version this lab round tracked. Use a
+work against; the default is released core 0.3.9. Use a
 fresh evidence directory per run; the runner refuses an existing one.
 
 ## Read the result
@@ -56,8 +56,10 @@ runner digests, and the per-check facts:
 - `pinned_checkout` — the checkout matched the lock's pin with a clean
   tree (no modified, untracked, or ignored Python files) before the
   suite and again before the verdict.
-- `sdk_free_environment` — the campaign environment imports no
-  session-python.
+- `sdk_free_environment` — the campaign environment has no
+  importable session-python before and after the suite.
+- `released_core_version` — the installed MEDRE distribution matches the
+  requested release.
 - `wheel_provenance` — the installed distribution hashes to the built
   wheel.
 - `offline_test_suite` — the `-m "not sdk"` selection passed from the
