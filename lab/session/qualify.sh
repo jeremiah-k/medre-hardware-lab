@@ -12,6 +12,7 @@ medre_version="0.3.9"
 checkout="$root/sources/medre-adapter-session"
 if (($# == 0)) || [[ $1 == --help || $1 == -h ]]; then
 	echo "Usage: $0 --evidence-dir DIR [--checkout DIR] [--medre-version X.Y.Z]"
+	echo "The SDK lane is a separate entry point: qualify-sdk.sh (docs/session-qualification.md)"
 	exit 0
 fi
 
