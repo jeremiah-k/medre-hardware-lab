@@ -2,6 +2,10 @@
 set -euo pipefail
 umask 077
 
+# The campaign must exercise the installed wheel and the declared pytest
+# selection, not imports, plugins or extra arguments from the caller's shell.
+unset PYTHONPATH PYTHONHOME PYTEST_ADDOPTS PYTEST_PLUGINS PYTEST_DISABLE_PLUGIN_AUTOLOAD
+
 # The Session prototype lane: qualify the pinned checkout's SDK-free test
 # suite offline. No Docker, no SDK, no Session network — the adapter's
 # scripted fake swarm stands in for the peers (docs/session-qualification.md).
@@ -12,6 +16,7 @@ medre_version="0.3.9"
 checkout="$root/sources/medre-adapter-session"
 if (($# == 0)) || [[ $1 == --help || $1 == -h ]]; then
 	echo "Usage: $0 --evidence-dir DIR [--checkout DIR] [--medre-version X.Y.Z]"
+	echo "The SDK lane is a separate entry point: qualify-sdk.sh (docs/session-qualification.md)"
 	exit 0
 fi
 
@@ -77,9 +82,8 @@ adapter_ref="$("$python" "$root/lab/session/session_support.py" verify-checkout 
 "$python" -m venv "$evidence/venv"
 campaign_python="$evidence/venv/bin/python"
 "$campaign_python" -m pip install --quiet "medre==$medre_version"
-mapfile -t test_deps < <(
-	"$campaign_python" "$root/lab/session/session_support.py" test-deps "$checkout"
-)
+test_requirements="$("$campaign_python" "$root/lab/session/session_support.py" test-deps "$checkout")"
+mapfile -t test_deps <<<"$test_requirements"
 "$campaign_python" -m pip install --quiet "${test_deps[@]}"
 mkdir "$evidence/dist"
 "$campaign_python" -m pip wheel --no-deps --quiet --wheel-dir "$evidence/dist" \
@@ -102,7 +106,12 @@ set +e
 	cd "$checkout"
 	"$campaign_python" -m pytest "${sdk_free_args[@]}"
 ) 2>&1 | tee "$evidence/qualification.log"
-suite_status="${PIPESTATUS[0]}"
+pipeline_status=("${PIPESTATUS[@]}")
+suite_status="${pipeline_status[0]}"
+if [ "${pipeline_status[1]}" -ne 0 ]; then
+	echo "Qualification log capture failed; refusing a passing verdict" >&2
+	suite_status=1
+fi
 set -e
 
 # The verdict may claim a pinned checkout only while the tree the suite
