@@ -8,7 +8,7 @@ umask 077
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 python="${MEDRE_SESSION_QUALIFICATION_PYTHON:-python3}"
-medre_version="0.3.4"
+medre_version="0.3.9"
 checkout="$root/sources/medre-adapter-session"
 if (($# == 0)) || [[ $1 == --help || $1 == -h ]]; then
 	echo "Usage: $0 --evidence-dir DIR [--checkout DIR] [--medre-version X.Y.Z]"

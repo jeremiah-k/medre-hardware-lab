@@ -34,6 +34,7 @@ RUNNER_FILES = ("qualify.sh", "session_support.py")
 LANE_CHECKS = (
     "pinned_checkout",
     "sdk_free_environment",
+    "released_core_version",
     "wheel_provenance",
     "offline_test_suite",
 )
@@ -169,7 +170,13 @@ def write_verdict(
     checks = dict.fromkeys(LANE_CHECKS, False)
     if checkout_pinned:
         checks["pinned_checkout"] = True
-    checks["sdk_free_environment"] = True
+    # The environment was checked before pytest, but a final verdict must
+    # not bless a changed interpreter or installed distribution.
+    checks["sdk_free_environment"] = find_spec(SDK_MODULE) is None
+    packages = installed_versions(
+        ("medre", SOURCE_KEY, "pytest", "pytest-asyncio", "pytest-timeout")
+    )
+    checks["released_core_version"] = packages["medre"] == medre_version
     digest = wheel_digest(wheel)
     checks["wheel_provenance"] = installed_wheel_matches(digest)
     checks["offline_test_suite"] = status == 0
@@ -183,9 +190,7 @@ def write_verdict(
         "adapter_ref": adapter_ref,
         "medre_version": medre_version,
         "pytest_args": list(SDK_FREE_PYTEST_ARGS),
-        "packages": installed_versions(
-            ("medre", SOURCE_KEY, "pytest", "pytest-asyncio", "pytest-timeout")
-        ),
+        "packages": packages,
         "wheel_sha256": digest,
         "runner_sha256": runner_digests(Path(__file__).parent),
         "checks": checks,
