@@ -42,16 +42,23 @@
 #        * a ✅ m.reaction on the COMMAND event (authored by alice, plaintext
 #          - clearly distinguished from relay-a's own events by sender+type).
 #   3. Encrypted leg (#lab-bridge-e2ee:lab.test, human @alice):
-#      `@relay-a:lab.test !batteryLevel` must yield an m.room.encrypted event
-#      from relay-a carrying megolm fields (algorithm m.megolm.v1.aes-sha2,
-#      ciphertext + session_id, NO top-level url/msgtype), with NO plaintext
-#      fallback (no m.image/msgtype-m.image event from relay-a in the window)
-#      and no decryption-failure/refusal lines appended to relay-a's log.
-#      The ✅ reaction on the command event is plaintext m.reaction
-#      (matrix-nio does not megolm-encrypt reactions).
+#      `@relay-a:lab.test !batteryLevel` must complete with a ✅ reaction on
+#      the command event (plaintext m.reaction - matrix-nio does not
+#      megolm-encrypt reactions), and an encrypted event from relay-a must be
+#      observed in the command window carrying megolm fields (algorithm
+#      m.megolm.v1.aes-sha2, ciphertext + session_id, NO top-level
+#      url/msgtype). The megolm ciphertext is NOT claimed to be the command's
+#      response: attributing it requires recipient decryption, which stays
+#      excluded, so that observation is window-scoped. NO plaintext fallback
+#      (no msgtype-m.image event from relay-a in the window) and no
+#      decryption-failure/refusal lines appended to relay-a's log.
 #   4. Mesh Beacon leg: a-peer injects a MESH_BEACON_APP channel offer on
 #      MeshA. relay-a captures it, announces it in the plaintext bridge room
-#      (and encrypted in the e2ee room), and `!beacons qr <id>` delivers a
+#      (the per-run beacon identity in the body pins THAT announcement) and
+#      an encrypted event from relay-a is observed in the beacon window
+#      (megolm shape only: the encrypted payload is not attributable to the
+#      announcement without decryption, so the leg claims window-scoped
+#      observation, not payload identity). `!beacons qr <id>` delivers a
 #      mesh-beacon-<id>.png m.image attachment with the full PNG contract.
 #
 # Verdict policy: every leg runs; a leg failure FAILs the scenario with the
@@ -360,6 +367,13 @@ run_plaintext_leg "voltage" "!voltage" "graph.png"
 
 # =============================================================================
 # Act 3: encrypted leg in #lab-bridge-e2ee (megolm delivery, no fallback)
+#
+# The megolm ciphertext cannot be attributed to the command without
+# recipient decryption (excluded guarantee), so the leg's claims are split:
+# completion of THIS command is proven by the ✅ reaction keyed on the
+# command event id; the encrypted channel is proven by observing a megolm
+# event from relay-a in the command window. The scenario never claims the
+# observed ciphertext IS the command's response.
 # =============================================================================
 E2EE_LABEL="e2ee"
 E2EE_COMMAND="!batteryLevel"
@@ -371,7 +385,11 @@ capture out lib_py mx_user.py send "${HUMAN_ALICE_LOCALPART}" "${ROOM_E2EE_ID}" 
 		"${out}"
 CMD_EVENT_E2EE="$(jq_get "${out}" event_id | tr -d '"')"
 SC_PASS "[${E2EE_LABEL}] scenario-authored plaintext command sent into the encrypted room" \
-	"event=${CMD_EVENT_E2EE} body=${BOT_A_MXID} ${E2EE_COMMAND} room=${ROOM_E2EE_ID} sender=@${HUMAN_ALICE_LOCALPART} (plaintext m.room.message - distinct from relay-a's megolm response)"
+	"event=${CMD_EVENT_E2EE} body=${BOT_A_MXID} ${E2EE_COMMAND} room=${ROOM_E2EE_ID} sender=@${HUMAN_ALICE_LOCALPART} (plaintext m.room.message - distinct from relay-a's megolm events)"
+
+# Completion evidence first: the reaction is keyed on the command event id,
+# so only a genuine reaction to THIS command can satisfy it.
+wait_success_reaction "${ROOM_E2EE_ID}" "${CMD_EVENT_E2EE}" "${SINCE_E2EE}" "${E2EE_LABEL}"
 
 capture enc lib_py mx_events.py wait "${ROOM_E2EE_ID}" \
 	--sender "${BOT_A_MXID}" --event-type m.room.encrypted \
@@ -380,16 +398,13 @@ if ((SC_STATUS != 0)); then
 	capture leaked lib_py mx_events.py scan "${ROOM_E2EE_ID}" \
 		--sender "${BOT_A_MXID}" --msgtype m.image \
 		--since-ms "${SINCE_E2EE}" --limit 100
-	SC_FAIL "[${E2EE_LABEL}] no m.room.encrypted response from relay-a within ${MATRIX_WAIT_SECONDS}s" \
+	SC_FAIL "[${E2EE_LABEL}] no encrypted event from relay-a observed in the command window within ${MATRIX_WAIT_SECONDS}s" \
 		"wait verdict: ${enc}" $'\n'"plaintext m.image scan in window: ${leaked}"
 fi
 ENC_FIELDS="$(megolm_fields "${enc}")" ||
 	SC_FAIL "[${E2EE_LABEL}] malformed encrypted event" "${enc}"
-SC_PASS "[${E2EE_LABEL}] relay-a response is megolm (m.room.encrypted, no top-level plaintext fields)" \
-	"fields=${ENC_FIELDS}"
-
-# Observe the command completion before checking for a plaintext fallback.
-wait_success_reaction "${ROOM_E2EE_ID}" "${CMD_EVENT_E2EE}" "${SINCE_E2EE}" "${E2EE_LABEL}"
+SC_PASS "[${E2EE_LABEL}] encrypted relay-a event observed in the command window is megolm (window-scoped observation; the ciphertext is not attributable to the command without recipient decryption)" \
+	"fields=${ENC_FIELDS} command_event=${CMD_EVENT_E2EE} room=${ROOM_E2EE_ID}"
 
 # Negative: no plaintext attachment fallback from relay-a in the window.
 capture leaked lib_py mx_events.py scan "${ROOM_E2EE_ID}" \
@@ -436,7 +451,7 @@ capture enc_beacon lib_py mx_events.py wait "${ROOM_E2EE_ID}" \
 	--sender "${BOT_A_MXID}" --event-type m.room.encrypted \
 	--since-ms "${BEACON_SINCE}" --timeout "${MATRIX_WAIT_SECONDS}"
 if ((SC_STATUS != 0)); then
-	SC_FAIL "[mesh-beacon] encrypted-room announcement was not megolm-delivered" \
+	SC_FAIL "[mesh-beacon] no encrypted event from relay-a observed in the beacon window" \
 		"wait verdict: ${enc_beacon}"
 fi
 BEACON_ENC_FIELDS="$(megolm_fields "${enc_beacon}")" ||
@@ -449,8 +464,8 @@ BEACON_LEAK_COUNT="$(scan_match_count "${leaked_beacon}")" ||
 	SC_FAIL "[mesh-beacon] invalid plaintext announcement scan result" "${leaked_beacon}"
 ((BEACON_LEAK_COUNT == 0)) ||
 	SC_FAIL "[mesh-beacon] plaintext announcement leaked into the encrypted room" "${leaked_beacon}"
-SC_PASS "[mesh-beacon] megolm event observed in beacon window; no matching plaintext announcement" \
-	"beacon_id=${BEACON_ID} room=${ROOM_E2EE_ID}"
+SC_PASS "[mesh-beacon] megolm event observed in beacon window; no matching plaintext announcement (window-scoped: the encrypted payload is not attributable to the announcement without decryption)" \
+	"beacon_id=${BEACON_ID} fields=${BEACON_ENC_FIELDS} room=${ROOM_E2EE_ID}"
 
 QR_SINCE="$(date +%s%3N)"
 capture out lib_py mx_user.py send "${HUMAN_ALICE_LOCALPART}" "${ROOM_ID}" \
