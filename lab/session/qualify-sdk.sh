@@ -2,6 +2,10 @@
 set -euo pipefail
 umask 077
 
+# The campaign must exercise the installed wheel and the declared pytest
+# selection, not imports, plugins or extra arguments from the caller's shell.
+unset PYTHONPATH PYTHONHOME PYTEST_ADDOPTS PYTEST_PLUGINS PYTEST_DISABLE_PLUGIN_AUTOLOAD
+
 # The Session SDK lane: qualify the pinned checkout's SDK-gated test suite
 # with the real session-python client the pinned checkout declares. Still
 # no Docker and no Session network — the SDK selection runs offline against
@@ -82,9 +86,8 @@ trap 'rm -rf -- "$campaign_dir"' EXIT
 campaign_python="$campaign_dir/venv/bin/python"
 "$campaign_python" -m pip install --quiet "medre==$medre_version"
 "$campaign_python" -m pip install --quiet "$sdk_requirement"
-mapfile -t test_deps < <(
-	"$campaign_python" "$root/lab/session/session_support.py" test-deps "$checkout"
-)
+test_requirements="$("$campaign_python" "$root/lab/session/session_support.py" test-deps "$checkout")"
+mapfile -t test_deps <<<"$test_requirements"
 "$campaign_python" -m pip install --quiet "${test_deps[@]}"
 mkdir "$evidence/dist"
 "$campaign_python" -m pip wheel --no-deps --quiet --wheel-dir "$evidence/dist" \

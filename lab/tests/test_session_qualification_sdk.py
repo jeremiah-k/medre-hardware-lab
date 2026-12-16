@@ -81,7 +81,7 @@ def test_sdk_runner_gates_the_sdk_before_the_suite(runner_script):
     """A missing or off-version SDK is a different evidence class: the
     runner refuses it before pytest, and the verdict rechecks it again."""
     assert "assert-sdk" in runner_script
-    assert runner_script.index("assert-sdk") < runner_script.index("pytest")
+    assert runner_script.index("assert-sdk") < runner_script.index("-m pytest")
 
 
 def test_sdk_runner_selects_the_adapter_s_sdk_suite(runner_script):
@@ -377,3 +377,53 @@ def test_pipeline_outcome_requires_log_capture(runner, suite, log, expected):
     )
     result = subprocess.run(["bash", "-c", script], capture_output=True, timeout=5)
     assert result.returncode == expected
+
+
+@pytest.mark.parametrize("runner", ["qualify.sh", "qualify-sdk.sh"])
+def test_campaign_does_not_inherit_python_or_pytest_overrides(runner):
+    import os
+
+    text = (SESSION_DIR / runner).read_text(encoding="utf-8")
+    line = next(
+        line for line in text.splitlines() if line.startswith("unset PYTHONPATH")
+    )
+    variables = (
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "PYTEST_ADDOPTS",
+        "PYTEST_PLUGINS",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
+    )
+    env = {**os.environ, **dict.fromkeys(variables, "caller-override")}
+    result = subprocess.run(
+        ["bash", "-c", line + "\nenv"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode == 0
+    assert not any(f"{name}=" in result.stdout for name in variables)
+    assert text.index(line) < text.index(" -m venv ")
+
+
+@pytest.mark.parametrize("runner", ["qualify.sh", "qualify-sdk.sh"])
+def test_campaign_propagates_dependency_reader_failure(runner):
+    text = (SESSION_DIR / runner).read_text(encoding="utf-8")
+    start = text.index('test_requirements="$(')
+    end = text.index("mapfile -t test_deps", start)
+    snippet = text[start:end]
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            "set -euo pipefail\ncampaign_python=false\nroot=.\ncheckout=.\n"
+            + snippet
+            + "\necho continued",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode != 0
+    assert "continued" not in result.stdout

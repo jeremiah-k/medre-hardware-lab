@@ -42,7 +42,10 @@ lab/session/qualify.sh --evidence-dir "$CAMPAIGN/sdkfree-1"
 Pass `--checkout DIR` to qualify a checkout at another path and
 `--medre-version X.Y.Z` to select the released core the prototype must
 work against; the default is released core 0.3.9. Use a fresh evidence
-directory per run; the runner refuses an existing one.
+directory per run; the runner refuses an existing one. The runners clear inherited
+Python import-path and pytest selection/plugin overrides before creating the
+campaign, so those shell settings cannot silently substitute source code or
+change the selected suite. Dependency metadata read failures stop setup.
 
 ## Read the result
 
