@@ -3,14 +3,15 @@
 # Scenario: normal-attachments
 #
 # THE ATTACHMENT/PLUGIN DELIVERY PROOF on the normal topology: against the
-# LIVE MMRelay core plugins (map + telemetry + mesh_beacon), end to end
+# LIVE MMRelay core plugins (map + telemetry + nodes + mesh_beacon), end to end
 # through real MMRelay/Matrix/meshtasticd, in the plaintext bridge room AND the
 # persistent encrypted stretch room.
 #
 # Rig contract exercised here (lab/up.sh --normal, generated configs):
 #   * relay-a (generated mmrelay-a.yaml) maps #lab-bridge (ch0),
 #     #lab-bridge-ch2 (ch2) and #lab-bridge-e2ee:lab.test (channel 0), and
-#     activates core plugins `map` + `telemetry` + `mesh_beacon`.
+#     activates core plugins `map` + `telemetry` + `nodes` + `mesh_beacon`
+#     (`nodes` feeds the Act 1 position-ingestion observation).
 #   * relay-b maps ONLY the two plaintext bridge rooms: mapping the e2ee room
 #     on both relays would duplicate the radio-origin fanout (the
 #     normal-fanout/parity exactly-once contract breaks), so relay-a-only
@@ -20,11 +21,16 @@
 #   0. Gates: normal rig + generated-config plugin activation + e2ee room
 #      mapping (SKIP when the rig feature is absent; FAIL when relay-b ALSO
 #      maps the e2ee room - a broken contract that poisons fanout evidence).
-#   1. Seed: a-peer injects a POSITION_APP packet (real lat/lon, precision
-#      bits) and a TELEMETRY_APP packet (time + battery/voltage/air_util_tx)
-#      so `!map` has a real node location and the telemetry graph has real
-#      rows. Telemetry ingestion is proven by polling relay-a's plugin_data
-#      table (telemetry rows) before any command.
+#   1. Seed: a-peer injects a POSITION_APP packet (per-run lat/lon derived
+#      from the epoch, full precision so firmware position-precision
+#      truncation cannot collapse the marker) and a TELEMETRY_APP packet
+#      (time + battery/voltage/air_util_tx) so `!map` has a real node
+#      location and the telemetry graph has real rows. Position ingestion is
+#      proven before the command legs by relaying `!nodes` - the core plugin
+#      reading the SAME meshtastic_client.nodes dict as `!map` - and
+#      requiring this run's exact coordinate pair in the response; telemetry
+#      ingestion is proven by polling relay-a's plugin_data table keyed on
+#      the seed's unique timestamp.
 #   2. Plaintext legs (#lab-bridge, human @alice): `@relay-a:lab.test !map`
 #      and `@relay-a:lab.test !voltage` (core plugins default
 #      require_bot_mention). Each must yield, within the bounded window:
@@ -109,14 +115,14 @@ mapped_channel() {
 }
 
 E2EE_ALIAS="${ROOM_BRIDGE_E2EE_ALIAS:-#lab-bridge-e2ee:lab.test}"
-for plugin in map telemetry mesh_beacon; do
+for plugin in map telemetry nodes mesh_beacon; do
 	if ! plugin_active "${GEN_A}" "${plugin}"; then
 		SC_SKIP "generated relay-a config does not activate the core ${plugin} plugin" \
 			"checked: plugins.${plugin}.active in ${GEN_A}" $'\n'"REQUIREMENT FOR THE RIG: rerun lab/up.sh --normal so the generated mmrelay configs carry plugins.${plugin}: active: true (lab/config/mmrelay-a.yaml contract)"
 	fi
 done
-SC_PASS "generated relay-a config activates core map + telemetry + mesh_beacon plugins" \
-	"plugins.map.active=true plugins.telemetry.active=true plugins.mesh_beacon.active=true in ${GEN_A}"
+SC_PASS "generated relay-a config activates core map + telemetry + nodes + mesh_beacon plugins" \
+	"plugins.map.active=true plugins.telemetry.active=true plugins.nodes.active=true plugins.mesh_beacon.active=true in ${GEN_A}"
 
 E2EE_CHANNEL_A="$(mapped_channel "${GEN_A}" "${E2EE_ALIAS}")"
 if [[ -z ${E2EE_CHANNEL_A} ]]; then
@@ -164,9 +170,22 @@ LOG_A_OFFSET="$(tools_exec wc -c "${MEDRE_QUEUE_LOG_A}" 2>/dev/null | awk '{prin
 # =============================================================================
 # Act 1: seed a real node location + real telemetry rows from the a-peer
 # =============================================================================
-SEED_LAT="52.2341"
-SEED_LON="5.9877"
-SEED_PRECISION_BITS=19
+# Per-run seed position: the map plugin renders from the meshtastic client's
+# in-memory node DB, where a location retained from an earlier run (or from
+# the node's persisted node DB replayed on client reconnect) would let !map
+# succeed even if this run's position packet is lost. The seed coordinates
+# are epoch-derived micro-degree offsets, so every run's location differs
+# from every earlier run's. The marker strings are the meshtastic client's
+# OWN float rendering of the transmitted micro-degrees (latitude_i * 1e-7,
+# the exact expression the client stores), so the rendered response always
+# matches the marker; the offset domains are coprime, making the pair unique
+# per epoch second.
+RUN_TICK="$(date +%s)"
+# shellcheck disable=SC2016 # Child-language expression, not a host-shell read.
+SEED_SPECS="$(python3 -c 'import sys; t = int(sys.argv[1]); lat_i = 520000000 + 1 + t % 99999; lon_i = 50000000 + 1 + (t // 99999) % 99997; print(str(lat_i * 1e-7), str(lon_i * 1e-7))' "${RUN_TICK}")"
+SEED_LAT="${SEED_SPECS%% *}"
+SEED_LON="${SEED_SPECS#* }"
+SEED_PRECISION_BITS=32
 SEED_BATTERY=84
 SEED_VOLTAGE="4.08"
 SEED_AIRTX="0.11"
@@ -202,9 +221,29 @@ SEED_NODE_ID="$(jq_get "${out}" rows.0.meshtastic_id | tr -d '"')"
 SC_PASS "telemetry seed ingested by relay-a (plugin_data row with the seed values)" \
 	"db=${MAP_DB_A} node=${SEED_NODE_ID} expected_battery=${SEED_BATTERY} telemetry_time=${SEED_TELEMETRY_TIME}"
 
-# The position rides the same radio path; give the node DB a settle moment
-# so !map sees the seeded location.
-sleep "${SETTLE_SECONDS}"
+# Position-ingestion observation: the core nodes plugin reads the SAME
+# meshtastic_client.nodes dict as the map plugin, and its response must
+# render this run's exact coordinate pair (degree sign pins the rendered
+# value, so a stale neighboring float rendering cannot match) before any
+# command leg runs. A retained earlier-run location fails closed here.
+NODES_SINCE="$(date +%s%3N)"
+capture out lib_py mx_user.py send "${HUMAN_ALICE_LOCALPART}" "${ROOM_ID}" \
+	"${BOT_A_MXID} !nodes node_id ${SEED_NODE_ID} fields latitude,longitude"
+((SC_STATUS == 0)) || SC_FAIL "node DB position observation send failed" "${out}"
+capture out lib_py mx_events.py wait "${ROOM_ID}" \
+	--sender "${BOT_A_MXID}" --event-type m.room.message \
+	--body-contains "${SEED_LAT}°" --since-ms "${NODES_SINCE}" \
+	--timeout "${MATRIX_WAIT_SECONDS}"
+if ((SC_STATUS != 0)); then
+	SC_FAIL "relay-a's node DB does not carry this run's seeded position within ${MATRIX_WAIT_SECONDS}s (retained locations cannot satisfy the per-run coordinates)" \
+		"wait verdict: ${out}" $'\n'"expected latitude=${SEED_LAT} longitude=${SEED_LON} node=${SEED_NODE_ID}"
+fi
+NODES_BODY="$(printf '%s' "${out}" | tools_exec python3 -c 'import json,sys; print(json.load(sys.stdin)["event"]["content"].get("body",""))')"
+[[ ${NODES_BODY} == *"${SEED_LAT}°"* && ${NODES_BODY} == *"${SEED_LON}°"* ]] ||
+	SC_FAIL "node DB response does not render this run's seeded coordinate pair" \
+		"expected latitude=${SEED_LAT} longitude=${SEED_LON} node=${SEED_NODE_ID}" $'\n'"nodes response: ${NODES_BODY}"
+SC_PASS "position seed ingested by relay-a (node DB renders this run's location)" \
+	"latitude=${SEED_LAT} longitude=${SEED_LON} precision_bits=${SEED_PRECISION_BITS} node=${SEED_NODE_ID}"
 
 # =============================================================================
 # Shared assertion helpers
