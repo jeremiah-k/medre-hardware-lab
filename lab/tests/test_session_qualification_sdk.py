@@ -89,7 +89,8 @@ def test_sdk_runner_selects_the_adapter_s_sdk_suite(runner_script):
     assert "write-sdk-verdict" in runner_script
     # The suite status survives the tee into the evidence log, and a failed
     # suite still fails the script after the verdict is recorded.
-    assert '"${PIPESTATUS[0]}"' in runner_script
+    assert 'pipeline_status=("${PIPESTATUS[@]}")' in runner_script
+    assert '"${pipeline_status[1]}" -ne 0' in runner_script
     assert '[ "$suite_status" -eq 0 ]' in runner_script
 
 
@@ -344,3 +345,35 @@ def test_sdk_documentation_describes_the_lane():
     # keys, and no release metadata.
     assert "no Session network" in guide
     assert "no real keys" in guide
+
+
+@pytest.mark.parametrize(
+    "payload",
+    ["not JSON", "[]", '{"archive_info": null}', '{"archive_info": {"hashes": []}}'],
+)
+def test_malformed_wheel_metadata_is_not_provenance(monkeypatch, payload):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        session_support,
+        "distribution",
+        lambda name: SimpleNamespace(read_text=lambda path: payload),
+    )
+    assert not session_support.installed_wheel_matches("a" * 64)
+
+
+@pytest.mark.parametrize("runner", ["qualify.sh", "qualify-sdk.sh"])
+@pytest.mark.parametrize(
+    "suite,log,expected", [(0, 0, 0), (5, 0, 5), (0, 1, 1), (5, 1, 1)]
+)
+def test_pipeline_outcome_requires_log_capture(runner, suite, log, expected):
+    text = (SESSION_DIR / runner).read_text(encoding="utf-8")
+    start = text.index('pipeline_status=("${PIPESTATUS[@]}")')
+    end = text.index("set -e", start)
+    script = (
+        f"(exit {suite}) | (exit {log})\n"
+        + text[start:end]
+        + '\nexit "$suite_status"\n'
+    )
+    result = subprocess.run(["bash", "-c", script], capture_output=True, timeout=5)
+    assert result.returncode == expected

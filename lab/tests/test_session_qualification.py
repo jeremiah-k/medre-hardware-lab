@@ -123,7 +123,8 @@ def test_runner_selects_the_adapter_s_own_sdk_free_lane(runner_script):
     assert 'sdk_free_args=(-m "not sdk")' in runner_script
     assert "assert-sdk-free" in runner_script
     # The suite status survives the tee into the evidence log.
-    assert '"${PIPESTATUS[0]}"' in runner_script
+    assert 'pipeline_status=("${PIPESTATUS[@]}")' in runner_script
+    assert '"${pipeline_status[1]}" -ne 0' in runner_script
     # The verdict is recorded even after a failed suite, then the status
     # propagates as the script's own.
     assert "write-verdict" in runner_script

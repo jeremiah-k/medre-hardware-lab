@@ -112,7 +112,12 @@ set +e
 	cd "$checkout"
 	"$campaign_python" -m pytest "${sdk_args[@]}"
 ) 2>&1 | tee "$evidence/qualification.log"
-suite_status="${PIPESTATUS[0]}"
+pipeline_status=("${PIPESTATUS[@]}")
+suite_status="${pipeline_status[0]}"
+if [ "${pipeline_status[1]}" -ne 0 ]; then
+	echo "Qualification log capture failed; refusing a passing verdict" >&2
+	suite_status=1
+fi
 set -e
 
 # The verdict may claim a pinned checkout only while the tree the suite

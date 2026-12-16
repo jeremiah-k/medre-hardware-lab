@@ -239,11 +239,15 @@ def installed_wheel_matches(wheel_digest_value, name=SOURCE_KEY):
     """
     try:
         direct = json.loads(distribution(name).read_text("direct_url.json") or "{}")
-    except PackageNotFoundError:
+    except (PackageNotFoundError, OSError, ValueError, TypeError):
         return False
-    return direct.get("archive_info", {}).get("hashes", {}).get("sha256") == (
-        wheel_digest_value
-    )
+    if not isinstance(direct, dict):
+        return False
+    archive = direct.get("archive_info")
+    if not isinstance(archive, dict):
+        return False
+    hashes = archive.get("hashes")
+    return isinstance(hashes, dict) and hashes.get("sha256") == wheel_digest_value
 
 
 def installed_versions(names):
