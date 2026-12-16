@@ -307,7 +307,7 @@ services:
         read_only: true
       - type: bind
         source: ./lab/plugins/echo_observed.py
-        target: /data/plugins/custom/echo_observed.py
+        target: /data/plugins/custom/echo_observed/echo_observed.py
         read_only: true
       - type: bind
         source: ./lab/logs
@@ -351,7 +351,7 @@ services:
         read_only: true
       - type: bind
         source: ./lab/plugins/echo_observed.py
-        target: /data/plugins/custom/echo_observed.py
+        target: /data/plugins/custom/echo_observed/echo_observed.py
         read_only: true
       - type: bind
         source: ./lab/logs

@@ -2,8 +2,10 @@
 
 REQUIREMENT FOR THE RIG (scenarios/README.md documents this too):
   * bind-mount this file into each mmrelay container at
-    ``<mmrelay home>/plugins/custom/echo_observed.py`` (the relays run with
-    ``--home /data``, so ``/data/plugins/custom/echo_observed.py``);
+    ``<mmrelay home>/plugins/custom/echo_observed/echo_observed.py`` (the
+    relays run with ``--home /data``, so
+    ``/data/plugins/custom/echo_observed/echo_observed.py``; custom plugins
+    are loaded from the ``custom/<name>/`` directory, not a flat file);
   * add ``custom-plugins: {echo_observed: {active: true}}`` to each relay's
     generated config (or the equivalent config section);
   * mount a directory writable by the relays and visible to lab-tools (the

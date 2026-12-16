@@ -908,27 +908,42 @@ for relay in "${RELAYS[@]}"; do
 done
 
 # Normal-profile room mapping (generated copies only): replace the four-room
-# matrix_rooms block with the single shared surface.
+# matrix_rooms block with the shared bridge surface. relay-b maps ONLY the
+# two plaintext bridge rooms. relay-a ALSO maps the persistent encrypted
+# stretch room (#lab-bridge-e2ee, channel 0): mapping it on BOTH relays would
+# duplicate the radio-origin fanout (the normal-fanout/parity exactly-once
+# contract breaks); mapping it on relay-a only leaves one encrypted room
+# where the scenario can exercise relay-a's encrypted-room plugin responses
+# (megolm m.room.encrypted attachment delivery) against a real rig.
 if ((WITH_NORMAL)); then
-	log "Restricting mmrelay room mapping to the shared bridge rooms (normal profile)"
+	log "Restricting mmrelay room mapping to the shared bridge rooms (normal profile; relay-a also maps the e2ee room)"
 	python3 - <<'PYROOMS'
 import re
 
-BRIDGE_BLOCK = (
+PLAINTEXT_BRIDGE_BLOCK = (
     "matrix_rooms:\n"
     '  - id: "#lab-bridge:lab.test"\n'
     "    meshtastic_channel: 0\n"
     '  - id: "#lab-bridge-ch2:lab.test"\n'
     "    meshtastic_channel: 2\n"
 )
+E2EE_BRIDGE_BLOCK = (
+    PLAINTEXT_BRIDGE_BLOCK
+    + '  - id: "#lab-bridge-e2ee:lab.test"\n'
+    + "    meshtastic_channel: 0\n"
+)
 pattern = re.compile(
     r"matrix_rooms:\n(?:  - id:.*\n    meshtastic_channel: \d+\n)+"
 )
-for relay in ("a", "b"):
+RELAY_BLOCKS = {
+    "a": (E2EE_BRIDGE_BLOCK, "#lab-bridge (ch0) + #lab-bridge-ch2 (ch2) + #lab-bridge-e2ee (ch0)"),
+    "b": (PLAINTEXT_BRIDGE_BLOCK, "#lab-bridge (ch0) + #lab-bridge-ch2 (ch2)"),
+}
+for relay, (block, summary) in RELAY_BLOCKS.items():
     path = f"lab/state/config/mmrelay-{relay}.yaml"
     with open(path, encoding="utf-8") as handle:
         text = handle.read()
-    new_text, count = pattern.subn(BRIDGE_BLOCK, text)
+    new_text, count = pattern.subn(block, text)
     if count != 1:
         raise SystemExit(
             f"mmrelay-{relay}: expected exactly one matrix_rooms block, "
@@ -936,7 +951,7 @@ for relay in ("a", "b"):
         )
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(new_text)
-    print(f"  mmrelay-{relay}: matrix_rooms -> #lab-bridge (ch0) + #lab-bridge-ch2 (ch2)")
+    print(f"  mmrelay-{relay}: matrix_rooms -> {summary}")
 PYROOMS
 fi
 
@@ -1234,10 +1249,15 @@ fi
 for entry in "${CHANNEL_ENTRIES[@]}"; do
 	# shellcheck disable=SC2086
 	read -r host prim_name prim_psk sec_idx sec_name sec_psk <<<"${entry}"
+	# Firmware 2.8.x strips position payloads (and refuses periodic position
+	# broadcasts) when the channel's position_precision is 0, the proto default.
+	# Lab channels use private PSKs, so full precision (32) is permitted.
 	configure_channel "${host}" 0 name "${prim_name}"
 	configure_channel "${host}" 0 psk "${prim_psk}"
+	configure_channel "${host}" 0 module_settings.position_precision 32
 	configure_channel "${host}" "${sec_idx}" name "${sec_name}"
 	configure_channel "${host}" "${sec_idx}" psk "${sec_psk}"
+	configure_channel "${host}" "${sec_idx}" module_settings.position_precision 32
 	echo "  ${host}: primary=${prim_name} secondary[${sec_idx}]=${sec_name}"
 done
 # Re-check readiness after channel writes (CI-lifted wait-after-config pattern)
@@ -1429,6 +1449,9 @@ MEDRE_NORMAL_ROOM_BRIDGE_ALIAS="#lab-bridge:lab.test"
 MEDRE_NORMAL_ROOM_BRIDGE_CH2_ALIAS="#lab-bridge-ch2:lab.test"
 ROOM_BRIDGE_CH0_ALIAS="#lab-bridge:lab.test"
 ROOM_BRIDGE_CH2_ALIAS="#lab-bridge-ch2:lab.test"
+# Persistent encrypted stretch room: mapped by relay-a ONLY (generated
+# config), so the attachment scenario can drive encrypted-room commands.
+ROOM_BRIDGE_E2EE_ALIAS="#lab-bridge-e2ee:lab.test"
 # The lxmf0 loopback adapter is part of the normal contract's medre-normal
 # runtime, so it is ALWAYS live in this mode: publish the declaration the
 # scenario suite keys its conditional lxmf leg on (regenerated on every

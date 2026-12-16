@@ -17,7 +17,6 @@ matrix:
   trusted_relays: ["@relay-a:lab.test"]
   e2ee:
     enabled: true
-    store_path: "/data/matrix/store"
 
 matrix_rooms:
   - id: "#lab-alpha-ch0:lab.test"
@@ -28,6 +27,18 @@ matrix_rooms:
     meshtastic_channel: 0
   - id: "#lab-beta-ch2:lab.test"
     meshtastic_channel: 2
+
+# Core plugins under test on the normal profile (scenario-normal-attachments):
+# map renders `!map` -> location.png, telemetry renders `!voltage` /
+# `!batteryLevel` / `!airUtilTx` -> graph.png. Core plugins default to
+# require_bot_mention, so Matrix commands must mention the bot MXID first.
+plugins:
+  map:
+    active: true
+  telemetry:
+    active: true
+  mesh_beacon:
+    active: true
 
 custom-plugins:
   echo_observed:

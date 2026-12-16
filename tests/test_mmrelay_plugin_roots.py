@@ -18,3 +18,10 @@ def test_runtime_preowns_plugin_roots(recipe):
         assert f"/data/plugins/{name}" in prepare.split()
     assert "chown -R mmrelay:mmrelay /app /data" in prepare
     assert commands.index(prepare) < commands.index("USER 1000:1000")
+
+
+def test_compose_mounts_echo_observed_under_its_plugin_directory():
+    text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    target = "target: /data/plugins/custom/echo_observed/echo_observed.py"
+    assert text.count(target) == 2
+    assert "target: /data/plugins/custom/echo_observed.py" not in text
