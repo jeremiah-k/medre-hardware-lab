@@ -73,22 +73,28 @@ sets the adapter's `channels` allowlist to `#medre`, raises
 PLAIN password only through `MEDRE_ADAPTER__IRC_BRIDGE__SASL_PASSWORD`.
 
 The case proves the same wire boundary as the other providers, adapted to
-IRC semantics: an inbound admission from `#medre` reaches the Matrix room,
-a Matrix message is delivered to the channel and confirmed through the
-server-assigned `msgid` tag on the bridge's own echo (`echo-message`), a
-line in `#outside` stays unbridged, a restart against the same SQLite
-store neither replays nor duplicates, one bounded reconnect succeeds after
-the runner kills the bridge's connection with an oper KILL (the campaign
-generates the oper credential at bring-up; restarting the container is
-not an option because Docker rebinds the ephemeral host port), and the
-support bundle carries no credential. Because IRC has no server-side
-redelivery, a repeated identical line is a new message and is not treated
-as a duplicate; the no-replay check covers the restart. The runner then
-measures relay fidelity at the adapter's ceiling: Matrix bodies of 400
-and 440 bytes go out under a long bridge prefix, and the case asserts
-that recipients receive exactly the adapter's ceiling-truncated write —
-the adapter cuts prefix+body to its byte ceiling (so a 440-byte body
-arrives shortened by the prefix length, by design), and the server
+IRC semantics:
+
+- an inbound admission from `#medre` reaches the Matrix room
+- a Matrix message is delivered to the channel and confirmed through the
+  server-assigned `msgid` tag on the bridge's own echo (`echo-message`)
+- a line in `#outside` stays unbridged
+- a restart against the same SQLite store neither replays nor duplicates
+- one bounded reconnect succeeds after the runner kills the bridge's
+  connection with an oper KILL (the campaign generates the oper credential
+  at bring-up; restarting the container is not an option because Docker
+  rebinds the ephemeral host port)
+- and the support bundle carries no credential.
+
+Because IRC has no server-side redelivery, a repeated identical line is a
+new message and is not treated as a duplicate; the no-replay check covers
+the restart.
+
+The runner then measures relay fidelity at the adapter's ceiling: Matrix
+bodies of 400 and 440 bytes go out under a long bridge prefix, and the case
+asserts that recipients receive exactly the adapter's ceiling-truncated
+write — the adapter cuts prefix+body to its byte ceiling (so a 440-byte
+body arrives shortened by the prefix length, by design), and the server
 relays every byte the bridge wrote untouched.
 
 Set `MEDRE_CHAT_QUALIFICATION_LOGLEVEL=DEBUG` to capture the wire log of
