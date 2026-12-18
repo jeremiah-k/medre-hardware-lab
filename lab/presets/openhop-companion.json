@@ -5,19 +5,19 @@
   "sources": {
     "medre": {
       "url": "https://github.com/jeremiah-k/medre.git",
-      "ref": "43046a399025f946a418bb19cb169d6cfe779e60"
+      "ref": "d64aa26880af1498b8d298c9bafdc12830918a93"
     },
     "medre-adapter-matrix": {
       "url": "https://github.com/jeremiah-k/medre-adapter-matrix.git",
-      "ref": "3f2ad73711cf5fe733f05588ed5a391501cd6e88"
+      "ref": "5f31116da655bfe5e9ec5ade29d58e550b4e93bf"
     },
     "medre-adapter-meshtastic": {
       "url": "https://github.com/jeremiah-k/medre-adapter-meshtastic.git",
-      "ref": "5ead1b2195934a3d35e667fd47573096ed5a01ff"
+      "ref": "3f7bd23e88e6f8ae7f6d04af26b8b9b5e8056c22"
     },
     "medre-adapter-lxmf": {
       "url": "https://github.com/jeremiah-k/medre-adapter-lxmf.git",
-      "ref": "1dabf950c3ad0e0be3aceef80ea50d40f4ad4d39"
+      "ref": "16e10ed6cd4a1a1aaf6faf21cc51203e0a3e536c"
     },
     "mmrelay": {
       "url": "https://github.com/jeremiah-k/meshtastic-matrix-relay.git",
@@ -25,15 +25,15 @@
     },
     "medre-openhop": {
       "url": "https://github.com/jeremiah-k/medre.git",
-      "ref": "43046a399025f946a418bb19cb169d6cfe779e60"
+      "ref": "d64aa26880af1498b8d298c9bafdc12830918a93"
     },
     "medre-adapter-meshcore": {
       "url": "https://github.com/jeremiah-k/medre-adapter-meshcore.git",
-      "ref": "39fef4215c1fc4e6c2acc3f22ae4913c6a016f3b"
+      "ref": "1ef8a7379c669143167dd11ddcc3df062ab02e58"
     },
     "medre-adapter-meshtastic-openhop": {
       "url": "https://github.com/jeremiah-k/medre-adapter-meshtastic.git",
-      "ref": "5ead1b2195934a3d35e667fd47573096ed5a01ff"
+      "ref": "3f7bd23e88e6f8ae7f6d04af26b8b9b5e8056c22"
     },
     "openhop-core": {
       "url": "https://github.com/jeremiah-k/openhop_core.git",
