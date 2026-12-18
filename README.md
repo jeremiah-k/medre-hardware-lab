@@ -70,19 +70,23 @@ lock intentionally for candidate qualification, then prepare those exact sources
 manifest and generates the local `.env`. Bind mounts remain read-only, with
 `create_host_path: false`; the scenario guard checks actual live imports.
 
-Synthetic mesh keys are generated locally on first preparation. Local credentials,
-state, logs and source clones are ignored. Source-baked MMRelay dependencies are
-explicit rig-level overrides, whether or not the selected revisions are released.
-`lab/mmrelay/Dockerfile-declared` is retained for separate qualification of
-MMRelay's own declared dependencies; do not equate the two evidence classes.
+Synthetic mesh keys are generated locally on first preparation. Local
+credentials, state, logs and source clones are ignored.
+
+Source-baked MMRelay dependencies are explicit rig-level overrides, whether
+or not the selected revisions are released. `lab/mmrelay/Dockerfile-declared`
+is retained for separate qualification of MMRelay's own declared
+dependencies; do not equate the two evidence classes.
 
 The Docker topology uses `medre-lab-*` container/network/volume names. Stop an
 older rig using the same host ports before bringing this one up. The CLI refuses
-to take over a topology owned by another checkout. `docker down` retains volumes;
-`lab/reset.sh` is the explicit destructive reset operation. The generated Synapse
-configuration reserves its suffix from the first lab override marker onward;
-place local settings before that marker. Bring-up replaces only that owned suffix
-and does not support manually managed configuration files or symlinks.
+to take over a topology owned by another checkout.
+
+`docker down` retains volumes; `lab/reset.sh` is the explicit destructive reset
+operation. The generated Synapse configuration reserves its suffix from the
+first lab override marker onward; place local settings before that marker.
+Bring-up replaces only that owned suffix and does not support manually managed
+configuration files or symlinks.
 
 See [Docker topology and scenarios](lab/README.md).
 
@@ -123,16 +127,21 @@ uv run --no-sync medre-lab hardware run --pair meshtastic:lxmf --role b
 Each command runs one bounded startup and one message per direction, stops after
 a failed stage and writes private evidence under `evidence/`. Worker processes
 isolate SDK state. Native listener startup, observation and teardown run off the
-MEDRE event loop. Endpoint locks prevent overlapping lab runs from owning the
-same configured devices. Before arming the first peer receiver, the worker checks
-adapter health and waits for any reported initial startup drain to pass. The
-wait polls the reported epoch and window, follows initial-setup re-arms and
-fails within three times the initial window plus five seconds if it cannot
-establish retirement. Verdicts record each adapter's wait or skip reason in
+MEDRE event loop.
+
+Endpoint locks prevent overlapping lab runs from owning the same configured
+devices.
+
+Before arming the first peer receiver, the worker checks adapter health and
+waits for any reported initial startup drain to pass. The wait polls the
+reported epoch and window, follows initial-setup re-arms and fails within
+three times the initial window plus five seconds if it cannot establish
+retirement. Verdicts record each adapter's wait or skip reason in
 `startup_drain_wait`; native send and observation deadlines remain unchanged.
-An LXMF receiver is stopped/reaped before its identity
-is reused by the sender. Peer teardown interrupts gracefully and falls back to a
-bounded kill. A command timeout interrupts the entire owned process group.
+
+An LXMF receiver is stopped/reaped before its identity is reused by the
+sender. Peer teardown interrupts gracefully and falls back to a bounded kill.
+A command timeout interrupts the entire owned process group.
 
 Existing channel configuration, matching keys and firmware are operator
 prerequisites. The lab does not flash firmware, change radio channels/keys/bonds,

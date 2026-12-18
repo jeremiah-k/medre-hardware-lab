@@ -64,21 +64,30 @@ Evidence binds to the content its source selection provides, never to
 identifiers: every matrix evidence directory carries a
 `source-selection.json` stamp whose selection digest covers the content
 of every pinned checkout (`sources/<key>` at the lock's commit) and the
-lab tooling. Paths no rig reads are excluded from the digest — CI
-scaffolding (`.github/`, `.gitignore`, `.gitlab-ci.yml`, `.trunk/`,
-`.circleci/`, the review/editor/lint config files), root `docs/` and
-`tests/`, root `*.md` and `LICENSE*`, the lab's own `lab/tests/` and
-`sources.lock.json`, and the read-side summary and selection modules;
-`.gitattributes` and `.gitmodules` stay in, since checkout attributes
-and submodule maps decide what a materialised checkout produces — and
-a directory refuses cases produced under different content. A stamp
-that records identifiers only is reconstructed from the recorded lab
-revision and compared by content; it is never rewritten.
-`--verify-selection` carries a recorded pass forward when the content
-is unchanged and appends its record to `selection-carry-forward.json`;
-a changed pin, a changed tooling digest or a different profile names
-itself and requires a new directory. A summary counts as a pass only
-when every planned case reports a pass.
+lab tooling.
+
+Paths no rig reads are excluded from the digest —
+
+- CI scaffolding (`.github/`, `.gitignore`, `.gitlab-ci.yml`, `.trunk/`,
+  `.circleci/`, the review/editor/lint config files)
+- root `docs/` and `tests/`
+- root `*.md` and `LICENSE*`
+- the lab's own `lab/tests/` and `sources.lock.json`
+- and the read-side summary and selection modules
+
+`.gitattributes` and `.gitmodules` stay in, since checkout attributes and
+submodule maps decide what a materialised checkout produces — and a
+directory refuses cases produced under different content.
+
+A stamp that records identifiers only is reconstructed from the recorded
+lab revision and compared by content; it is never rewritten.
+
+`--verify-selection` carries a recorded pass forward when the content is
+unchanged and appends its record to `selection-carry-forward.json`; a
+changed pin, a changed tooling digest or a different profile names itself
+and requires a new directory.
+
+A summary counts as a pass only when every planned case reports a pass.
 
 ---
 
