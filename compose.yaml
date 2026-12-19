@@ -186,7 +186,7 @@ services:
   synapse:
     # Unprivileged runtime: upstream Synapse ships no /data and its start.py
     # bootstraps state via root chown+gosu (991:991). The derived image
-    # (lab/synapse/Dockerfile, digest-pinned FROM the upstream v1.149.0)
+    # (lab/synapse/Dockerfile, digest-pinned FROM the upstream v1.167.1)
     # pre-owns /data as 991:991 — the image's documented runtime user — so the
     # entrypoint runs directly as 991:991 (with a non-root uid start.py skips
     # the chown/gosu entirely) and fresh named volumes seed 991-owned state.
