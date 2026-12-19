@@ -39,7 +39,7 @@
 # medre core supports 3.11+.
 # =============================================================================
 
-FROM python:3.15-slim-bookworm@sha256:703fe652e2a2e47adbeaad9e7513221004a80f013c7c2e01a5ddccf2854c43cc AS builder
+FROM python:3.15-slim-bookworm@sha256:d774b04182cb28e408cc2857045ca7de23fcd4e813e901ea7c7038c0f43c8017 AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential=12.9 \
@@ -63,7 +63,7 @@ RUN python -m pip install --no-cache-dir --timeout=300 --retries=3 \
     --prefix=/install ./core ./meshcore ./meshtastic
 
 # Runtime stage
-FROM python:3.15-slim-bookworm@sha256:703fe652e2a2e47adbeaad9e7513221004a80f013c7c2e01a5ddccf2854c43cc
+FROM python:3.15-slim-bookworm@sha256:d774b04182cb28e408cc2857045ca7de23fcd4e813e901ea7c7038c0f43c8017
 
 RUN groupadd --gid 1000 medre && \
     useradd --uid 1000 --gid medre --shell /bin/bash --create-home medre
