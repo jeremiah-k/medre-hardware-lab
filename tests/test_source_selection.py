@@ -151,7 +151,7 @@ def test_qualified_pins_move_only_with_a_requalification_round():
     or the lane was qualified against, asserted literally so nothing but a
     requalification round moves them."""
     data = lock(ROOT)
-    assert data["mmrelay"]["ref"] == "427cd13fc5518f9ad0dd52f1c31964d3b5ce754c"
+    assert data["mmrelay"]["ref"] == "cde8f5227c1d471ef4b815c3ceef9017d21251a2"
     assert data["openhop-core"]["ref"] == ("7eb2b9ea44de6ae2b7a02993a93e75d7cb8c49a6")
     assert data["openhop-repeater"]["ref"] == (
         "a261da7d834fe6ea8f638772654b25b98828d9b1"

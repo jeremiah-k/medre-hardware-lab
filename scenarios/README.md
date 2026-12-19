@@ -106,10 +106,13 @@ Scenario — Purpose:
   relays as ordinary authored text (no relation, non-empty body) and
   reaches the peer mesh.
 - `untrusted-forged-envelope` — @untrusted sends an event with a real
-  relay's medre envelope, adapted to fake claims; only the visible text
-  may relay — provenance, meshnet label, sender name, packet id must
-  appear in NO map row or relay event (exact UNTRUSTED_EVENT_ID assertions
-  on both relays' maps).
+  relay's medre envelope, adapted to fake claims; untrusted claim-bearing
+  events are dropped, never downgraded to text (mmrelay #865 posture): no
+  map row keyed by the forged event id after a full radio wait, no relay
+  re-emission, no forged metadata in any map, and peer sniffers on both
+  meshes observe no radio packet carrying the forged body, while the
+  cloned real relay event (trusted sender) still relays its visible text
+  with local attribution.
 - `blank-reply-plugin` — Blank Matrix reply never enters the structured
   reply branch (no map rows, no radio reply); reports as an owner-accepted
   diagnostic which gate handled it (plugin observation vs empty-text
@@ -252,3 +255,9 @@ Scenario — Purpose:
   packet with a malformed channel value (the firmware assigns channels), so
   the channel-matrix malformed sub-case is documented as not live-injectable;
   the parsing branches are covered by mmrelay unit tests.
+- **Cross-room baseline vs the per-room fan-out.** A radio packet is rendered
+  once per mapped room sharing its channel, and relay B bridges each
+  rendering as its own radio send seconds apart, so the seed's echo chain can
+  trail past the first map row. The cross-room baseline waits until both
+  relays' counts hold steady before measuring the act, so the trailing
+  bridges never read as act-generated traffic.
