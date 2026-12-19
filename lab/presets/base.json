@@ -5,11 +5,11 @@
   "sources": {
     "medre": {
       "url": "https://github.com/jeremiah-k/medre.git",
-      "ref": "590a22c0fbd467b1abe483b13b0188685b78ebca"
+      "ref": "31cdb5bf7233f2308db42282a9f029426d68969d"
     },
     "medre-adapter-matrix": {
       "url": "https://github.com/jeremiah-k/medre-adapter-matrix.git",
-      "ref": "094f55ff7aa9b00ed078c657afd0a53f809d9719"
+      "ref": "acd3125d0f102589e40df3a1a7e668401010f2d2"
     },
     "medre-adapter-meshtastic": {
       "url": "https://github.com/jeremiah-k/medre-adapter-meshtastic.git",
