@@ -68,9 +68,12 @@ def _js_named_groups(pattern: str) -> str:
 def test_family_pins_move_with_one_grouped_update():
     """The family entries are managed data: the grouped Renovate update
     moves them, so the guard asserts invariants, not frozen heads. Every
-    family ref is a full commit id, the paired medre and meshtastic
-    entries share one digest, and the lock's family is exactly the
-    family the renovate config names."""
+    family ref is a full commit id, the paired meshtastic entries share
+    one digest, and the lock's family is exactly the family the renovate
+    config names. medre and medre-openhop may deliberately diverge: the
+    openhop qualification pair holds its own medre fork pin
+    (docs/openhop-qualification.md), so their equality is not an
+    invariant."""
     data = lock(ROOT)
     rule = next(
         r
@@ -86,7 +89,6 @@ def test_family_pins_move_with_one_grouped_update():
     family = {k: v for k, v in data.items() if v["url"] in grouped}
     assert len(family) == 7
     assert all(re.fullmatch(r"[0-9a-f]{40}", v["ref"]) for v in family.values())
-    assert data["medre"]["ref"] == data["medre-openhop"]["ref"]
     assert data["medre-adapter-meshtastic"]["ref"] == (
         data["medre-adapter-meshtastic-openhop"]["ref"]
     )

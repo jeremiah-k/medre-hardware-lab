@@ -197,14 +197,19 @@ def test_websocket_cert_consumers_honor_lab_uid_and_gid(compose):
 
 
 def test_no_install_step_references_an_mtjk_extra():
-    """websockets is a base dependency of the transport-carrying mtjk."""
+    """websockets is a base dependency of the transport-carrying mtjk: no
+    tracked install step may reference an mtjk extra. The scan reads
+    tracked files only, so untracked campaign state (venv dist-info under
+    .local/ and evidence/) cannot trip the guard."""
     needle_a = "mtjk" + "["
     needle_b = "meshtastic" + "[websocket]"
+    tracked = subprocess.run(
+        ["git", "ls-files"], cwd=ROOT, check=True, capture_output=True, text=True
+    ).stdout.splitlines()
     offenders = []
-    for path in ROOT.rglob("*"):
-        if path == Path(__file__):
-            continue
-        if not path.is_file() or ".git" in path.parts or "sources" in path.parts:
+    for relative in tracked:
+        path = ROOT / relative
+        if path == Path(__file__) or not path.is_file():
             continue
         if path.suffix not in {
             "",
@@ -222,7 +227,7 @@ def test_no_install_step_references_an_mtjk_extra():
         except (UnicodeDecodeError, OSError):
             continue
         if needle_a in text or needle_b in text:
-            offenders.append(str(path.relative_to(ROOT)))
+            offenders.append(relative)
     assert offenders == []
 
 
