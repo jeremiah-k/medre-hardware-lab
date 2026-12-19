@@ -255,3 +255,9 @@ Scenario — Purpose:
   packet with a malformed channel value (the firmware assigns channels), so
   the channel-matrix malformed sub-case is documented as not live-injectable;
   the parsing branches are covered by mmrelay unit tests.
+- **Cross-room baseline vs the per-room fan-out.** A radio packet is rendered
+  once per mapped room sharing its channel, and relay B bridges each
+  rendering as its own radio send seconds apart, so the seed's echo chain can
+  trail past the first map row. The cross-room baseline waits until both
+  relays' counts hold steady before measuring the act, so the trailing
+  bridges never read as act-generated traffic.
