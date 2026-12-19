@@ -75,6 +75,24 @@ docker run --pull=never --rm --user "$uid_gid" \
 	-v "$evidence/data:/data" "$image_id" generate >"$evidence/generate.log" 2>&1
 secret="$("$python" -c 'import secrets; print(secrets.token_hex(32))')"
 printf '\nregistration_shared_secret: %s\n' "$secret" >>"$evidence/data/homeserver.yaml"
+# Three routes register and log in one after another on this disposable
+# server, so Synapse's rc_login burst limits 429 the third route's first
+# login (seen as rc_login.address). The campaign proves SDK wire behavior
+# and routing, not server throttling: raise the login limiters out of the
+# way for the generated loopback-only server. Message/receipt flood
+# controls stay at their defaults.
+cat >>"$evidence/data/homeserver.yaml" <<'YAML'
+rc_login:
+  account:
+    per_second: 1000
+    burst_count: 1000
+  address:
+    per_second: 1000
+    burst_count: 1000
+  failed_attempts:
+    per_second: 1000
+    burst_count: 1000
+YAML
 container_id="$(docker run --pull=never -d --user "$uid_gid" \
 	--label org.medre.lab=chat-services --cidfile "$evidence/container.cid" \
 	-p 127.0.0.1::8008 -v "$evidence/data:/data" "$image_id")"
