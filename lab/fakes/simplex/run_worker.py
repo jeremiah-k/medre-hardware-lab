@@ -158,11 +158,16 @@ def log_records(log_path: str) -> list[dict]:
     return records
 
 
-async def run(behaviour: str, worker_py: str) -> Checks:
+async def run(behaviour: str, worker_py: str, script_path: str | None = None) -> Checks:
     checks = Checks()
     work = pathlib.Path(tempfile.mkdtemp(prefix=f"sxfake-{behaviour}-"))
-    script = work / "script.txt"
-    script.write_text("\n".join(script_for(behaviour)) + "\n")
+    if script_path:
+        # Replay from the committed control-surface fixture verbatim.
+        script = work / "script.txt"
+        script.write_text(pathlib.Path(script_path).read_text())
+    else:
+        script = work / "script.txt"
+        script.write_text("\n".join(script_for(behaviour)) + "\n")
     fake_log = work / "fake.log"
     env = dict(
         os.environ,
@@ -340,6 +345,8 @@ def main() -> int:
     ap.add_argument("--behaviour", default="handshake",
                     choices=["handshake", "reply", "connected", "edit-fallback", "quote-fallback"])
     ap.add_argument("--worker-python", default=os.environ.get("MEDRE_WORKER_PYTHON", DEFAULT_PY))
+    ap.add_argument("--script", default=None,
+                    help="use a committed control-surface fixture instead of the generated script")
     args = ap.parse_args()
 
     if not (ROOT / "libs" / "libsimplex.so").exists():
@@ -352,7 +359,7 @@ def main() -> int:
         print("worker or SDK not importable under the pinned interpreter", file=sys.stderr)
         return 2
 
-    checks = asyncio.run(run(args.behaviour, args.worker_python))
+    checks = asyncio.run(run(args.behaviour, args.worker_python, args.script))
     return 0 if checks.ok else 1
 
 
