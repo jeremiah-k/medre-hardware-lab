@@ -1,7 +1,29 @@
+import subprocess
+from pathlib import Path
+
 import pytest
 
 from medre_lab.config import load, pair
 from medre_lab.ownership import own
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_init_template_ships_in_a_fresh_clone():
+    tracked = subprocess.run(
+        ["git", "ls-files", "--error-unmatch", "examples/lab.toml"],
+        capture_output=True,
+        cwd=ROOT,
+    )
+    assert tracked.returncode == 0
+    template = (ROOT / "examples" / "lab.toml").read_text()
+    assert "REPLACE" in template
+    ignored = subprocess.run(
+        ["git", "check-ignore", "-q", "examples/lab.toml"],
+        capture_output=True,
+        cwd=ROOT,
+    )
+    assert ignored.returncode != 0
 
 
 def test_pair_order_and_invalid_shapes():
