@@ -1,5 +1,6 @@
 .env
 lab.toml
+!examples/lab.toml
 sources/*
 !sources/README.md
 lab/config/meshnet.env
