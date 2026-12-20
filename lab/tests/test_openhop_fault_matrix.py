@@ -485,6 +485,96 @@ def test_the_silent_death_case_is_registered_outside_the_stall_matrix():
     assert "idle_blackhole" not in fault_matrix.WINDOW_RUNNERS
 
 
+def test_the_probe_retirement_detector_matches_the_adapter_line():
+    """The fixture's line is the adapter's own rendering: str(exc) carries
+    no exception-class prefix, so the bare form must satisfy the
+    detector."""
+    assert fault_matrix.PROBE_RETIREMENT.search(
+        "2026-11-26T18:00:20.000000000Z receive pump failed (idle-link "
+        "liveness probe unanswered (timeout)); retiring connection"
+    )
+
+
+def test_the_probe_retirement_detector_still_tolerates_the_class_prefix():
+    """A rendering that prefixes the exception class (the redaction
+    branch's shape) must still be recognized; the tolerance adds nothing
+    else to the match."""
+    assert fault_matrix.PROBE_RETIREMENT.search(
+        "receive pump failed (RuntimeError: idle-link liveness probe "
+        "unanswered); retiring connection"
+    )
+
+
+def test_the_probe_retirement_detector_stays_anchored():
+    """A different pump failure, a line without the retiring tail, and a
+    bare probe line must not satisfy the detector."""
+    assert (
+        fault_matrix.PROBE_RETIREMENT.search(
+            "receive pump failed (RuntimeError: connection reset by peer); "
+            "retiring connection"
+        )
+        is None
+    )
+    assert (
+        fault_matrix.PROBE_RETIREMENT.search(
+            "receive pump failed (idle-link liveness probe unanswered (timeout))"
+        )
+        is None
+    )
+    assert (
+        fault_matrix.PROBE_RETIREMENT.search(
+            "idle-link liveness probe unanswered (timeout); retiring connection"
+        )
+        is None
+    )
+
+
+def test_a_not_run_captures_the_container_logs_before_the_verdict_row(
+    tmp_path, monkeypatch
+):
+    """A not-run verdict is written only after the container logs are
+    saved, so the row is never evidence-free: the saved logs carry the
+    lines that explain why the case could not run."""
+    monkeypatch.setattr(
+        fault_matrix, "timestamped_logs", lambda name: f"log of {name}\n"
+    )
+    matrix = fault_matrix.FaultMatrix(tmp_path / "evidence")
+    matrix.not_run("fault-idle-blackhole", "no probe retirement was recorded")
+    record = read_case_record(tmp_path, "fault-idle-blackhole")
+    assert record["status"] == "NOT RUN"
+    assert record["reason"] == "no probe retirement was recorded"
+    assert "log_capture_failure" not in record
+    for suffix, container in (
+        ("proxy", fault_matrix.PROXY),
+        ("medre", fault_matrix.MEDRE_FAULT),
+        ("repeater-a", fault_matrix.REPEATER_A),
+    ):
+        path = tmp_path / "evidence" / f"fault-idle-blackhole.{suffix}.log"
+        assert path.read_text(encoding="utf-8") == f"log of {container}\n"
+
+
+def test_a_not_run_before_a_container_starts_records_the_gap(
+    tmp_path, monkeypatch
+):
+    """An early exit (the splice never started) cannot read the missing
+    container: partial capture saves the containers that do exist and the
+    verdict row names what could not be captured."""
+
+    def fake_timestamped(name):
+        if name == fault_matrix.PROXY:
+            raise RuntimeError(f"could not read timestamped logs from {name}")
+        return f"log of {name}\n"
+
+    monkeypatch.setattr(fault_matrix, "timestamped_logs", fake_timestamped)
+    matrix = fault_matrix.FaultMatrix(tmp_path / "evidence")
+    matrix.not_run("fault-idle-blackhole", "the fault splice did not start")
+    record = read_case_record(tmp_path, "fault-idle-blackhole")
+    assert record["status"] == "NOT RUN"
+    assert record["logs_not_captured"] == [fault_matrix.PROXY]
+    assert (tmp_path / "evidence" / "fault-idle-blackhole.medre.log").exists()
+    assert not (tmp_path / "evidence" / "fault-idle-blackhole.proxy.log").exists()
+
+
 def test_the_drain_stall_case_is_registered_as_a_window_case():
     """The mid-drain stall runs the window arm/queue/clear flow."""
     assert fault_matrix.WINDOW_RUNNERS.get("reply_stall_drain") == (
@@ -1480,7 +1570,7 @@ def test_window_runners_capture_logs_once_on_completion(tmp_path, monkeypatch):
     monkeypatch.setattr(
         fault_matrix.FaultMatrix,
         "capture_case_logs",
-        lambda self, name, captured_logs=None: captured.append(name),
+        lambda self, name, captured_logs=None, partial=False: captured.append(name),
     )
     make_window_fakes(monkeypatch, tmp_path, 6, "p4qsr", [5, 15, 25])
     matrix = fault_matrix.FaultMatrix(tmp_path / "evidence")
@@ -1493,7 +1583,7 @@ def test_the_reconnect_case_captures_logs_once_on_completion(tmp_path, monkeypat
     monkeypatch.setattr(
         fault_matrix.FaultMatrix,
         "capture_case_logs",
-        lambda self, name, captured_logs=None: captured.append(name),
+        lambda self, name, captured_logs=None, partial=False: captured.append(name),
     )
     make_window_fakes(monkeypatch, tmp_path, 6, "p4qn", [5, 6, 7], success_offset=32)
     matrix = fault_matrix.FaultMatrix(tmp_path / "evidence")
@@ -1508,7 +1598,7 @@ def test_the_idle_blackhole_case_captures_logs_once_on_completion(
     monkeypatch.setattr(
         fault_matrix.FaultMatrix,
         "capture_case_logs",
-        lambda self, name, captured_logs=None: captured.append(name),
+        lambda self, name, captured_logs=None, partial=False: captured.append(name),
     )
     make_blackhole_fakes(monkeypatch, tmp_path)
     matrix = fault_matrix.FaultMatrix(tmp_path / "evidence")
@@ -1521,7 +1611,7 @@ def test_the_drain_stall_case_captures_logs_once_on_completion(tmp_path, monkeyp
     monkeypatch.setattr(
         fault_matrix.FaultMatrix,
         "capture_case_logs",
-        lambda self, name, captured_logs=None: captured.append(name),
+        lambda self, name, captured_logs=None, partial=False: captured.append(name),
     )
     make_window_fakes(monkeypatch, tmp_path, 60, "p4qsd", [5, 6, 7], success_offset=52)
     matrix = fault_matrix.FaultMatrix(tmp_path / "evidence")
@@ -1587,7 +1677,8 @@ def test_the_drain_stall_record_states_the_bound_not_the_exact_frame(
 def make_blackhole_fakes(monkeypatch, tmp_path, count=3, prefix="p4blackhole"):
     """Fake the rig behind case_idle_blackhole: the retirement line lands
     20 s after the arm, the reconnect attempt inside the hold and the
-    success after the clear."""
+    success after the clear.  The retirement line is the adapter's own
+    rendering - str(exc) with no exception-class prefix."""
     clock = install_fake_clock(monkeypatch)
     nonces = [f"{prefix}-{index}-{index:06d}abc" for index in range(count)]
     medre_log = {"text": ""}
@@ -1602,8 +1693,8 @@ def make_blackhole_fakes(monkeypatch, tmp_path, count=3, prefix="p4blackhole"):
             log_line(now + 0.1, "reconnect attempt 1 after RuntimeError")
             + log_line(
                 now + 20,
-                "receive pump failed (RuntimeError: idle-link liveness "
-                "probe unanswered); retiring connection",
+                "receive pump failed (idle-link liveness probe "
+                "unanswered (timeout)); retiring connection",
             )
             + log_line(now + 40, "reconnected successfully")
         )
