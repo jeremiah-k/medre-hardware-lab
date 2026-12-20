@@ -74,7 +74,13 @@ BOT_MXID="${MEDRE_NORMAL_BOT_MXID}"
 TYPING_APPEAR_SECONDS="${TYPING_APPEAR_SECONDS:-45}"
 # The relayed lease is the 30s snapshot lifetime (MAX_TYPING_SECONDS at the
 # pinned core, never extended by the adapter). Clear bound after appearance:
-# 30s lease + 5s pool refresh cadence + bounded slack.
+# 30s lease + 5s pool refresh cadence + bounded slack. The clear is observed
+# on the INCREMENTAL /sync stream (since-token long-poll): a fresh no-since
+# sync on this Synapse build returns a stale typing membership after the
+# clear (measured 2026-12-20: the relay's explicit clear EDU arrives at the
+# 30s lease bound on the live stream while no-since syncs keep reporting the
+# old membership minutes later), so the presence/puppet reads use a fresh
+# sync only while the indicator is live and the clear read waits on EDUs.
 TYPING_CLEAR_SECONDS="${TYPING_CLEAR_SECONDS:-45}"
 # Source-room no-echo check is a single membership read; bounded retry only
 # covers transport blips.
@@ -178,6 +184,92 @@ print(json.dumps({
     "expect": expect,
     "want": want,
 }))
+	sys.exit(0 if ok else 1)
+' "$1" "$2" "$3" "$4"
+}
+
+matrix_typing_clear_watch() { # LOCALPART READER_ROOM EXPECT_MXID BOUND_SECONDS
+	# Wait out the lease on the INCREMENTAL /sync stream: initial sync for a
+	# since token, then long-poll until a DEST m.typing EDU no longer lists
+	# expect. A fresh no-since sync per poll would report the STALE pinned
+	# membership on this Synapse build, so the clear must be read from the
+	# EDU stream itself. Same assertion, same bound, correct instrument.
+	tools_exec python3 -c '
+import json, sys, time
+sys.path.insert(0, "/scenarios/lib")
+from lab_env import matrix_request
+from mx_user import user_token
+
+localpart, room_id, expect, bound = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4])
+token = user_token(localpart)
+who = matrix_request("GET", "/_matrix/client/v3/account/whoami", token)
+reader = who.json().get("user_id")
+room_filter = json.dumps({
+    "room": {
+        "rooms": [room_id],
+        "ephemeral": {"limit": 1},
+        "timeline": {"limit": 1},
+    },
+})
+response = matrix_request(
+    "GET",
+    "/_matrix/client/v3/sync",
+    token,
+    params={"filter": room_filter, "timeout": "0", "set_presence": "offline"},
+)
+if response.status_code != 200:
+    print(json.dumps({"ok": False, "error": f"sync failed: {response.status_code} {response.text[:200]}"}))
+    sys.exit(1)
+since = response.json().get("next_batch")
+start = time.monotonic()
+observed = []
+last = None
+cleared_at = None
+while time.monotonic() - start < bound:
+    remaining = bound - (time.monotonic() - start)
+    poll_ms = max(1000, min(30000, int(remaining * 1000)))
+    response = matrix_request(
+        "GET",
+        "/_matrix/client/v3/sync",
+        token,
+        params={
+            "filter": room_filter,
+            "since": since,
+            "timeout": str(poll_ms),
+            "set_presence": "offline",
+        },
+    )
+    if response.status_code != 200:
+        print(json.dumps({"ok": False, "error": f"sync failed: {response.status_code} {response.text[:200]}"}))
+        sys.exit(1)
+    body = response.json()
+    since = body.get("next_batch", since)
+    join = body.get("rooms", {}).get("join", {}).get(room_id, {})
+    for event in join.get("ephemeral", {}).get("events", []):
+        if event.get("type") != "m.typing":
+            continue
+        users = event.get("content", {}).get("user_ids", [])
+        stamp = round(time.monotonic() - start, 1)
+        if users != last:
+            observed.append({"t_seconds": stamp, "user_ids": users})
+            last = users
+        if expect not in users:
+            cleared_at = stamp
+            break
+    if cleared_at is not None:
+        break
+ok = cleared_at is not None
+print(json.dumps({
+    "ok": ok,
+    "reader": reader,
+    "room": room_id,
+    "expect": expect,
+    "want": "absent",
+    "observed_on": "incremental /sync stream (since-token long-poll)",
+    "cleared_at_seconds": cleared_at,
+    "bound_seconds": bound,
+    "observed": observed,
+}))
 sys.exit(0 if ok else 1)
 ' "$1" "$2" "$3" "$4"
 }
@@ -240,20 +332,18 @@ fi
 # =============================================================================
 # Assert 3 - the indicator stops when the lease ends (30s snapshot lifetime;
 # the pool emits an explicit clear and Synapse's per-PUT timeout ends the
-# indicator at the same bound - either path is the lease ending).
+# indicator at the same bound - either path is the lease ending). The clear
+# is read from the incremental /sync EDU stream: a fresh no-since sync pins
+# the stale membership on this Synapse build long after the clear EDU fired.
 # =============================================================================
-if wait_until "${TYPING_CLEAR_SECONDS}" \
-	matrix_typing_membership "${HUMAN_ALICE_LOCALPART}" "${DEST_ROOM}" \
-	"${BOT_MXID}" "absent"; then
-	capture clear_out matrix_typing_membership \
-		"${HUMAN_ALICE_LOCALPART}" "${DEST_ROOM}" "${BOT_MXID}" "absent"
+capture clear_out matrix_typing_clear_watch \
+	"${HUMAN_ALICE_LOCALPART}" "${DEST_ROOM}" "${BOT_MXID}" "${TYPING_CLEAR_SECONDS}"
+if ((SC_STATUS == 0)); then
 	SC_PASS "lease ended: DEST indicator stopped within the stated ${TYPING_CLEAR_SECONDS}s bound (30s snapshot lease + refresh cadence)" \
 		"${clear_out}"
 else
-	capture clear_out matrix_typing_membership \
-		"${HUMAN_ALICE_LOCALPART}" "${DEST_ROOM}" "${BOT_MXID}" "absent"
 	SC_FAIL "the DEST indicator did not stop within ${TYPING_CLEAR_SECONDS}s of appearance (30s lease + 5s refresh)" \
-		"expected ${BOT_MXID} gone from ${DEST_ROOM} membership after the lease bound" $'\n'"last observation: ${clear_out}"
+		"expected ${BOT_MXID} gone from ${DEST_ROOM} membership after the lease bound" $'\n'"observations: ${clear_out}"
 fi
 
 SC_PASS "matrix-typing complete" \
