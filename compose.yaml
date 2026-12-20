@@ -1682,6 +1682,7 @@ services:
     #   https://discord.com. A future adapter container copies exactly
     #   these two wiring lines (extra_hosts + CA mount + trust update).
     # Run: docker compose --profile discord-redirect run --rm discord-redirect-probe
+    profiles: [discord-redirect]
     image: medre-lab/lab-tools:latest
     pull_policy: never
     restart: "no"
