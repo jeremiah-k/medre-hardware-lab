@@ -123,7 +123,10 @@ sc_family_case() {
 	SC_CASE_REASON_FILE="${reason_file}"
 	export SC_CASE_REASON_FILE
 	set +e
-	( set -o errexit; "$@" )
+	(
+		set -o errexit
+		"$@"
+	)
 	rc=$?
 	set -e
 	unset SC_CASE_REASON_FILE

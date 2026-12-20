@@ -2097,9 +2097,7 @@ def test_a_case_that_raises_before_recording_is_not_run_and_siblings_run():
         "PASS",
     ]
     assert stub.results[0]["case"] == "fault-idle-blackhole"
-    assert stub.results[0]["reason"] == (
-        "RuntimeError: the fault splice did not start"
-    )
+    assert stub.results[0]["reason"] == ("RuntimeError: the fault splice did not start")
     # The case's container logs were captured while they were reachable.
     assert "capture:fault-idle-blackhole" in stub.calls
     # The siblings ran: the aborted case forfeited nothing.
@@ -2136,7 +2134,9 @@ def test_fail_fast_still_stops_after_the_first_non_pass():
         matrix._row("fault-idle-blackhole", "FAIL", "measured loss")
 
     stub.behaviours["idle_blackhole"] = fail
-    fault_matrix.run_selected_cases(stub, ["idle_blackhole", "reconnect"], fail_fast=True)
+    fault_matrix.run_selected_cases(
+        stub, ["idle_blackhole", "reconnect"], fail_fast=True
+    )
     assert [row["status"] for row in stub.results] == ["FAIL"]
     assert "case:reconnect" not in stub.calls
 

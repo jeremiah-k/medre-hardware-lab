@@ -38,7 +38,9 @@ def make_sandbox(tmp_path: Path) -> Path:
     return sandbox
 
 
-def run_family(sandbox: Path, bodies: str, calls: str) -> subprocess.CompletedProcess[str]:
+def run_family(
+    sandbox: Path, bodies: str, calls: str
+) -> subprocess.CompletedProcess[str]:
     """Source the repo's common.sh, define the bodies, run the family."""
     script = sandbox / "drive-family.sh"
     script.write_text(DRIVER_PREAMBLE.format(sandbox=str(sandbox)) + bodies + calls)
