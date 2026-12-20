@@ -257,14 +257,20 @@ print(json.dumps({
 
 verdict=""
 AGGREGATION_DEADLINE=$(( $(date +%s) + AGGREGATION_WAIT_SECONDS ))
+# Reads are SPACED on purpose: Synapse's serialized-event cache refreshes on
+# access, so rapid re-reads keep the stale (pre-bundle) serialization hot
+# indefinitely (measured 2026-12-20: a 12s-cadence poll never converged in
+# 420s while the identical read after a quiet gap carried the bundle). The
+# spacing lets the room's other traffic evict the entry; the next read
+# recomputes from the settled relation index.
 while (( $(date +%s) < AGGREGATION_DEADLINE )); do
+	sleep 60
 	capture seed_state lib_py mx_events.py fetch "${ROOM_ID}" "${SEED_EVENT}" \
 		--timeout 10 --via-messages
 	if ((SC_STATUS == 0)); then
 		verdict="$(printf '%s' "${seed_state}" | aggregation_verdict "${EDIT_2_EVENT}")" || true
 		printf '%s' "${verdict}" | grep -q '"problems": \[\]' && break
 	fi
-	sleep 2
 done
 [[ -n ${verdict} ]] ||
 	verdict='{"problems": ["no /messages read succeeded within the aggregation window"], "replace": {}}'
