@@ -224,7 +224,36 @@ if ((SC_STATUS != 0)) || ! printf '%s' "${out}" | grep -q "\"time\": ${SEED_TELE
 	SC_FAIL "relay-a telemetry plugin did not record the seed within 60s (graph would have no real rows)" \
 		"plugin_data verdict: ${out}"
 fi
-SEED_NODE_ID="$(jq_get "${out}" rows.0.meshtastic_id | tr -d '"')"
+# SEED_NODE_ID must come from the row that MATCHES this run's seed, never
+# rows.0: the poll returns ALL plugin_data rows in insertion order and
+# rows.0 is the primary node's bring-up background-telemetry row, so
+# attributing rows.0 to the seed pointed the !nodes observation below at a
+# node whose node DB carries no position ("No fields available"). The seed
+# row lives under the a-peer, the node that transmitted it.
+capture seed_row tools_exec python3 -c '
+import json, sys
+payload = json.load(sys.stdin)
+seed_time, seed_battery = sys.argv[1], int(sys.argv[2])
+for row in payload.get("rows") or []:
+    data = row.get("data")
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except ValueError:
+            continue
+    if not isinstance(data, dict):
+        continue
+    if str(data.get("time")) == seed_time and data.get("batteryLevel") == seed_battery:
+        print(row.get("meshtastic_id") or "")
+        break
+else:
+    sys.exit(3)
+' "${SEED_TELEMETRY_TIME}" "${SEED_BATTERY}" < <(printf '%s' "${out}")
+if ((SC_STATUS != 0)) || [[ -z ${seed_row} ]]; then
+	SC_FAIL "plugin_data has no row matching this run's seed (time=${SEED_TELEMETRY_TIME} battery=${SEED_BATTERY}); cannot attribute the seed node" \
+		"plugin_data verdict: ${out}"
+fi
+SEED_NODE_ID="${seed_row}"
 SC_PASS "telemetry seed ingested by relay-a (plugin_data row with the seed values)" \
 	"db=${MAP_DB_A} node=${SEED_NODE_ID} expected_battery=${SEED_BATTERY} telemetry_time=${SEED_TELEMETRY_TIME}"
 
