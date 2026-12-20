@@ -1730,6 +1730,59 @@ PYLXMFROOM
   docker compose --profile normal exec -T medre-normal python /opt/lab-tools/lxmf_counterpart.py --identity /data-lxmf/peer.identity --reticulum-config /data-lxmf/reticulum-peer --storage /data-lxmf/peer-router --timeout 240"
 		fi
 	else
+		if ((WITH_MEDRE)); then
+			# The meshtastic adapter arms a content-independent startup
+			# packet drain (config startup_packet_drain_seconds, default
+			# 15.0) on each radio session's FIRST client install, ~1s
+			# after the relay process starts. Live packets delivered
+			# inside the window are dropped BY DESIGN: they are
+			# indistinguishable from the FROMRADIO replay backlog the
+			# node empties on connect (the adapter deliberately judges
+			# nothing by content there; the rxTime-freshness gate covers
+			# only reconnect installs). The stress topology makes @medre
+			# the OWNER of #lab-alpha-ch0, and the interop smoke asserts
+			# the owner's event, so an injection landing inside the
+			# window loses that event and the smoke times out:
+			# 2026-12-20 stress-bringup-diag — 3/3 deterministic
+			# --with-medre failures with the injection ~12.5s after
+			# radio-a install (window 15.0s, ~2.7s remaining when the
+			# smoke text was dropped), at BOTH core pins; the earlier
+			# stress lane's pass cleared the window by less than 3s.
+			# Hold the smoke until both radios' windows have provably
+			# closed: relay start + install slack + window. The smoke's
+			# own assertions remain the proof the relay actually relays.
+			drain_window="$(sed -n 's/^[[:space:]]*startup_packet_drain_seconds:[[:space:]]*"\{0,1\}\([0-9.]\+\)"\{0,1\}[[:space:]]*$/\1/p' lab/state/config/medre-relay.yaml | head -1)"
+			drain_window="${drain_window:-15.0}"
+			drain_hold="$(python3 - "${drain_window}" <<'PYDRAINGATE'
+import datetime
+import subprocess
+import sys
+import time
+
+window = float(sys.argv[1])
+started_at = subprocess.check_output(
+    [
+        "docker",
+        "inspect",
+        "medre-lab-medre-relay",
+        "--format",
+        "{{.State.StartedAt}}",
+    ],
+    text=True,
+).strip()
+started = datetime.datetime.fromisoformat(
+    started_at.replace("Z", "+00:00")
+).timestamp()
+# Observed process-start -> first client install lag is ~1.3s on this
+# rig; 3s slack covers it and keeps the gate honest without waiting on
+# the adapter's lazily-emitted window-end log lines.
+remaining = (started + window + 3.0) - time.time()
+print(f"{max(0.0, min(remaining, 60.0)):.1f}")
+PYDRAINGATE
+)"
+			log "Startup drain gate: holding the smoke ${drain_hold}s (meshtastic startup packet drain window=${drain_window}s + install slack)"
+			sleep "${drain_hold}"
+		fi
 		log "Running interop smoke (peer-a radio -> #lab-alpha-ch0 -> relay B -> Beta radio)"
 		"${COMPOSE[@]}" exec -T lab-tools python /opt/lab-tools/smoke.py
 		if ((WITH_MEDRE)); then
