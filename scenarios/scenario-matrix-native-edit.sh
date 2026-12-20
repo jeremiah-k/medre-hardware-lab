@@ -159,6 +159,11 @@ PACKET_C="$(medre_outbound_packet "${SEED_EVENT}")"
 SC_PASS "seed bridged end to end (probe precondition)" \
 	"seed_event=${SEED_EVENT} medre_packet=${PACKET_C}"
 
+# Convergence bound for the Synapse-side relation index (see the aggregation
+# fetch below): the m.replace rows can lag the edits by minutes under the
+# rig's bridge write load.
+AGGREGATION_WAIT_SECONDS="${AGGREGATION_WAIT_SECONDS:-180}"
+
 # =============================================================================
 # Act 1 - FIRST edit of the seed (armed absence window #1).
 # =============================================================================
@@ -217,7 +222,15 @@ assert_room_clean "${SINCE_EDIT_2}" "second edit"
 # empty m.relations bundle minutes after the edits, /messages bundled the
 # latest replace, /v1/relations listed both edits latest-first). Same
 # assertion, correct instrument.
-capture seed_state lib_py mx_events.py fetch "${ROOM_ID}" "${SEED_EVENT}" --timeout 30 --via-messages
+# The /messages read polls until the server's relation index carries the
+# edits: on this Synapse build m.replace relation rows are indexed LATE
+# under the rig's bridge write load (measured 2026-12-20: the seed's
+# /messages serialization lacked the replace bundle through a 30s poll
+# during the scenario while event_relations held both edit rows within
+# ~2min of the edits; a quiet room indexes instantly). The bound covers
+# that convergence; the walk exits as soon as the bundled seed appears.
+capture seed_state lib_py mx_events.py fetch "${ROOM_ID}" "${SEED_EVENT}" \
+	--timeout "${AGGREGATION_WAIT_SECONDS}" --via-messages
 ((SC_STATUS == 0)) || SC_FAIL "could not fetch the seed event from Synapse (aggregation check)" \
 	"${seed_state}"
 verdict="$(printf '%s' "${seed_state}" | tools_exec python3 -c '
