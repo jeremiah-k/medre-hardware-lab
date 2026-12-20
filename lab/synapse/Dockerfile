@@ -17,8 +17,9 @@
 # The digest pin is tracked by Renovate's dockerfile manager (see
 # renovate.json); compose references this build via medre-lab/synapse-lab.
 # =============================================================================
-# Pinned upstream base (Renovate tracks this FROM digest): v1.149.0.
-FROM matrixdotorg/synapse@sha256:51cd87504ab4e6816d5587f2c75f5a3f7da3af348fa74feaf5003c01906e0d2e
+# Pinned upstream base (Renovate tracks this FROM digest): v1.167.1, the
+# same tag@digest the qualification evidence and the core compose pin carry.
+FROM matrixdotorg/synapse:v1.167.1@sha256:7349ce7195d8154b9aa1ba683cbae695d94b8eae172819bd3b372b94f2eb0550
 
 RUN mkdir -p /data && chown 991:991 /data
 

@@ -85,3 +85,17 @@ def test_meshtasticd_base_floats_on_the_alpha_tag_without_renovate():
         if "meshtastic/meshtasticd" in item.get("matchPackageNames", [])
     )
     assert rule.get("enabled") is False
+
+
+def test_synapse_base_is_pinned_to_the_qualification_digest():
+    """The wrapper must build on the exact Synapse tag@digest the
+    qualification evidence and the core compose pin carry: qualification ran
+    against that image, and a wrapper silently floating to another base
+    would disconnect the lab's provenance from its evidence. Renovate tracks
+    this digest, so a moved pin updates this assertion alongside the
+    Dockerfile."""
+    dockerfile = (ROOT / "lab/synapse/Dockerfile").read_text()
+    from_lines = [line for line in dockerfile.splitlines() if line.startswith("FROM ")]
+    assert from_lines == [
+        "FROM matrixdotorg/synapse:v1.167.1@sha256:7349ce7195d8154b9aa1ba683cbae695d94b8eae172819bd3b372b94f2eb0550"
+    ]

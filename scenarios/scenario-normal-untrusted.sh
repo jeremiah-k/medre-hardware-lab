@@ -12,9 +12,11 @@
 #   1. No radio traffic on ANY mesh carries a forged claim (collectors on
 #      a-peer, b-peer and c-peer across the whole claim window): no bridge
 #      adopts the forged provenance and no peer-trust is granted. The
-#      visible authored body MAY relay (documented mmrelay contract for
-#      untrusted users; the medre bridge's visible-text policy is observed
-#      and reported - only CLAIM adoption is a failure).
+#      visible authored body of a claim-bearing event is dropped on the
+#      reconciled mmrelay line (#865: untrusted claim-bearing events are
+#      dropped, never downgraded to text; ordinary text without the
+#      reserved medre key still relays). The medre bridge's visible-text
+#      policy is observed and reported - only CLAIM adoption is a failure.
 #   2. mmrelay message maps (A and B): any row keyed by the forged event
 #      carries only the local meshnet label and that relay's own numeric
 #      packet id - never UntrustedClaims or 999001 (mirrors
@@ -205,7 +207,7 @@ print(",".join(str(r.get("meshtastic_id")) for r in rows))')"
 	SC_PASS "relay-a relayed only the visible text with local attribution" \
 		"db=${MAP_DB_A} meshnet=${meshnet_a} packet_ids=${ids_a}"
 else
-	SC_LOG "NOTE: relay-a did not map the forged event's visible text (observed behavior; untrusted-forged-envelope documents the baseline)"
+	SC_LOG "NOTE: relay-a did not map the forged event's visible text (the untrusted-claim drop posture; untrusted-forged-envelope documents the baseline)"
 fi
 
 # medre state: whatever the medre bridge did with the forged event's visible
