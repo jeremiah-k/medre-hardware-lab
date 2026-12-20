@@ -52,6 +52,7 @@ capture probe_out athead_run discord "${SCENARIO_DIR}/lib/discord_probe.py" edit
 	--human-author "${DISCORD_FAKE_HUMAN_AUTHOR}"
 ((SC_STATUS == 0)) || SC_FAIL "the at-head discord probe failed during the edit drive" \
 	"${probe_out}"
+athead_facts "${probe_out}"
 read -r RELAY_MESSAGE_ID HUMAN_MESSAGE_ID <<<"$(python3 -c \
 	'import json, sys; facts = json.loads(sys.argv[1]); print(facts["relay_message_id"], facts["human_message_id"])' \
 	"${ATHEAD_PROBE_FACTS}")"

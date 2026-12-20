@@ -49,6 +49,7 @@ capture probe_out athead_run discord "${SCENARIO_DIR}/lib/discord_probe.py" reac
 	--human-author "${DISCORD_FAKE_HUMAN_AUTHOR}"
 ((SC_STATUS == 0)) || SC_FAIL "the at-head discord probe failed during the reaction drive" \
 	"${probe_out}"
+athead_facts "${probe_out}"
 MESSAGE_ID="$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["message_id"])' \
 	"${ATHEAD_PROBE_FACTS}")"
 SC_LOG "the baseline send stored native message ${MESSAGE_ID}"

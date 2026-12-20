@@ -51,6 +51,7 @@ capture probe_out athead_run telegram "${SCENARIO_DIR}/lib/telegram_probe.py" ed
 	--topic "${TELEGRAM_FAKE_TOPIC}"
 ((SC_STATUS == 0)) || SC_FAIL "the at-head telegram probe failed during the edit drive" \
 	"${probe_out}"
+athead_facts "${probe_out}"
 UPDATE_ID="$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["update_id"])' \
 	"${ATHEAD_PROBE_FACTS}")"
 SC_LOG "the fake assigned update_id ${UPDATE_ID} to the queued edit"
