@@ -23,15 +23,21 @@
 #   3. Same-mesh inertness: the local mmrelay (same meshnet as the medre bot)
 #      must NOT re-bridge the medre reacted copy (no message_map row: rows
 #      exist only after confirmed radio sends).
-#   4. Cross-mesh re-bridge (r15 fixes): the FAR mmrelay, trusting the medre
-#      bot via trusted_relays, bridges the peer reacted event back to ITS
-#      mesh:
-#        * WITHOUT re-prefixing: the transmitted body must equal the medre
-#          event's authored body (stripped) - the far relay must not prepend
-#          its own attribution prefix to an already-authored peer body;
-#        * WITHIN the radio UTF-8 byte limit (<= mmrelay
-#          DEFAULT_MESSAGE_TRUNCATE_BYTES == medre max_text_bytes == 227);
-#        * as a plain authored send (no reply_id), exactly once.
+#   4. Cross-mesh leg, per variant (r15 fixes + the closed bridge ring):
+#      alpha - the far relay (relay-b) still bridges the peer reacted event
+#        back to the Beta mesh via the single kept #lab-alpha-ch0 -> Beta ch0
+#        interop leg; the transmitted body must be the medre event's authored
+#        body (stripped, no re-prefix by the far relay), within the radio
+#        UTF-8 byte limit (<= mmrelay DEFAULT_MESSAGE_TRUNCATE_BYTES ==
+#        medre max_text_bytes == 227), as a plain authored send (no
+#        reply_id), exactly once.
+#      beta - the closed ring guarantees the ABSENCE of the cross-mesh
+#        echo: the fix removed relay-a's re-relay of BetaLab-claimed posts
+#        onto the Alpha radio, so the Beta-room reaction must NOT reach the
+#        far Alpha sniffer within the window. The sniffer still runs the
+#        full window and its timeout record (packets seen, transport drops)
+#        is the collected evidence; a window poisoned by transport drops
+#        proves nothing and fails the scenario.
 #
 # Radio observation is on the FAR mesh's PEER node, armed before the tapback
 # injection: the injection contends only the NEAR peer's client slot, the
@@ -65,6 +71,7 @@ run_case() {
 	local far_host="$8" far_port="$9" key="${10}"
 	local marker since_ms out event_id medre_packet=""
 	local react_json react_id react_body match_line sniffed_text byte_count rows_count
+	local sniff_record absence_verdict
 
 	marker="MEDRE-REACT-${variant}-$(SC_UID)"
 
@@ -139,23 +146,71 @@ print(packets[0] if packets else "")
 	SC_PASS "[${variant}] mmrelay peer copy inert on the origin mesh (no map row)" \
 		"reacted_event=${react_id} db=${local_map_db}"
 
-	# --- Far-mesh re-bridge: no re-prefix, byte limit, plain send -------------------
-	if wait_until "$((MATRIX_WAIT_SECONDS + SNIFF_WAIT_SECONDS))" grep -q '"match"' "${SNIFF}"; then
-		match_line="$(grep -o '{"match":.*}' "${SNIFF}" | head -1)"
+	# --- Far-mesh leg: per-variant expectation over the same sniffed window ---------
+	# alpha: the kept #lab-alpha-ch0 -> Beta ch0 interop leg must still re-bridge
+	# the peer reaction (no re-prefix, within the byte limit, plain send).
+	# beta: the closed bridge ring removed relay-a's re-relay of BetaLab-claimed
+	# posts onto the Alpha radio, so the same sniffed window must hold ZERO
+	# matches for the reaction key - the sniffer's own timeout record is the
+	# collected evidence, never a skip.
+	if [[ ${variant} == "beta" ]]; then
+		# Wait out the full window: radio.py listen exits only on a match or
+		# on its own timeout record, and "packets_seen" prints in both. A
+		# record without any "match" line is a completed zero-capture window.
+		wait_until "$((MATRIX_WAIT_SECONDS + SNIFF_WAIT_SECONDS + 15))" \
+			grep -q '"packets_seen"' "${SNIFF}" ||
+			SC_FAIL "[${variant}] Alpha-air sniffer produced no window record (absence unprovable)" \
+				"sniffer log: $(cat "${SNIFF}")" $'\n'"reacted_event=${react_id} key=${key}"
+		if grep -q '"match"' "${SNIFF}"; then
+			match_line="$(grep -o '{"match":.*}' "${SNIFF}" | head -1)"
+			SC_FAIL "[${variant}] closed ring violated: the Beta-room reaction reached the Alpha radio" \
+				"match: ${match_line}" $'\n'"sniffer log: $(cat "${SNIFF}")" \
+				$'\n'"reacted_event=${react_id} key=${key}"
+		fi
+		sniff_record="$(grep '"packets_seen"' "${SNIFF}" | tail -1)"
+		absence_verdict="$(printf '%s' "${sniff_record}" | tools_exec python3 -c '
+import json, sys
+record = json.load(sys.stdin)
+key = sys.argv[1]
+drops = record.get("transport_drops") or []
+recent = record.get("packets_seen") or []
+print(json.dumps({
+    "timed_out": record.get("error") == "no matching packet on the sniffed stream",
+    "armed_for_key": record.get("expect_text") == key,
+    "recent_packets": len(recent),
+    "recent_texts": [p.get("text") or "" for p in recent],
+    "poisoned": bool(drops),
+    "transport_drops": drops,
+}))' "${key}")"
+		printf '%s' "${absence_verdict}" | grep -q '"timed_out": true' ||
+			SC_FAIL "[${variant}] Alpha sniffer record is not a completed zero-capture window" \
+				"verdict: ${absence_verdict}" $'\n'"sniffer record: ${sniff_record}"
+		printf '%s' "${absence_verdict}" | grep -q '"armed_for_key": true' ||
+			SC_FAIL "[${variant}] Alpha sniffer was not armed for the reaction key (window record disagrees with the armed filter)" \
+				"verdict: ${absence_verdict}" $'\n'"key=${key}"
+		printf '%s' "${absence_verdict}" | grep -q '"poisoned": false' ||
+			SC_FAIL "[${variant}] Alpha zero-capture window POISONED (the sniffer's transport dropped queued packets mid-window): the clean zero is not absence evidence" \
+				"verdict: ${absence_verdict}" $'\n'"a dropped-queued-packet window cannot distinguish radio silence from packet loss; rerun on a quiet rig"
+		SC_PASS "[${variant}] closed ring holds: the Beta-room reaction never reached the Alpha radio" \
+			"key=${key} window=$((MATRIX_WAIT_SECONDS + SNIFF_WAIT_SECONDS))s" \
+			$'\n'"verdict: ${absence_verdict}" $'\n'"reacted_event=${react_id}"
 	else
-		match_line=""
-	fi
-	[[ -n ${match_line} ]] ||
-		SC_FAIL "[${variant}] far relay never bridged the medre peer reaction to its mesh" \
-			"sniffer log: $(cat "${SNIFF}")" $'\n'"reacted_event=${react_id} key=${key}"
+		if wait_until "$((MATRIX_WAIT_SECONDS + SNIFF_WAIT_SECONDS))" grep -q '"match"' "${SNIFF}"; then
+			match_line="$(grep -o '{"match":.*}' "${SNIFF}" | head -1)"
+		else
+			match_line=""
+		fi
+		[[ -n ${match_line} ]] ||
+			SC_FAIL "[${variant}] far relay never bridged the medre peer reaction to its mesh" \
+				"sniffer log: $(cat "${SNIFF}")" $'\n'"reacted_event=${react_id} key=${key}"
 
-	# The m.emote fallback body legitimately CONTAINS double quotes
-	# (reacted 🦄 to "<preview>") - extract via JSON (83b6869), never tr -d '"'.
-	react_body="$(printf '%s' "${react_json}" | tools_exec python3 -c '
+		# The m.emote fallback body legitimately CONTAINS double quotes
+		# (reacted 🦄 to "<preview>") - extract via JSON (83b6869), never tr -d '"'.
+		react_body="$(printf '%s' "${react_json}" | tools_exec python3 -c '
 import json, sys
 payload = json.load(sys.stdin)
 print(payload.get("event", {}).get("content", {}).get("body") or "")')"
-	sniff_verdict="$(printf '%s' "${match_line}" | tools_exec python3 -c "
+		sniff_verdict="$(printf '%s' "${match_line}" | tools_exec python3 -c "
 import json, sys
 payload = json.load(sys.stdin)
 view = payload.get('match') or {}
@@ -186,17 +241,18 @@ if key not in text:
     problems.append(f'exact key {key!r} missing from the transmitted body')
 print(json.dumps({'problems': problems, 'sniffed': text, 'medre_body': stripped}))
 " "${react_body}" "${key}" "${MEDRE_TRUNCATE_BYTES}")"
-	printf '%s' "${sniff_verdict}" | grep -q '"problems": \[\]' ||
-		SC_FAIL "[${variant}] far-mesh peer reaction re-bridge violates the r15 contract" \
-			"verdict: ${sniff_verdict}" $'\n'"match: ${match_line}" $'\n'"medre reacted event: ${react_json}"
+		printf '%s' "${sniff_verdict}" | grep -q '"problems": \[\]' ||
+			SC_FAIL "[${variant}] far-mesh peer reaction re-bridge violates the r15 contract" \
+				"verdict: ${sniff_verdict}" $'\n'"match: ${match_line}" $'\n'"medre reacted event: ${react_json}"
 
-	byte_count="$(printf '%s' "${match_line}" | tools_exec python3 -c '
+		byte_count="$(printf '%s' "${match_line}" | tools_exec python3 -c '
 import json, sys
 view = (json.load(sys.stdin).get("match") or {})
 print(len((view.get("text") or "").encode("utf-8")))
 ')"
-	SC_PASS "[${variant}] far relay bridged the peer reaction without re-prefixing, within the byte limit" \
-		"sniffed_bytes=${byte_count} limit=${MEDRE_TRUNCATE_BYTES} medre_event=${react_id}" $'\n'"verdict: ${sniff_verdict}"
+		SC_PASS "[${variant}] far relay bridged the peer reaction without re-prefixing, within the byte limit" \
+			"sniffed_bytes=${byte_count} limit=${MEDRE_TRUNCATE_BYTES} medre_event=${react_id}" $'\n'"verdict: ${sniff_verdict}"
+	fi
 
 	stop_sniffer "${SNIFF_PID}" "${SNIFF}"
 	trap - EXIT
