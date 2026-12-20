@@ -44,12 +44,19 @@ export TELEGRAM_FAKE_SERVICE TELEGRAM_FAKE_URL TELEGRAM_FAKE_TOKEN \
 	FAKE_PROBE_IMAGE FAKE_LEG_VENVS FAKE_WAIT_SECONDS
 
 # --- Control-plane IO (host-side; the fakes publish loopback) -----------------
-# fake_get BASE PATH: one GET, body on stdout, nonzero on any error.
+# fake_get BASE PATH | fake_get FULL-URL: one GET, body on stdout, nonzero on
+# any error. The leg guard passes the pre-joined state URL as one argument.
 fake_get() {
-	python3 - "$1" "$2" <<'PYFAKEGET'
+	local url
+	if (($# >= 2)); then
+		url="$1$2"
+	else
+		url="$1"
+	fi
+	python3 - "$url" <<'PYFAKEGET'
 import sys, urllib.request
 
-with urllib.request.urlopen(sys.argv[1] + sys.argv[2], timeout=10) as response:
+with urllib.request.urlopen(sys.argv[1], timeout=10) as response:
     print(response.read().decode())
 PYFAKEGET
 }
