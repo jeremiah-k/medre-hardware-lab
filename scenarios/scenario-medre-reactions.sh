@@ -258,16 +258,20 @@ print(len((view.get("text") or "").encode("utf-8")))
 	trap - EXIT
 }
 
-run_case "alpha" "${ROOM_ALPHA_CH0_ID}" "${HUMAN_ALICE_LOCALPART}" \
+# The alpha/beta cases are independent families: a case that fails (or cannot
+# start) is recorded and its sibling still runs; the family verdict is decided
+# once below (2026-12-20: beta used to be forfeited whenever alpha failed).
+sc_family_case "alpha" -- run_case "alpha" "${ROOM_ALPHA_CH0_ID}" "${HUMAN_ALICE_LOCALPART}" \
 	"${MEDRE_DB_A}" "${MAP_DB_A}" \
 	"${NODE_A_PEER_HOST}" "${NODE_A_PEER_PORT}" \
 	"${NODE_B_PEER_HOST}" "${NODE_B_PEER_PORT}" \
 	"🦄"
 
-run_case "beta" "${ROOM_BETA_CH0_ID}" "${HUMAN_BOB_LOCALPART}" \
+sc_family_case "beta" -- run_case "beta" "${ROOM_BETA_CH0_ID}" "${HUMAN_BOB_LOCALPART}" \
 	"${MEDRE_DB_B}" "${MAP_DB_B}" \
 	"${NODE_B_PEER_HOST}" "${NODE_B_PEER_PORT}" \
 	"${NODE_A_PEER_HOST}" "${NODE_A_PEER_PORT}" \
 	"👍🏽"
 
 SC_LOG "[${SCENARIO}] complete"
+sc_family_finish

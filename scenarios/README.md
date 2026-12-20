@@ -57,6 +57,15 @@ FAIL. `SKIP` is neutral: an optional rig feature is absent and the scenario
 says exactly which. Scripts exit `0` PASS, `2` SKIP, anything else FAIL.
 Every assertion prints the evidence it checked.
 
+Scenario families with several independent cases (`run_case` alpha/beta,
+the ch0/ch2 variants) route every case through `sc_family_case`
+(scenarios/lib/common.sh): a case that fails, or cannot start, is recorded
+as FAIL / NOT RUN with its reason while its siblings still run, each
+case's EXIT teardown still fires for it, and `sc_family_finish` decides the
+family verdict once at the end (any FAIL → `1`; otherwise any NOT RUN →
+neutral `2`; a fully passing family adds no output). A family never
+forfeits its later cases to its first failing one.
+
 ## How scenarios access the rig
 
 All helpers execute inside `lab-tools`:

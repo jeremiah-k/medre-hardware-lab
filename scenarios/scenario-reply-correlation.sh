@@ -163,14 +163,18 @@ run_variant() {
 }
 
 # --- Variant 1: primary channel (omitted on the wire => defaults to "0") -----
-run_variant "ch0" "${ROOM_ALPHA_CH0_ID}" "" "0"
+# Each variant is recorded on its own; a variant that fails or cannot start
+# (optional rig room absent) no longer forfeits its sibling.
+sc_family_case "ch0" -- run_variant "ch0" "${ROOM_ALPHA_CH0_ID}" "" "0"
 
 # --- Variant 2: secondary channel 2 -------------------------------------------
 if [[ -n ${ROOM_ALPHA_CH2_ID} ]]; then
-	run_variant "ch2" "${ROOM_ALPHA_CH2_ID}" "2" "2"
+	sc_family_case "ch2" -- run_variant "ch2" "${ROOM_ALPHA_CH2_ID}" "2" "2"
 else
-	SC_SKIP "secondary-channel variant needs the rig's #lab-alpha-ch2 room" \
+	sc_family_case_not_run "ch2" \
+		"secondary-channel variant needs the rig's #lab-alpha-ch2 room" \
 		"publish ROOM_ALPHA_CH2_ALIAS in lab/state/scenario.env (scenarios/README.md)"
 fi
 
 SC_LOG "[${SCENARIO}] complete"
+sc_family_finish
