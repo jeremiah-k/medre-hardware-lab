@@ -184,7 +184,7 @@ print(json.dumps({
     "expect": expect,
     "want": want,
 }))
-	sys.exit(0 if ok else 1)
+sys.exit(0 if ok else 1)
 ' "$1" "$2" "$3" "$4"
 }
 
