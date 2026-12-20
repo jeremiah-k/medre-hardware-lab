@@ -140,7 +140,6 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -278,12 +277,14 @@ def line_time(line: str) -> float | None:
 
 # The idle-link probe's retirement line: the pump names the probe as the
 # failure reason and retires through its normal retire path.
-# The probe's failure reason carries nested parentheses in the wild
-# ("probe unanswered (no_event_received)", "probe timed out"), so the
-# reason is matched loosely and the line is anchored by its fixed ends.
+# The reason reaches the log through str(exc), which carries no
+# exception-class prefix, so the "RuntimeError: " prefix is optional;
+# the probe phrase, the loosely matched reason (nested parentheses in
+# the wild: "probe unanswered (no_event_received)", "probe timed out"),
+# and the "retiring connection" tail stay required.
 PROBE_RETIREMENT = re.compile(
-    r"receive pump failed \(RuntimeError: idle-link liveness probe.*\); "
-    r"retiring connection",
+    r"receive pump failed \((?:RuntimeError: )?idle-link liveness probe"
+    r".*\); retiring connection",
     re.IGNORECASE,
 )
 
@@ -1683,8 +1684,11 @@ class FaultMatrix:
         self.bridge_stop_evidence: dict = {}
 
     def capture_case_logs(
-        self, name: str, captured: dict[str, str] | None = None
-    ) -> None:
+        self,
+        name: str,
+        captured: dict[str, str] | None = None,
+        partial: bool = False,
+    ) -> list[str]:
         """Save each fault-rig container's timestamped log into the evidence.
 
         Called at the end of every case, BEFORE the end-of-run drain or any
@@ -1695,19 +1699,31 @@ class FaultMatrix:
         has since been removed: the bounded selective-drop case freezes
         its MEDRE (log captured, client stopped) before the accounting,
         so its log is saved from the freeze capture.
+        With ``partial``, a container that cannot be read (an early exit
+        before that container started) is skipped instead of raising, so
+        a not-run verdict still saves whatever evidence exists; the
+        unread container names are returned either way.
         """
         captured = captured or {}
+        unread: list[str] = []
         for container, suffix in (
             (PROXY, "proxy"),
             (MEDRE_FAULT, "medre"),
             (REPEATER_A, "repeater-a"),
         ):
-            merged = (
-                captured[container]
-                if container in captured
-                else timestamped_logs(container)
-            )
+            try:
+                merged = (
+                    captured[container]
+                    if container in captured
+                    else timestamped_logs(container)
+                )
+            except Exception:  # noqa: BLE001 - partial capture is best effort
+                if not partial:
+                    raise
+                unread.append(container)
+                continue
             (self.dir / f"{name}.{suffix}.log").write_text(merged, encoding="utf-8")
+        return unread
 
     def companion_queue_snapshot(self, label: str) -> dict:
         """WAL-aware snapshot of companion A's queue: one entry per row.
@@ -1749,6 +1765,19 @@ class FaultMatrix:
     def not_run(self, name: str, reason: str, extra: dict | None = None) -> None:
         payload = {"case": name, "pass": False, "status": "NOT RUN", "reason": reason}
         payload.update(extra or {})
+        # Evidence parity with measured_failure: the container logs are
+        # captured BEFORE the verdict row is written, so a not-run row
+        # also carries the log text that explains why the case could not
+        # run.  Capture is partial: a container that never started cannot
+        # be read, its name is recorded instead, and a capture that fails
+        # outright is noted in the row rather than replacing the verdict.
+        try:
+            unread = self.capture_case_logs(name, partial=True)
+        except Exception as exc:  # noqa: BLE001 - the verdict must survive
+            payload["log_capture_failure"] = f"{type(exc).__name__}: {exc}"
+        else:
+            if unread:
+                payload["logs_not_captured"] = unread
         self.write(name, payload)
         self.results[-1]["status"] = "NOT RUN"
 
@@ -3136,9 +3165,8 @@ class FaultMatrix:
                 },
             )
         except Exception as exc:  # pragma: no cover - defensive
+            # not_run captures the container logs before writing the row.
             self.not_run(name, f"{type(exc).__name__}: {exc}")
-            with suppress(OSError, RuntimeError, subprocess.SubprocessError):
-                self.capture_case_logs(name)
         finally:
             if fault_path is not None:
                 write_fault(fault_path, {})
@@ -3478,9 +3506,8 @@ class FaultMatrix:
                 },
             )
         except Exception as exc:  # pragma: no cover - defensive
+            # not_run captures the container logs before writing the row.
             self.not_run(name, f"{type(exc).__name__}: {exc}")
-            with suppress(OSError, RuntimeError, subprocess.SubprocessError):
-                self.capture_case_logs(name)
 
         # -- the silent dead-link case ---------------------------------------
         finally:
@@ -3778,9 +3805,8 @@ class FaultMatrix:
                 },
             )
         except Exception as exc:  # pragma: no cover - defensive
+            # not_run captures the container logs before writing the row.
             self.not_run(name, f"{type(exc).__name__}: {exc}")
-            with suppress(OSError, RuntimeError, subprocess.SubprocessError):
-                self.capture_case_logs(name)
         finally:
             if fault_path is not None:
                 write_fault(fault_path, {})
@@ -4039,9 +4065,8 @@ class FaultMatrix:
                 },
             )
         except Exception as exc:  # pragma: no cover - defensive
+            # not_run captures the container logs before writing the row.
             self.not_run(name, f"{type(exc).__name__}: {exc}")
-            with suppress(OSError, RuntimeError, subprocess.SubprocessError):
-                self.capture_case_logs(name)
         finally:
             if fault_path is not None:
                 write_fault(fault_path, {})
