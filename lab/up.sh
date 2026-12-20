@@ -923,6 +923,18 @@ log "Starting the adapter-at-head fakes (telegram Bot API, discord REST+gateway,
 #   - normal-profile room mapping: under --normal each relay maps ONLY the
 #     two shared bridge rooms (ch0/ch2); under the stress/default profiles
 #     the four per-meshnet rooms are kept.
+#   - medre-profile room mapping: under --with-medre relay-a maps ONLY the
+#     Alpha rooms and relay-b keeps its Beta rooms plus the single
+#     #lab-alpha-ch0 -> Beta ch0 interop leg. Closes the stress-topology
+#     bridge ring: with all four rooms mapped on both relays, one radio
+#     receive was posted into BOTH ch0 rooms (mmrelay renders a packet into
+#     every room mapped at its channel index) and relay-a re-relayed
+#     BetaLab-claimed posts back onto the Alpha radio, cycling through
+#     medre's radio->Matrix renders. Under this mapping a BetaLab render
+#     reaches no radio: relay-a no longer maps the Beta rooms, and relay-b's
+#     own-node filter plus the trusted-envelope meshtastic_id dedup stop any
+#     re-bridge of its own Beta transmissions. The default and --normal
+#     paths keep the four-room committed mapping.
 log "Generating relay configs into lab/state/config/"
 for relay in "${RELAYS[@]}"; do
 	cp "lab/config/mmrelay-${relay}.yaml" "lab/state/config/mmrelay-${relay}.yaml"
@@ -959,6 +971,54 @@ pattern = re.compile(
 RELAY_BLOCKS = {
     "a": (E2EE_BRIDGE_BLOCK, "#lab-bridge (ch0) + #lab-bridge-ch2 (ch2) + #lab-bridge-e2ee (ch0)"),
     "b": (PLAINTEXT_BRIDGE_BLOCK, "#lab-bridge (ch0) + #lab-bridge-ch2 (ch2)"),
+}
+for relay, (block, summary) in RELAY_BLOCKS.items():
+    path = f"lab/state/config/mmrelay-{relay}.yaml"
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+    new_text, count = pattern.subn(block, text)
+    if count != 1:
+        raise SystemExit(
+            f"mmrelay-{relay}: expected exactly one matrix_rooms block, "
+            f"matched {count} in {path}"
+        )
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(new_text)
+    print(f"  mmrelay-{relay}: matrix_rooms -> {summary}")
+PYROOMS
+fi
+
+# Medre-profile room mapping (generated copies only): see the patch summary
+# above. relay-a keeps one room per channel index on the radio it owns (the
+# duplicate generator was exactly the second ch0 room); relay-b drops ONLY
+# the alpha-ch2 leg (its alpha-ch0 interop leg and both Beta rooms stay).
+if ((WITH_MEDRE)); then
+	log "Restricting mmrelay room mapping to own-mesh rooms + the alpha-ch0 interop leg (medre profile; bridge ring closed)"
+	python3 - <<'PYROOMS'
+import re
+
+ALPHA_BLOCK = (
+    "matrix_rooms:\n"
+    '  - id: "#lab-alpha-ch0:lab.test"\n'
+    "    meshtastic_channel: 0\n"
+    '  - id: "#lab-alpha-ch2:lab.test"\n'
+    "    meshtastic_channel: 2\n"
+)
+BETA_INTEROP_BLOCK = (
+    "matrix_rooms:\n"
+    '  - id: "#lab-alpha-ch0:lab.test"\n'
+    "    meshtastic_channel: 0\n"
+    '  - id: "#lab-beta-ch0:lab.test"\n'
+    "    meshtastic_channel: 0\n"
+    '  - id: "#lab-beta-ch2:lab.test"\n'
+    "    meshtastic_channel: 2\n"
+)
+pattern = re.compile(
+    r"matrix_rooms:\n(?:  - id:.*\n    meshtastic_channel: \d+\n)+"
+)
+RELAY_BLOCKS = {
+    "a": (ALPHA_BLOCK, "#lab-alpha-ch0 (ch0) + #lab-alpha-ch2 (ch2)"),
+    "b": (BETA_INTEROP_BLOCK, "#lab-alpha-ch0 (ch0, interop) + #lab-beta-ch0 (ch0) + #lab-beta-ch2 (ch2)"),
 }
 for relay, (block, summary) in RELAY_BLOCKS.items():
     path = f"lab/state/config/mmrelay-{relay}.yaml"
