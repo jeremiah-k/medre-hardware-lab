@@ -4,7 +4,11 @@ Use this campaign to qualify one or more installed adapter wheels with
 released MEDRE and the Matrix adapter. It runs a disposable local Synapse
 server and uses the pinned Hikari and aiogram clients over loopback with
 synthetic credentials. The provider fixtures model the HTTP and Gateway
-responses needed for the route. No external bot account is needed.
+responses needed for the route. No external bot account is needed. The
+Telegram fixture serves only the subscription a wheel declares at
+`getUpdates`: released 0.3.x wheels (`message`) and the 0.4.0 line
+(`message`, `edited_message`, `message_reaction`) both qualify; any other
+combination fails the wire gate.
 
 The IRC case additionally runs a disposable local ergo server (see
 below); its provider side is a real pydle counterpart client, not a
