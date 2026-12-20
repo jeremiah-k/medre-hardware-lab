@@ -170,16 +170,22 @@ routes:
     # indicator in #lab-bridge (ch0) forwards to #lab-bridge-ch2 under the
     # relay identity (@medre:lab.test, never the human's mxid). The lease is
     # the snapshot default MAX_TYPING_SECONDS = 30s (core contracts/typing.py).
-    # Constraint (core runtime/builder.py): EVERY forward_typing route's
-    # source AND target adapters must be native typing-sender ports — in this
-    # rig only the matrix adapter is one, so radio-c/lxmf0 on such a route
-    # fail runtime startup.
+    # Form (core routes.py): a same-adapter route is legal ONLY as
+    # typing_only — it must carry forward_typing, name DISTINCT source and
+    # destination rooms, and reject context_map; it is excluded from content
+    # route matching, exclusive-overlap conflicts and the content loop
+    # graph, so no content can flow medre->medre through it. Constraint
+    # (core runtime/builder.py): EVERY forward_typing route's source AND
+    # target adapters must be native typing-sender ports — in this rig only
+    # the matrix adapter is one, so radio-c/lxmf0 on such a route fail
+    # runtime startup.
     source_adapters: ["medre"]
     dest_adapters: ["medre"]
     directionality: source_to_dest
     source_room: "__ROOM_BRIDGE__"
     dest_channel: "__ROOM_BRIDGE_CH2__"
     forward_typing: true
+    typing_only: true
 
 retry:
   # Executes the per-route retry schedules above. Only lxmf-bridge declares

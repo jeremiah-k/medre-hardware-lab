@@ -32,9 +32,11 @@
 # assertion here reads only Synapse's client-server API (no medre state).
 #
 # RIG REQUIREMENT: this scenario needs one forward_typing route in the
-# medre-normal runtime config (the committed template ships none). Until
-# the route exists the scenario SKIPs with the exact wiring block; see
-# lab/scenarios/README-wave2.md. Edit/delete scenarios need NO such route.
+# medre-normal runtime config. The committed template ships it as the
+# typing_only same-adapter form (route typing-bridge, #lab-bridge ->
+# #lab-bridge-ch2). If the generated runtime config lacks the route the
+# scenario SKIPs with the exact wiring block; see lab/scenarios/README-wave2.md.
+# Edit/delete scenarios need NO such route.
 # =============================================================================
 set -euo pipefail
 # The suite lib lives in <repo-root>/scenarios/lib. This script may sit in
@@ -86,12 +88,13 @@ TYPING_SOURCE_ECHO_SECONDS="${TYPING_SOURCE_ECHO_SECONDS:-20}"
 # route must name only typing-capable adapters (builder raises otherwise),
 # which in this rig means matrix-only: radio-c/lxmf0 are not TypingSender
 # ports. Read the GENERATED runtime config (the one mounted into
-# medre-normal); the committed template intentionally ships no route.
+# medre-normal); the committed template ships the route in the typing_only
+# same-adapter form, and the generated copy inherits it.
 GENERATED_CONFIG="${LAB_ROOT}/lab/state/config/medre-normal.yaml"
 if [[ ! -f ${GENERATED_CONFIG} ]] || ! grep -q 'forward_typing: true' \
 	"${GENERATED_CONFIG}" 2>/dev/null; then
 	SC_SKIP "typing relay not configured in the running medre-normal runtime" \
-		"REQUIREMENT FOR THE RIG: one forward_typing route in lab/config/medre-normal.yaml, then bring-up (lab/up.sh --normal). The committed template ships none:" $'\n'"  typing-bridge:" $'\n'"    source_adapters: [\"medre\"]" $'\n'"    dest_adapters: [\"medre\"]" $'\n'"    directionality: source_to_dest" $'\n'"    source_room: \"__ROOM_BRIDGE__\"" $'\n'"    dest_channel: \"__ROOM_BRIDGE_CH2__\"" $'\n'"    forward_typing: true" $'\n'"(only typing-capable adapters may appear: radio-c/lxmf0 would fail runtime startup)"
+		"REQUIREMENT FOR THE RIG: one forward_typing route in lab/config/medre-normal.yaml, then bring-up (lab/up.sh --normal). The committed template ships it (typing_only: true):" $'\n'"  typing-bridge:" $'\n'"    source_adapters: [\"medre\"]" $'\n'"    dest_adapters: [\"medre\"]" $'\n'"    directionality: source_to_dest" $'\n'"    source_room: \"__ROOM_BRIDGE__\"" $'\n'"    dest_channel: \"__ROOM_BRIDGE_CH2__\"" $'\n'"    forward_typing: true" $'\n'"    typing_only: true" $'\n'"(a same-adapter route is legal ONLY as typing_only: distinct rooms, no context_map; only typing-capable adapters may appear: radio-c/lxmf0 would fail runtime startup)"
 fi
 SC_LOG "typing relay configured: forward_typing route present in the generated runtime"
 

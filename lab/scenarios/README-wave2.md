@@ -28,8 +28,9 @@ acts, no wall-clock-dependent fixtures (markers are `SC_UID`-unique).
    delete paths are the existing matrix leg exactly as the r26/r2 probes
    prove it at the held pins.
 2. **`matrix-typing` needs one route in `lab/config/medre-normal.yaml`**
-   (the committed template ships none; the scenario SKIPs with this exact
-   block until it exists):
+   (the committed template ships this exact block, in the typing_only
+   same-adapter form; the scenario SKIPs only when the generated runtime
+   config lacks it):
 
    ```yaml
    routes:
@@ -40,12 +41,17 @@ acts, no wall-clock-dependent fixtures (markers are `SC_UID`-unique).
        source_room: "__ROOM_BRIDGE__"
        dest_channel: "__ROOM_BRIDGE_CH2__"
        forward_typing: true
+       typing_only: true
    ```
 
    Constraint (core `runtime/builder.py`): EVERY `forward_typing` route's
    source AND target adapters must be native typing-sender ports — in this
    rig only the matrix adapter is one, so radio-c/lxmf0 on such a route
-   fail runtime startup. The relayed lease is the snapshot default
+   fail runtime startup. Same-adapter legality: the route parses only with
+   `typing_only: true` (core `routes.py`: it must carry `forward_typing`,
+   name DISTINCT source and destination rooms, and reject `context_map`;
+   a same-adapter content route is still refused at parse).
+   The relayed lease is the snapshot default
    `MAX_TYPING_SECONDS` = 30s (core `contracts/typing.py`); the adapter
    sends the relay identity (`@medre:lab.test`), never the human's mxid.
 
