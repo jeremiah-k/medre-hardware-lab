@@ -15,7 +15,9 @@ Reads (mode=ro, WAL-aware):
                                            the telemetry-ingestion gate;
                                            --contains polls until a row's
                                            raw data carries SUBSTR, so
-                                           stale rows never satisfy it)
+                                           stale rows never satisfy it,
+                                           and returns only the matching
+                                           rows - never all rows)
 
 Write (used only to seed the packet-id-0 reaction target and to remove the
 seed in teardown; the seed row is created fresh per run and deleted after):
@@ -69,13 +71,19 @@ def wait_row(
         time.sleep(1.0)
 
 
+def _matching_rows(rows: list[dict[str, Any]], contains: str) -> list[dict[str, Any]]:
+    """Rows whose RAW data string carries `contains`; every other row drops."""
+    return [row for row in rows if contains in str(row.get("data") or "")]
+
+
 def wait_plugin_data(
     db: str, plugin_name: str, timeout: float, contains: str | None = None
 ) -> tuple[list[dict[str, Any]] | None, str]:
     """Poll plugin_data for PLUGIN_NAME rows until a match appears.
 
     With `contains`, a row counts only when its RAW data string carries that
-    substring - stale rows from earlier runs never satisfy the poll.
+    substring - stale rows from earlier runs never satisfy the poll, and the
+    returned rows are exactly the matching ones, never the whole table.
     """
     deadline = time.monotonic() + timeout
     last_error = ""
@@ -90,11 +98,9 @@ def wait_plugin_data(
                         (plugin_name,),
                     )
                 ]
-            if contains is not None and not any(
-                contains in str(row.get("data") or "") for row in rows
-            ):
-                last_error = f"no plugin_data row containing {contains!r} yet"
-            else:
+            if contains is not None:
+                rows = _matching_rows(rows, contains)
+            if rows:
                 decoded = []
                 for row in rows:
                     try:
@@ -102,12 +108,17 @@ def wait_plugin_data(
                     except (TypeError, ValueError):
                         pass
                     decoded.append(row)
-                if decoded:
-                    return decoded, ""
-                last_error = "no plugin_data rows yet"
+                return decoded, ""
+            last_error = (
+                f"no plugin_data row containing {contains!r} yet"
+                if contains is not None
+                else "no plugin_data rows yet"
+            )
         except sqlite3.Error as exc:
             last_error = str(exc)
         time.sleep(1.0)
+    if contains is not None:
+        last_error = f"no plugin_data row containing {contains!r} within {timeout}s"
     return None, last_error
 
 
@@ -224,11 +235,26 @@ def main() -> int:
                         (args.plugin,),
                     )
                 ]
+            if args.contains is not None:
+                rows = _matching_rows(rows, args.contains)
             for row in rows:
                 try:
                     row["data"] = json.loads(row.get("data") or "null")
                 except (TypeError, ValueError):
                     pass
+            if args.contains is not None and not rows:
+                print(
+                    json.dumps(
+                        {
+                            "rows": [],
+                            "plugin": args.plugin,
+                            "db": args.db,
+                            "error": f"no plugin_data row containing {args.contains!r}",
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+                return 1
         print(
             json.dumps(
                 {"rows": rows, "plugin": args.plugin, "db": args.db},
