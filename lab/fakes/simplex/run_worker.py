@@ -115,12 +115,12 @@ def script_for(behaviour: str) -> list[str]:
         lines.append("event " + json.dumps(CONNECTED_EVENT, separators=(",", ":")))
     elif behaviour == "edit-fallback":
         lines.append(
-            "respond /_get item info #1 7 "
+            "respond /_get item info #1 7 :: "
             + json.dumps(ITEM_INFO_NO_VERSIONS, separators=(",", ":"))
         )
     elif behaviour == "quote-fallback":
         lines.append(
-            "respond /_get item info #1 7 "
+            "respond /_get item info #1 7 :: "
             + json.dumps(ITEM_INFO_MISMATCH, separators=(",", ":"))
         )
     return lines

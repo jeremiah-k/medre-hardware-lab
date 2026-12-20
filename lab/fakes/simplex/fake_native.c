@@ -16,8 +16,9 @@
  *   MEDRE_SIMPLEX_FAKE_SCRIPT  path to a line-based script:
  *     user <id>                     active user id (default 1)
  *     event <json>                  queue one inbound event, verbatim
- *     respond <cmd-prefix> <json>   canned chat_send_cmd result (incl.
- *                                   {"result": ...} wrapper), first match wins
+ *     respond <prefix> :: <json>    canned chat_send_cmd result (incl.
+ *                                   {"result": ...} wrapper); first match
+ *                                   wins; the prefix carries spaces
  *     delay_event_ms <n>            sleep n ms before the next delivered event
  *   MEDRE_SIMPLEX_FAKE_LOG     path to append the recorded exchange (JSONL);
  *                              every command/response pair and every event
@@ -155,12 +156,14 @@ static void load_script(void) {
         } else if (!strcmp(s, "event")) {
             if (sp && n_events < MAX_EVENTS) script_events[n_events++] = xstrdup(sp);
         } else if (!strcmp(s, "respond")) {
+            /* `respond <prefix> :: <json>` — chat command prefixes contain
+             * spaces (/_get item info #1 7), so the value is delimited. */
             if (!sp) continue;
-            char *sp2 = strchr(sp, ' ');
+            char *sp2 = strstr(sp, " :: ");
             if (sp2 && n_responds < MAX_RESPONDS) {
-                *sp2++ = 0;
+                *sp2 = 0;
                 resp_prefix[n_responds] = xstrdup(sp);
-                resp_value[n_responds] = xstrdup(sp2);
+                resp_value[n_responds] = xstrdup(sp2 + 4);
                 n_responds++;
             }
         }
