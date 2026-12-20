@@ -100,6 +100,40 @@ static void logj(const char *dir, const char *fmt, ...) {
     pthread_mutex_unlock(&lock);
 }
 
+/* One command/response pair as two independently escaped JSON strings:
+ * cmd and res carry quotes of their own, so they must never be re-parsed
+ * as nested JSON — the runner matches on the string fields. */
+static void log_exchange(const char *cmd, const char *res) {
+    if (log_fd < 0) return;
+    char ecmd[LINE_MAX], eres[2 * LINE_MAX], line[3 * LINE_MAX + 96];
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)cmd; *p && o + 7 < sizeof ecmd; p++) {
+        unsigned char c = *p;
+        if (c == '"' || c == '\\') ecmd[o++] = '\\';
+        if (c < 0x20) o += (size_t)snprintf(ecmd + o, 8, "\\u%04x", c);
+        else ecmd[o++] = (char)c;
+    }
+    ecmd[o] = 0;
+    o = 0;
+    for (const unsigned char *p = (const unsigned char *)res; *p && o + 7 < sizeof eres; p++) {
+        unsigned char c = *p;
+        if (c == '"' || c == '\\') eres[o++] = '\\';
+        if (c < 0x20) o += (size_t)snprintf(eres + o, 8, "\\u%04x", c);
+        else eres[o++] = (char)c;
+    }
+    eres[o] = 0;
+    int n = snprintf(line, sizeof line,
+                     "{\"fake\":\"libsimplex\",\"pid\":%d,\"t\":%lld,"
+                     "\"dir\":\"exchange\",\"cmd\":\"%s\",\"res\":\"%.22000s\"}\n",
+                     (int)getpid(), (long long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000,
+                     ecmd, eres);
+    pthread_mutex_lock(&lock);
+    if (write(log_fd, line, (size_t)n) < 0) { /* evidence stays best-effort */ }
+    pthread_mutex_unlock(&lock);
+}
+
 static void load_script(void) {
     const char *path = getenv("MEDRE_SIMPLEX_FAKE_SCRIPT");
     if (!path) return;
@@ -151,6 +185,32 @@ static const char *scripted_response(const char *cmd) {
 
 /* ---- chat command dispatch ------------------------------------------- */
 
+/* Copy the value of a JSON string key out of a command body.  The SDK
+ * serializes with `': '` separators (json.dumps default), so any amount of
+ * whitespace around the colon is allowed; a key-shaped match must be followed
+ * by a colon so the `"type": "text"` value never matches the `"text"` key. */
+static void extract_json_string(const char *cmd, const char *key, char *out, size_t cap) {
+    out[0] = 0;
+    const char *p = cmd;
+    while ((p = strstr(p, key)) != NULL) {
+        const char *q = p + strlen(key);
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q != ':') { p += strlen(key); continue; }
+        q++;
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q != '"') return;
+        q++;
+        size_t o = 0;
+        while (*q && o + 2 < cap) {
+            if (*q == '\\' && q[1]) { out[o++] = '\\'; out[o++] = q[1]; q += 2; continue; }
+            if (*q == '"') break;
+            out[o++] = *q++;
+        }
+        out[o] = 0;
+        return;
+    }
+}
+
 static char *handle_cmd(const char *cmd) {
     const char *scripted = scripted_response(cmd);
     if (scripted) return xstrdup(scripted);
@@ -161,18 +221,8 @@ static char *handle_cmd(const char *cmd) {
         const char *info = (ref == '#')
             ? "{\"type\":\"group\",\"groupInfo\":{\"groupId\":%ld}}"
             : "{\"type\":\"direct\",\"contact\":{\"contactId\":%ld}}";
-        const char *t = strstr(cmd, "\"text\":\"");
-        char text[4096]; text[0] = 0;
-        if (t) {
-            t += 8;
-            size_t o = 0;
-            while (*t && o + 2 < sizeof text) {
-                if (*t == '\\' && t[1]) { text[o++] = '\\'; text[o++] = t[1]; t += 2; continue; }
-                if (*t == '"') break;
-                text[o++] = *t++;
-            }
-            text[o] = 0;
-        }
+        char text[4096];
+        extract_json_string(cmd, "\"text\"", text, sizeof text);
         char info_j[256];
         snprintf(info_j, sizeof info_j, info, chat_no);
         return result("{\"result\":{\"type\":\"newChatItems\",\"user\":{\"userId\":%ld},"
@@ -249,7 +299,7 @@ void *chat_send_cmd(void *ctrl, const char *cmd) {
     pthread_mutex_lock(&lock);
     char *res = handle_cmd(cmd ? cmd : "");
     pthread_mutex_unlock(&lock);
-    logj("exchange", "{\"cmd\":\"%s\",\"res\":%.11000s}", cmd ? cmd : "", res);
+    log_exchange(cmd ? cmd : "", res);
     return res;
 }
 

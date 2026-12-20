@@ -286,8 +286,7 @@ async def run(behaviour: str, worker_py: str) -> Checks:
 
         records = log_records(str(fake_log))
         dirs = [r.get("dir") for r in records]
-        exchanges = [json.loads(r["exchange"]) for r in records if r.get("dir") == "exchange"]
-        cmds = [e.get("cmd") for e in exchanges]
+        cmds = [r.get("cmd", "") for r in records if r.get("dir") == "exchange"]
 
         checks.check("worker exit 0", exit_code == 0, f"exit={exit_code} stderr={stderr_tail[:300]!r}")
         checks.check("fake recorded migrate init", "init" in dirs, str(dirs))
@@ -300,14 +299,16 @@ async def run(behaviour: str, worker_py: str) -> Checks:
             events = [r for r in records if r.get("dir") == "event"]
             checks.check("fake recorded scripted event delivery", len(events) == 1, str(events))
             checks.check("recorded event is the scripted reply",
-                         any("native reply from fake peer" in json.dumps(e) for e in events), "")
+                         any("native reply from fake peer" in json.dumps(e.get("event", ""))
+                             for e in events), "")
             checks.check("fake recorded /_send exchange",
                          any(c.startswith("/_send #1") and "ping from core over the fake" in c
                              for c in cmds), str(cmds))
         elif behaviour == "connected":
             events = [r for r in records if r.get("dir") == "event"]
             checks.check("fake recorded contactConnected delivery",
-                         any("contactConnected" in json.dumps(e) for e in events), str(events))
+                         any("contactConnected" in json.dumps(e.get("event", ""))
+                             for e in events), str(events))
         elif behaviour == "edit-fallback":
             checks.check("fake recorded item-info lookup for edited item",
                          any(c == "/_get item info #1 7" for c in cmds), str(cmds))
@@ -322,8 +323,11 @@ async def run(behaviour: str, worker_py: str) -> Checks:
         verdict["workdir"] = str(work)
         print(json.dumps(verdict, indent=2))
     except (asyncio.TimeoutError, Exception) as exc:  # noqa: BLE001 — report, never hang
-        proc.kill()
-        await proc.wait()
+        try:
+            proc.kill()
+            await proc.wait()
+        except ProcessLookupError:
+            pass
         reader.cancel()
         errer.cancel()
         checks.check("run completed", False, f"{type(exc).__name__}: {exc}")
