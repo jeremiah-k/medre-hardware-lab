@@ -44,14 +44,13 @@ capture reset_out fake_post "${TELEGRAM_FAKE_URL}" "/__control/reset" '{}'
 # and waits for the durable admission boundary.
 # =============================================================================
 SC_LOG "act: queueing an edited_message update for the pinned adapter to consume"
-capture probe_out athead_run telegram "${SCENARIO_DIR}/lib/telegram_probe.py" edit \
+# athead_run runs in the current shell (never returns on failure: SC_FAIL
+# exits), so ATHEAD_PROBE_FACTS survives for the assert below.
+athead_run telegram "${SCENARIO_DIR}/lib/telegram_probe.py" edit \
 	--token "${TELEGRAM_FAKE_TOKEN}" \
 	--chat="${TELEGRAM_FAKE_CHAT}" \
 	--address="${TELEGRAM_FAKE_ADDRESS}" \
 	--topic "${TELEGRAM_FAKE_TOPIC}"
-((SC_STATUS == 0)) || SC_FAIL "the at-head telegram probe failed during the edit drive" \
-	"${probe_out}"
-athead_facts "${probe_out}"
 UPDATE_ID="$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["update_id"])' \
 	"${ATHEAD_PROBE_FACTS}")"
 SC_LOG "the fake assigned update_id ${UPDATE_ID} to the queued edit"

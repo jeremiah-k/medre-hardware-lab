@@ -272,17 +272,11 @@ athead_run() {
 	SC_LOG "at-head ${leg} probe completed: ${ATHEAD_PROBE_FACTS}"
 }
 
-# athead_facts PROBE-OUT: re-derive ATHEAD_PROBE_FACTS in the caller's shell.
-# capture() runs athead_run in a command-substitution subshell, so the facts
-# variable athead_run sets does not survive the capture; a scenario that
-# needs the probe's facts calls this with the captured output. Fails loudly
-# when the output carries no ATHEAD-OK line (the drive cannot have happened).
-athead_facts() {
-	ATHEAD_PROBE_FACTS="$(grep '^ATHEAD-OK ' <<<"$1" | tail -1 | sed 's/^ATHEAD-OK //')" ||
-		SC_FAIL "the at-head probe output has no ATHEAD-OK facts line" "$1"
-	[[ -n ${ATHEAD_PROBE_FACTS} ]] ||
-		SC_FAIL "the at-head probe recorded no ATHEAD-OK facts" "$1"
-}
+# SUBSHELL RULE: athead_run sets ATHEAD_PROBE_OUT/ATHEAD_PROBE_FACTS in the
+# CALLING shell, but capture() evaluates its command in a command-substitution
+# subshell, so a scenario that needs the probe's facts calls athead_run
+# DIRECTLY (it never returns on failure: SC_FAIL exits) instead of capturing
+# it. Scenarios that only need the drive's pass/fail may capture as before.
 
 # --- Evidence capture -----------------------------------------------------------
 # The at-head probe (in-container) drives the adapter; EVERY scenario
