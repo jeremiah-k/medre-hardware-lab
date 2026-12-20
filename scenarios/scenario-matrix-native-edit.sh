@@ -233,7 +233,12 @@ else:
     latest = replace.get("event_id")
     if latest != edit_2:
         problems.append(f"latest replace={latest!r} != the second edit {edit_2!r} (second edit must replace the first again)")
-print(json.dumps({"problems": problems, "replace": replace}))
+print(json.dumps({
+    "problems": problems,
+    "replace": replace,
+    "fetched_event_id": seed.get("event_id"),
+    "fetched_unsigned_keys": sorted((seed.get("unsigned") or {}).keys()),
+}))
 ' "${EDIT_2_EVENT}")"
 printf '%s' "${verdict}" | grep -q '"problems": \[\]' ||
 	SC_FAIL "second edit did not replace the first (latest-edit aggregation contract violated)" \
