@@ -268,6 +268,18 @@ def test_the_capture_completes_before_the_verdict_row_is_written():
     )
 
 
+def test_the_not_run_capture_completes_before_the_verdict_row_is_written():
+    """A not-run row carries the same guarantee: the container logs are
+    captured before the row is written, so a not-run verdict is never
+    evidence-free."""
+    body = SOURCE[
+        SOURCE.index("    def not_run(") : SOURCE.index("    def measured_failure(")
+    ]
+    assert body.index("self.capture_case_logs(") < body.index(
+        "self.write(name, payload)"
+    )
+
+
 def test_a_capture_failure_keeps_the_measured_verdict():
     """The measurement happened; a capture error must not hide it."""
     body = SOURCE[
