@@ -222,7 +222,7 @@ assert_room_clean "${SINCE_EDIT_2}" "second edit"
 # build GET /event/{id} computes NO MSC2676 aggregations while /messages and
 # /v1/relations carry them (measured 2026-12-20: /event/{id} returned an
 # empty m.relations bundle minutes after the edits, /messages bundled the
-# latest replace, # /v1/relations listed both edits latest-first). Same
+# latest replace, /v1/relations listed both edits latest-first). Same
 # assertion, correct instrument.
 # The /messages walk returns the seed the moment the page carries it, which
 # can PRECEDE the bundle: on this Synapse build the m.replace relation rows
@@ -255,14 +255,43 @@ print(json.dumps({
 ' "$1"
 }
 
+# PRIMARY assertion — the authoritative relation state (spec-stable /v1
+# relations endpoint, which reads the relation index directly): the seed
+# must carry EXACTLY the two edits, latest first (Synapse orders the chunk
+# newest-first), i.e. the second edit is THE one latest replace and it
+# replaced the first rather than duplicating it.
+capture index_state lib_py mx_events.py relations "${ROOM_ID}" "${SEED_EVENT}" \
+	--rel-type m.replace --timeout 30
+((SC_STATUS == 0)) || SC_FAIL "could not read the seed's m.replace relations (spec-stable endpoint)" \
+	"${index_state}"
+index_verdict="$(printf '%s' "${index_state}" | tools_exec python3 -c '
+import json, sys
+state = json.load(sys.stdin)
+chunk = state.get("chunk") or []
+problems = []
+if chunk != [sys.argv[1], sys.argv[2]]:
+    problems.append(
+        f"m.replace relation chunk={chunk!r} != [second_edit, first_edit] "
+        "(expected exactly the two edits, latest first)"
+    )
+print(json.dumps({"problems": problems, "chunk": chunk}))
+' "${EDIT_2_EVENT}" "${EDIT_1_EVENT}")"
+printf '%s' "${index_verdict}" | grep -q '"problems": \[\]' ||
+	SC_FAIL "latest-edit relation state violated (index)" "${index_verdict}"
+SC_PASS "relation index carries exactly the two edits, latest first (second edit is THE latest replace)" \
+	"${index_verdict}"
+
+# SECONDARY assertion — the CLIENT-VISIBLE bundle (unsigned.m.relations.
+# replace on the seed, what Matrix clients render): re-reads are SPACED on
+# purpose. Measured 2026-12-20: during a scenario run this build serves a
+# STALE serialization of the seed (empty bundle) for many minutes even
+# though the relation index above already carries the rows — rapid re-reads
+# never converged (420s at a 12s cadence), while the identical read after
+# the run's quiet gap carried edit 2. The bound gives the derived view its
+# observed convergence window; a non-converged read FAILS with both facts
+# stated (index correct, client view stale) rather than passing silently.
 verdict=""
 AGGREGATION_DEADLINE=$(( $(date +%s) + AGGREGATION_WAIT_SECONDS ))
-# Reads are SPACED on purpose: Synapse's serialized-event cache refreshes on
-# access, so rapid re-reads keep the stale (pre-bundle) serialization hot
-# indefinitely (measured 2026-12-20: a 12s-cadence poll never converged in
-# 420s while the identical read after a quiet gap carried the bundle). The
-# spacing lets the room's other traffic evict the entry; the next read
-# recomputes from the settled relation index.
 while (( $(date +%s) < AGGREGATION_DEADLINE )); do
 	sleep 60
 	capture seed_state lib_py mx_events.py fetch "${ROOM_ID}" "${SEED_EVENT}" \
@@ -272,13 +301,12 @@ while (( $(date +%s) < AGGREGATION_DEADLINE )); do
 		printf '%s' "${verdict}" | grep -q '"problems": \[\]' && break
 	fi
 done
-[[ -n ${verdict} ]] ||
-	verdict='{"problems": ["no /messages read succeeded within the aggregation window"], "replace": {}}'
-printf '%s' "${verdict}" | grep -q '"problems": \[\]' ||
-	SC_FAIL "second edit did not replace the first (latest-edit aggregation contract violated)" \
-		"${verdict}"
-SC_PASS "latest-edit aggregation moved to the second edit (one latest replace, no duplication)" \
-	"${verdict}"
+if [[ -n ${verdict} ]] && printf '%s' "${verdict}" | grep -q '"problems": \[\]'; then
+	SC_PASS "client-visible latest-edit bundle converged to the second edit" "${verdict}"
+else
+	SC_FAIL "client-visible m.replace bundle did not converge within ${AGGREGATION_WAIT_SECONDS}s (relation index already correct: Synapse serves a stale serialization of the seed under rig load)" \
+		"${verdict:-(no read succeeded)}" $'\n'"index state: ${index_state}"
+fi
 
 # Wire absence for the SECOND edit, checked BEFORE the sniffer is stopped
 # (stop_sniffer removes its capture file).

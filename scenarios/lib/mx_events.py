@@ -230,6 +230,16 @@ def main() -> int:
     fetch.add_argument("room_id")
     fetch.add_argument("event_id")
     fetch.add_argument("--timeout", type=float, default=30)
+    relations = sub.add_parser(
+        "relations",
+        help="GET the MSC2676 relations of one event (spec-stable /v1 endpoint)",
+    )
+    relations.add_argument("room_id")
+    relations.add_argument("event_id")
+    relations.add_argument("--rel-type", default="m.replace")
+    relations.add_argument("--dir", default="b", help="b = latest relation first")
+    relations.add_argument("--limit", type=int, default=10)
+    relations.add_argument("--timeout", type=float, default=30)
     fetch.add_argument(
         "--via-messages",
         action="store_true",
@@ -280,6 +290,36 @@ def main() -> int:
             last = f"{response.status_code} {response.text[:200]}"
             time.sleep(1)
         print(json.dumps({"error": f"event {args.event_id} not found", "last": last}))
+        return 1
+
+    if args.command == "relations":
+        deadline = time.monotonic() + args.timeout
+        quoted_room = urllib.parse.quote(args.room_id, safe="")
+        quoted_event = urllib.parse.quote(args.event_id, safe="")
+        last = ""
+        while time.monotonic() < deadline:
+            response = matrix_request(
+                "GET",
+                f"/_matrix/client/v1/rooms/{quoted_room}/relations/{quoted_event}",
+                token,
+                params={
+                    "rel_type": args.rel_type,
+                    "dir": args.dir,
+                    "limit": str(args.limit),
+                },
+                timeout=20,
+            )
+            if response.status_code == 200:
+                chunk = [
+                    e.get("event_id")
+                    for e in response.json().get("chunk", [])
+                    if isinstance(e, dict)
+                ]
+                print(json.dumps({"event_id": args.event_id, "chunk": chunk}))
+                return 0
+            last = f"{response.status_code} {response.text[:200]}"
+            time.sleep(1.5)
+        print(json.dumps({"error": "relations endpoint failed", "last": last}))
         return 1
 
     filters = {
