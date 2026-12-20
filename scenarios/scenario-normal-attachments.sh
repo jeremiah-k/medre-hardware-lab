@@ -229,11 +229,21 @@ fi
 # rows.0 is the primary node's bring-up background-telemetry row, so
 # attributing rows.0 to the seed pointed the !nodes observation below at a
 # node whose node DB carries no position ("No fields available"). The seed
-# row lives under the a-peer, the node that transmitted it.
+# row lives under the a-peer, the node that transmitted it; the telemetry
+# plugin accumulates a JSON ARRAY of per-node samples in data, with the
+# seed sample (this run's unique time, battery 84) as one element.
 capture seed_row tools_exec python3 -c '
 import json, sys
 payload = json.load(sys.stdin)
 seed_time, seed_battery = sys.argv[1], int(sys.argv[2])
+
+def is_seed_sample(sample):
+    return (
+        isinstance(sample, dict)
+        and str(sample.get("time")) == seed_time
+        and sample.get("batteryLevel") == seed_battery
+    )
+
 for row in payload.get("rows") or []:
     data = row.get("data")
     if isinstance(data, str):
@@ -241,9 +251,9 @@ for row in payload.get("rows") or []:
             data = json.loads(data)
         except ValueError:
             continue
-    if not isinstance(data, dict):
-        continue
-    if str(data.get("time")) == seed_time and data.get("batteryLevel") == seed_battery:
+    if isinstance(data, dict) and is_seed_sample(data) or (
+        isinstance(data, list) and any(is_seed_sample(sample) for sample in data)
+    ):
         print(row.get("meshtastic_id") or "")
         break
 else:
