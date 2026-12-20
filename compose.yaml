@@ -1592,8 +1592,12 @@ services:
     restart: unless-stopped
     command: ["python", "fake_discord.py", "--host", "0.0.0.0", "--advertise-gateway", "discord-fake"]
     ports:
-      # 18080 REST, 18081 gateway, 18082 control. Loopback only.
-      - "127.0.0.1:18080:18080"
+      # 18080 REST and 18081 gateway stay compose-network-only: every REST
+      # consumer (the adapter through the TLS front) and gateway dialer is a
+      # container on this network, and publishing 18080 on the host collides
+      # with telegram-fake, whose loopback 18080 IS the host-side control
+      # plane the telegram leg asserts from. Only the control plane (18082)
+      # is published: host-side assertions read the recorded log there.
       - "127.0.0.1:18081:18081"
       - "127.0.0.1:18082:18082"
     healthcheck:
