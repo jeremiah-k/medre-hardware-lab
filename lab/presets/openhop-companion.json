@@ -50,6 +50,18 @@
     "session-pysogs": {
       "url": "https://github.com/session-foundation/session-pysogs.git",
       "ref": "75d0ef7c01b279d7eeb182cd8f3e45325f8f940c"
+    },
+    "medre-adapter-telegram": {
+      "url": "https://github.com/jeremiah-k/medre-adapter-telegram.git",
+      "ref": "a22245417d54d1439c05cf2e7a182eadb60950c1"
+    },
+    "medre-adapter-discord": {
+      "url": "https://github.com/jeremiah-k/medre-adapter-discord.git",
+      "ref": "cb589e94e550a04ec86b5eecfe4f4bf423786f23"
+    },
+    "medre-adapter-simplexchat": {
+      "url": "https://github.com/jeremiah-k/medre-adapter-simplexchat.git",
+      "ref": "c4c78e0bad75846965d0480c6a72e1b3a9d3f2a6"
     }
   },
   "suite": [

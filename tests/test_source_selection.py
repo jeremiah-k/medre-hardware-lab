@@ -12,6 +12,7 @@ from medre_lab import presets
 from medre_lab.docker import (
     DEFAULT_MANIFEST,
     DEFAULT_SOURCE_GROUP,
+    FAKE_SOURCE_GROUP,
     OPENHOP_MANIFEST,
     OPENHOP_SOURCE_GROUP,
     SESSION_SOURCE_GROUP,
@@ -23,17 +24,30 @@ from medre_lab.docker import (
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _scenario_family(name: str) -> str | None:
+    """The topology family a scenario belongs to (presets.py authority)."""
+    return next(
+        (
+            belongs_to
+            for marker, belongs_to in presets.SCENARIO_FAMILY.items()
+            if name.startswith(marker)
+        ),
+        None,
+    )
+
+
 def test_committed_sources_are_complete_and_exact():
     """The lock names every Docker dependency plus the qualification-lane
     sources, and no more.
 
     The five original pins (the default rig) are unchanged; the openHop
     profile adds five MORE keys, the Session prototype lane pins its own
-    checkout, and the SOGS lane pins the PySOGS reference server, so the
-    lock has twelve entries.
+    checkout, the SOGS lane pins the PySOGS reference server, and the
+    adapter-at-head fake lanes pin their telegram, discord and simplexchat
+    adapters at their held heads, so the lock has fifteen entries.
     """
-    assert len(lock(ROOT)) == 12
-    assert len(SOURCES) == 12
+    assert len(lock(ROOT)) == 15
+    assert len(SOURCES) == 15
 
 
 FAMILY_REPOS = frozenset(
@@ -146,10 +160,11 @@ def test_the_source_pin_manager_extracts_exactly_the_family():
 
 
 def test_qualified_pins_move_only_with_a_requalification_round():
-    """The relay, the openHop core/repeater, the Session prototype and the
-    PySOGS server pins are qualification pins: the exact revisions the rig
-    or the lane was qualified against, asserted literally so nothing but a
-    requalification round moves them."""
+    """The relay, the openHop core/repeater, the Session prototype, the
+    PySOGS server and the adapter-at-head fake lanes' adapter pins are
+    qualification pins: the exact revisions the rig or the lane was
+    qualified against, asserted literally so nothing but a requalification
+    round moves them."""
     data = lock(ROOT)
     assert data["mmrelay"]["ref"] == "cde8f5227c1d471ef4b815c3ceef9017d21251a2"
     assert data["openhop-core"]["ref"] == ("7eb2b9ea44de6ae2b7a02993a93e75d7cb8c49a6")
@@ -160,6 +175,15 @@ def test_qualified_pins_move_only_with_a_requalification_round():
         "836695d263cf6cb818a62b25167537045fc5e362"
     )
     assert data["session-pysogs"]["ref"] == ("75d0ef7c01b279d7eeb182cd8f3e45325f8f940c")
+    assert data["medre-adapter-telegram"]["ref"] == (
+        "a22245417d54d1439c05cf2e7a182eadb60950c1"
+    )
+    assert data["medre-adapter-discord"]["ref"] == (
+        "cb589e94e550a04ec86b5eecfe4f4bf423786f23"
+    )
+    assert data["medre-adapter-simplexchat"]["ref"] == (
+        "c4c78e0bad75846965d0480c6a72e1b3a9d3f2a6"
+    )
 
 
 def test_openhop_candidate_pins_use_the_publishing_forks():
@@ -186,20 +210,25 @@ def test_openhop_urls_are_public_https():
 
 
 def test_source_groups_are_disjoint_and_complete():
-    """The two rig groups and the two lane groups partition the sources."""
+    """The two rig groups and the three lane groups partition the sources."""
     default = set(DEFAULT_SOURCE_GROUP)
     openhop = set(OPENHOP_SOURCE_GROUP)
     lane = set(SESSION_SOURCE_GROUP)
+    fake = set(FAKE_SOURCE_GROUP)
     sogs = set(SOGS_SOURCE_GROUP)
     assert (
         not default & openhop
         and not default & lane
+        and not default & fake
         and not default & sogs
         and not openhop & lane
+        and not openhop & fake
         and not openhop & sogs
+        and not lane & fake
         and not lane & sogs
+        and not fake & sogs
     )
-    assert default | openhop | lane | sogs == set(SOURCES)
+    assert default | openhop | lane | fake | sogs == set(SOURCES)
 
 
 def test_manifests_cover_their_groups():
@@ -220,6 +249,10 @@ def test_manifests_cover_their_groups():
     # The SOGS group feeds no mount either: the sogs image bakes its
     # checkout through a build context, so the host-only check covers it.
     assert not set(SOGS_SOURCE_GROUP) & (default_names | openhop_names)
+    # The fake-lane group feeds no mount either: the at-head scenarios
+    # install the adapter from the checkout, so the host-only check
+    # covers it.
+    assert not set(FAKE_SOURCE_GROUP) & (default_names | openhop_names)
     # The default manifest must NOT name the openHop containers: the
     # default scenario suite checks it with live container inspection.
     assert "medre-lab-medre-openhop" not in DEFAULT_MANIFEST
@@ -281,7 +314,7 @@ def test_seed_presets_record_the_ruled_choices():
     assert base["suite"] == [
         f"scenario:{name}"
         for name in presets.scenario_names(ROOT)
-        if not name.startswith(("medre-", "normal-"))
+        if _scenario_family(name) in (None, "base")
     ]
     assert companion["topology"] == "openhop"
     assert companion["suite"] == [

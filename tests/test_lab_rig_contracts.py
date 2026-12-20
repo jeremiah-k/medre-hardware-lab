@@ -25,6 +25,18 @@ from medre_lab import presets, rig_lock
 
 ROOT = Path(__file__).resolve().parents[1]
 
+
+def scenario_family(name: str) -> str | None:
+    """The topology family a scenario belongs to (presets.py authority)."""
+    return next(
+        (
+            belongs_to
+            for marker, belongs_to in presets.SCENARIO_FAMILY.items()
+            if name.startswith(marker)
+        ),
+        None,
+    )
+
 # Every shell entry point that can change the rig's Docker state.
 RIG_ENTRY_POINTS = (
     "lab/up.sh",
@@ -232,6 +244,6 @@ def test_the_base_preset_records_the_scenarios_its_rig_can_run():
     assert base["suite"] == [
         f"scenario:{name}"
         for name in names
-        if not name.startswith(("medre-", "normal-"))
+        if scenario_family(name) in (None, "base")
     ]
     assert "scenarios" not in base["suite"]

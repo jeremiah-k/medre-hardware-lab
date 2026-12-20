@@ -1,0 +1,7 @@
+# Edit-shaped row whose verified item carries no usable itemVersions list:
+# the pinned contract serializes itemVersions as a list for every verified
+# item, so its absence is a malformed reply -> outcome "unverified" and the
+# edit stays retryable. An unknown item id falls through to the fake's
+# typed chatItemNotFound default -> outcome "absent".
+user 1
+respond /_get item info #1 7 :: {"result":{"type":"chatItemInfo","user":{"userId":1},"chatItem":{"chatInfo":{"type":"group","groupInfo":{"groupId":1}},"chatItem":{"itemId":7,"meta":{"itemId":7},"content":{"type":"sndMsgContent","msgContent":{"type":"text","text":"original body"}}}},"chatItemInfo":{}}}

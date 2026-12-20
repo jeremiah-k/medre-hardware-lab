@@ -1,0 +1,51 @@
+# =============================================================================
+# MEDRE telegram adapter instance (interop lab) - contract config template.
+#
+# The instance contract for the telegram adapter at its held head
+# (sources.lock.json medre-adapter-telegram) against the fake Telegram Bot
+# API service `telegram-fake` (compose; lab/fakes/telegram). No current
+# compose service mounts this file: the adapter-at-head scenarios install
+# the pinned adapter from its checkout and construct the runtime from this
+# contract (the at-head harness in tests/test_lab_fake_telegram.py proves
+# the same pairing in-process).
+#
+# - Bot API endpoint: TelegramConfig carries NO endpoint field, and the
+#   adapter constructs aiogram's `Bot(token)` against the pinned default
+#   base. The fake is reached the harness-proven way — launch-time library
+#   configuration, NOT an adapter change:
+#     aiogram TelegramAPIServer.from_base("http://telegram-fake:18080")
+#     Bot(token, session=AiohttpSession(api=api))
+#   (tests/test_lab_fake_telegram.py:304-307). Whether the rig instead
+#   redirects api.telegram.org the way the discord leg redirects
+#   discord.com is an owner decision, symmetric to the discord REST-base
+#   one; nothing here narrows or extends the adapter.
+# - The token is the fake's built-in default (lab/fakes/telegram/server.py
+#   DEFAULT_TOKEN): a public deterministic fixture for the isolated lab
+#   fake, never a real credential. 401 on any other token is part of the
+#   fake's served surface.
+# - chat_allowlist: the big forum chat `-1001234567890` and its topic
+#   `-1001234567890/42` — the addresses the fake's builders and the at-head
+#   scenarios speak.
+# =============================================================================
+
+runtime:
+  name: medre-lab-medre-telegram-fake
+  shutdown_timeout_seconds: 30
+
+logging:
+  level: DEBUG # bring-up visibility; medre log surfaces on container stdout
+  format: text
+
+storage:
+  backend: sqlite
+  path: "{state}/medre.sqlite" # MEDRE_HOME=/data -> /data/state/medre.sqlite
+
+adapters:
+  telegram:
+    telegram-fake:
+      enabled: true
+      adapter_kind: real
+      bot_token: "7309002009:LAB-fake-token-0000000000000000000" # checkov:skip=CKV_SECRET_6:Public deterministic fixture for the isolated lab fake.
+      chat_allowlist:
+        - "-1001234567890"
+        - "-1001234567890/42"

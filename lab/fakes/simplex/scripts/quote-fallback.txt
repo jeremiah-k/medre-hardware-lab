@@ -1,0 +1,7 @@
+# Quote-target lookup that verifies identity against a DIFFERENT item id
+# (meta.itemId 9 != requested 7): quote_target_available must return false
+# so the adapter freezes the sealed text fallback instead of sending a
+# native reply into a foreign item. SimpleX has no reactions; the reply
+# target fallback is the native analog the rig scripts here.
+user 1
+respond /_get item info #1 7 :: {"result":{"type":"chatItemInfo","user":{"userId":1},"chatItem":{"chatInfo":{"type":"group","groupInfo":{"groupId":1}},"chatItem":{"itemId":9,"meta":{"itemId":9},"content":{"type":"sndMsgContent","msgContent":{"type":"text","text":"someone else's item"}}}},"chatItemInfo":{"itemVersions":[{"chatItemVersionId":3}]}}}

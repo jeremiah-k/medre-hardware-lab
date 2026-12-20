@@ -1,0 +1,54 @@
+# =============================================================================
+# MEDRE discord adapter instance (interop lab) - contract config template.
+#
+# The instance contract for the discord adapter at its held head
+# (sources.lock.json medre-adapter-discord) against the fake Discord
+# service `discord-fake` (compose; lab/fakes/discord). No current compose
+# service mounts this file: the adapter-at-head scenarios install the
+# pinned adapter from its checkout and construct the runtime from this
+# contract (the at-head harness in tests/test_lab_fake_discord.py proves
+# the same pairing in-process).
+#
+# - REST redirect (lab-only): hikari pins the REST base to
+#   https://discord.com/api/v10 (impl/urls.py) and the adapter never
+#   passes rest_url (session.py:122-129), so the NAME is redirected, not
+#   the adapter: the consumer maps `discord.com` to `discord-tls-front`
+#   (compose extra_hosts discord.com -> 10.230.0.10) and trusts the lab CA
+#   (lab/fakes/discord/gen-certs.sh material in the system trust store).
+#   The front splices TLS to the fake's plain HTTP REST listener.
+#   discord-redirect-probe (compose profile `discord-redirect`) is the
+#   working recipe; a future adapter container copies its two wiring lines.
+#   The alternative — an adapter `rest_url` config knob — stays a pending
+#   OWNER DECISION; nothing here narrows or extends the adapter.
+# - Gateway: plain ws://, no redirect: /gateway/bot hands the adapter
+#   ws://discord-fake:18081 (--advertise-gateway discord-fake), reachable
+#   by service name on the discord-fake network.
+# - The token is hikari-shaped around the fake's bot id
+#   900000000000000101: base64(bot_id).seg.seg — hikari parses the first
+#   segment as the bot user id before any request (tests/
+#   test_lab_fake_discord.py:47-49): a public deterministic fixture for
+#   the isolated lab fake, never a real credential.
+# - channel_allowlist: the fake auto-seeds channel 123456789012345678
+#   (more via POST /control/channels on the control port 18082).
+# =============================================================================
+
+runtime:
+  name: medre-lab-medre-discord-fake
+  shutdown_timeout_seconds: 30
+
+logging:
+  level: DEBUG # bring-up visibility; medre log surfaces on container stdout
+  format: text
+
+storage:
+  backend: sqlite
+  path: "{state}/medre.sqlite" # MEDRE_HOME=/data -> /data/state/medre.sqlite
+
+adapters:
+  discord:
+    discord-fake:
+      enabled: true
+      adapter_kind: real
+      bot_token: "OTAwMDAwMDAwMDAwMDAwMTAx.cGF5bG9hZA.padpadpadpadpadpadpadpad" # checkov:skip=CKV_SECRET_6:Public deterministic fixture for the isolated lab fake.
+      channel_allowlist:
+        - "123456789012345678"

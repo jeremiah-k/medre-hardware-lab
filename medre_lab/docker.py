@@ -91,6 +91,33 @@ SOURCES = {
         "sogs.web",
         "/opt/sogs",
     ),
+    # The adapter-at-head fake lanes: each pinned adapter checkout is
+    # mounted into no rig container. The telegram fake (lab/fakes/telegram),
+    # the discord fake (lab/fakes/discord) and the simplex fake native
+    # library (lab/fakes/simplex) serve the adapters at their held heads;
+    # scenario harnesses install the adapter from the checkout (see
+    # lab/config/medre-adapter-telegram.yaml,
+    # lab/config/medre-adapter-discord.yaml and
+    # lab/config/medre-adapter-simplexchat.yaml for the instance
+    # contracts).
+    "medre-adapter-telegram": (
+        "MEDRE_TELEGRAM_SRC",
+        "src/medre/adapters/telegram/adapter.py",
+        "medre.adapters.telegram.adapter",
+        "/src/telegram",
+    ),
+    "medre-adapter-discord": (
+        "MEDRE_DISCORD_SRC",
+        "src/medre/adapters/discord/adapter.py",
+        "medre.adapters.discord.adapter",
+        "/src/discord",
+    ),
+    "medre-adapter-simplexchat": (
+        "MEDRE_SIMPLEXCHAT_SRC",
+        "src/medre/adapters/simplexchat/adapter.py",
+        "medre.adapters.simplexchat.adapter",
+        "/src/simplexchat",
+    ),
 }
 
 # MMRelay's Matrix override installs from the copied Git repository. The
@@ -118,6 +145,15 @@ OPENHOP_SOURCE_GROUP = (
 # checkout directly; the checkout feeds no rig image, so it is its own
 # qualification group outside both rig manifests.
 SESSION_SOURCE_GROUP = ("medre-adapter-session",)
+# The adapter-at-head fake lanes pin their telegram, discord and
+# simplexchat adapters at held heads; the checkouts feed no rig image (the
+# at-head scenarios install from the checkout), so they are their own
+# qualification group outside both rig manifests.
+FAKE_SOURCE_GROUP = (
+    "medre-adapter-telegram",
+    "medre-adapter-discord",
+    "medre-adapter-simplexchat",
+)
 # The SOGS lane bakes the pinned PySOGS reference server into the
 # medre-lab-sogs image through a build context; the checkout is mounted
 # nowhere, so the host-only source check qualifies it (like mmrelay).
@@ -185,6 +221,12 @@ BUILD_INPUT_PATHS: dict[str, tuple[str, ...]] = {
     # The session lane builds its qualification wheel from these paths of
     # the pinned checkout; no rig image consumes them.
     "medre-adapter-session": ("pyproject.toml", "README.md", "src"),
+    # The adapter-at-head fake lanes build nothing from the pinned
+    # checkouts today; the paths record what a future adapter image may
+    # consume from them (checked for cleanliness like every other source).
+    "medre-adapter-telegram": ("pyproject.toml", "README.md", "src"),
+    "medre-adapter-discord": ("pyproject.toml", "README.md", "src"),
+    "medre-adapter-simplexchat": ("pyproject.toml", "README.md", "src"),
     # The SOGS lane's image bakes the application tree of the pinned
     # checkout: the sogs package, whose directory also carries the web
     # templates and static files the Flask app serves.
