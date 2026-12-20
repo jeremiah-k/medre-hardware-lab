@@ -193,7 +193,14 @@ athead_venv_ensure() {
 		"${FAKE_PROBE_IMAGE}" \
 		bash -c 'set -euo pipefail
 			python3 -m venv /cache/venv
-			/cache/venv/bin/pip install --no-cache-dir --quiet /src/medre /src/adapter
+			# pip builds local directory sources IN-TREE (egg_info is written
+			# into the project), which a read-only qualification mount cannot
+			# host: build from container-local copies; the mounts stay read-only
+			# and the container is discarded either way.
+			rm -rf /tmp/build-medre /tmp/build-adapter
+			cp -a /src/medre/. /tmp/build-medre
+			cp -a /src/adapter/. /tmp/build-adapter
+			/cache/venv/bin/pip install --no-cache-dir --quiet /tmp/build-medre /tmp/build-adapter
 			printf "%s\n" "$1" > /cache/.pins' bash "${pins}" ||
 		SC_FAIL "building the telegram probe venv failed" \
 			"the probe venv installs the pinned medre core + adapter from their checkouts (the SDK versions ride the adapter's own pins); PyPI must be reachable from the probe container" $'\n'"cache: ${cache}"
@@ -236,7 +243,13 @@ athead_run() {
 		cmd=(bash -c 'set -euo pipefail
 			update-ca-certificates >/dev/null
 			python3 -m venv /tmp/venv
-			/tmp/venv/bin/pip install --no-cache-dir --quiet /src/medre /src/adapter
+			# Same in-tree-build rule as the telegram venv cache: pip wants to
+			# write egg_info into the project, so install container-local
+			# copies; the read-only mounts keep the pinned bytes unpolluted.
+			rm -rf /tmp/build-medre /tmp/build-adapter
+			cp -a /src/medre/. /tmp/build-medre
+			cp -a /src/adapter/. /tmp/build-adapter
+			/tmp/venv/bin/pip install --no-cache-dir --quiet /tmp/build-medre /tmp/build-adapter
 			exec /tmp/venv/bin/python /probe/probe.py "$@"' bash "$@")
 	fi
 	local probe_out status
