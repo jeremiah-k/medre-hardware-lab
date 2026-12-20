@@ -213,7 +213,9 @@ SC_PASS "telemetry seed injected on MeshA" \
 # Bounded ingestion poll: relay-a's telemetry plugin must record the SEED in
 # its plugin_data table (the graph's data source) before any command runs.
 # --contains keys the poll on the seed's unique telemetry timestamp so stale
-# rows from earlier runs can never satisfy it.
+# rows from earlier runs can never satisfy it, and the plugin-data query
+# returns only the seed-matching rows, so rows.0 below is the seed row itself
+# (never a retained history row for another node).
 if [[ -z ${SEED_TELEMETRY_TIME} || ${SEED_TELEMETRY_TIME} == "null" ]]; then
 	SC_FAIL "telemetry seed response missing telemetry.time" "${out}"
 fi
