@@ -4077,6 +4077,123 @@ WINDOW_RUNNERS = {
 }
 
 
+def case_evidence_name(key: str) -> str:
+    """The evidence stem every case handler records under for ``key``.
+
+    The window runners and the idle-blackhole case assign their names
+    internally, but all of them follow the ``fault-<key with _ => ->``
+    rule; the driver-level containment only ever uses this name when a
+    case recorded NOTHING, so a handler that renames its evidence would
+    surface as a mismatched row rather than silently overwrite one.
+    """
+    return f"fault-{key.replace('_', '-')}"
+
+
+def run_contained_case(matrix: FaultMatrix, key: str) -> None:
+    """Run one selected case without letting an escape forfeit its siblings.
+
+    Every case handler records its own verdict (PASS / FAIL / NOT RUN with
+    the reason) and contains its own failures; this is the driver-level
+    guarantee (2026-12-20) that
+
+    * every selected case leaves at least one verdict row, even when the
+      handler dies before recording anything (recorded NOT RUN, reason =
+      the escape, container logs captured while they are reachable), and
+    * an escape during a handler's own verdict/cleanup handling aborts
+      neither the remaining cases nor the end-of-run teardown.
+
+    A row the handler managed to record before escaping keeps its status:
+    the case's own judge owns the verdict.  An escape AFTER a verdict row
+    exists is reported on stdout (the campaign transcript) and never
+    silently swallowed.
+    """
+    recorded_before = len(matrix.results)
+    try:
+        if key == "idle_blackhole":
+            matrix.case_idle_blackhole()
+        elif key in WINDOW_RUNNERS:
+            getattr(matrix, WINDOW_RUNNERS[key])()
+        else:
+            fault, count, prefix, expect_recovery, verdict = CASES[key]
+            matrix.run_case(
+                case_evidence_name(key),
+                fault,
+                count,
+                prefix,
+                expect_recovery,
+                verdict,
+            )
+    except Exception as exc:  # noqa: BLE001 - one case must not forfeit the rest
+        name = case_evidence_name(key)
+        reason = f"{type(exc).__name__}: {exc}"
+        if len(matrix.results) == recorded_before:
+            # No verdict row exists: the case could not complete its own
+            # recording.  Capture the logs FIRST (the containers may not
+            # survive to the end-of-run teardown), then record NOT RUN.
+            try:
+                matrix.capture_case_logs(name)
+            except Exception as capture_exc:  # noqa: BLE001 - best effort
+                print(
+                    f"case {name}: log capture failed: "
+                    f"{type(capture_exc).__name__}: {capture_exc}"
+                )
+            matrix.not_run(name, reason)
+            print(f"case {name}: NOT RUN - {reason}")
+        else:
+            print(
+                f"case {name}: escaped its own verdict handling after "
+                f"recording {len(matrix.results) - recorded_before} row(s): "
+                f"{reason}"
+            )
+
+
+def run_selected_cases(
+    matrix: FaultMatrix, selected: list[str], fail_fast: bool = False
+) -> None:
+    """Run every selected case; a case failure never stops the family."""
+    for key in selected:
+        run_contained_case(matrix, key)
+        if fail_fast and any(row["status"] != "PASS" for row in matrix.results):
+            break
+
+
+def teardown(matrix: FaultMatrix) -> None:
+    """End-of-run hygiene: stop the fault MEDRE, drain companion A.
+
+    Runs for EVERY outcome - an aborting case must not cost the drain or
+    leave the fault MEDRE holding the companion's one client slot (the
+    companion campaign lost its teardown row to one aborted case).
+    """
+    # The bounded selective-drop case can leave messages preserved at
+    # companion A BY DESIGN (that is its documented outcome).  A later rig
+    # whose listener attaches to companion A would receive those stale rows
+    # and count them against its own one-packet assertions, so the
+    # invocation ends by stopping the case's MEDRE and splice (the
+    # companion serves one client at a time) and draining the leftover
+    # queue rows through the documented client path.  Hygiene, not
+    # measurement: the preserved counts are already recorded in each
+    # case's evidence.
+    matrix.stop_fault_medre()
+    try:
+        drain_report = matrix.drain_companion_a()
+    except (RuntimeError, OSError) as exc:
+        print(f"companion A drain could not run: {exc}")
+        drain_report = None
+    if drain_report is not None and not drain_report.get("wake_batch_arrived_whole"):
+        print(
+            "companion A drain failed: its wake batch did not arrive whole "
+            f"({drain_report.get('remaining_rows')} row(s) still held); a "
+            "later listener at companion A may receive stale rows"
+        )
+    elif drain_report is not None and drain_report.get("inert_rows"):
+        print(
+            "companion A drain left "
+            f"{drain_report.get('remaining_rows')} inert row(s) for another "
+            "lab identity (hash and ids in the drain's inert_rows); not "
+            "leftovers"
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -4129,62 +4246,24 @@ def main(argv: list[str] | None = None) -> int:
         if args.case == "all"
         else [args.case]
     )
-    for key in selected:
-        if key == "idle_blackhole":
-            matrix.case_idle_blackhole()
-        elif key in WINDOW_RUNNERS:
-            getattr(matrix, WINDOW_RUNNERS[key])()
-        else:
-            fault, count, prefix, expect_recovery, verdict = CASES[key]
-            matrix.run_case(
-                f"fault-{key.replace('_', '-')}",
-                fault,
-                count,
-                prefix,
-                expect_recovery,
-                verdict,
-            )
-        if args.fail_fast and any(row["status"] != "PASS" for row in matrix.results):
-            break
-    # The summary is built from the EVIDENCE DIRECTORY, not from the cases
-    # this invocation ran: re-running one case must not drop the other
-    # cases from the summary.
-    summary = case_summary.build_summary(
-        matrix.dir,
-        prefix="fault-",
-        label="protocol-simulated",
-        generated_at=utcnow(),
-    )
-    case_summary.write_summary(matrix.dir, summary)
-    print(json.dumps(summary, indent=2, sort_keys=True))
-    # Hygiene: the bounded selective-drop case can leave messages
-    # preserved at companion A BY DESIGN (that is its documented
-    # outcome).  A later rig whose listener attaches to companion A
-    # would receive those stale rows and count them against its own
-    # one-packet assertions, so the invocation ends by stopping the
-    # case's MEDRE and splice (the companion serves one client at a
-    # time) and draining the leftover queue rows through the documented
-    # client path.  Hygiene, not measurement: the preserved counts are
-    # already recorded in each case's evidence.
-    matrix.stop_fault_medre()
     try:
-        drain_report = matrix.drain_companion_a()
-    except (RuntimeError, OSError) as exc:
-        print(f"companion A drain could not run: {exc}")
-        drain_report = None
-    if drain_report is not None and not drain_report.get("wake_batch_arrived_whole"):
-        print(
-            "companion A drain failed: its wake batch did not arrive whole "
-            f"({drain_report.get('remaining_rows')} row(s) still held); a "
-            "later listener at companion A may receive stale rows"
+        run_selected_cases(matrix, selected, fail_fast=args.fail_fast)
+        # The summary is built from the EVIDENCE DIRECTORY, not from the
+        # cases this invocation ran: re-running one case must not drop the
+        # other cases from the summary.
+        summary = case_summary.build_summary(
+            matrix.dir,
+            prefix="fault-",
+            label="protocol-simulated",
+            generated_at=utcnow(),
         )
-    elif drain_report is not None and drain_report.get("inert_rows"):
-        print(
-            "companion A drain left "
-            f"{drain_report.get('remaining_rows')} inert row(s) for another "
-            "lab identity (hash and ids in the drain's inert_rows); not "
-            "leftovers"
-        )
+        case_summary.write_summary(matrix.dir, summary)
+        print(json.dumps(summary, indent=2, sort_keys=True))
+    finally:
+        # Hygiene runs for EVERY outcome: a case that escaped (or a summary
+        # that failed to write) must not cost the drain or leave the fault
+        # MEDRE holding the companion's one client slot.
+        teardown(matrix)
     return (
         0
         if matrix.results and all(row["status"] == "PASS" for row in matrix.results)
