@@ -165,21 +165,20 @@ routes:
       backoff_base: 5.0
       max_delay_seconds: 20.0
 
-  typing-bridge:
-    # Native typing relay (wave-2 matrix-typing scenario): alice's typing
-    # indicator in #lab-bridge (ch0) forwards to #lab-bridge-ch2 under the
-    # relay identity (@medre:lab.test, never the human's mxid). The lease is
-    # the snapshot default MAX_TYPING_SECONDS = 30s (core contracts/typing.py).
-    # Constraint (core runtime/builder.py): EVERY forward_typing route's
-    # source AND target adapters must be native typing-sender ports — in this
-    # rig only the matrix adapter is one, so radio-c/lxmf0 on such a route
-    # fail runtime startup.
-    source_adapters: ["medre"]
-    dest_adapters: ["medre"]
-    directionality: source_to_dest
-    source_room: "__ROOM_BRIDGE__"
-    dest_channel: "__ROOM_BRIDGE_CH2__"
-    forward_typing: true
+  # NOTE (lab-complete run, 2026-12-19): the wave-2 lane's committed
+  # `typing-bridge` route (source_adapters AND dest_adapters ["medre"],
+  # room-to-room native typing relay for scenario-matrix-typing) is GONE:
+  # the pinned core (sources.lock.json medre cd0c9166) rejects every route
+  # whose source and destination adapters overlap at config-parse time
+  # (src/medre/config/routes.py: "A route must not bridge an adapter to
+  # itself"), and the check is unconditional — `enabled: false` does not
+  # bypass it — so the medre-normal runtime could never start with the
+  # route present (rig evidence: bringup-failure-20261219-213438,
+  # medre-normal crash-looped on exactly that ConfigValidationError). The
+  # matrix-typing scenario's own contract says the committed template
+  # ships no forward_typing route; an operator who wants the typing relay
+  # must add it per that scenario's REQUIREMENT text, and the core needs a
+  # same-adapter room-target route form before that can validate.
 
 retry:
   # Executes the per-route retry schedules above. Only lxmf-bridge declares
