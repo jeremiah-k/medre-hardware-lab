@@ -193,17 +193,31 @@ def tg_degraded_reply(base: str, deadline: float, args: dict) -> tuple[bool, dic
     (reply_parameters with chat + message id) and is refused 400; attempt
     two re-sends without reply parameters, carrying the budgeted fallback
     inline in the text, and is answered 200."""
-    reply_parameters = json.dumps(
-        {"chat_id": int(args["chat"]), "message_id": int(args["target"])}
-    )
+    reply_parameters = {
+        "chat_id": int(args["chat"]),
+        "message_id": int(args["target"]),
+    }
     degraded_text = f"[replying to: {args['fallback']}] {args['text']}"
+
+    def _sent_reply_parameters(entry: dict):
+        # The wire carries reply_parameters as a JSON string whose key order
+        # is the adapter's serialization choice, not part of the contract:
+        # compare parsed objects.
+        raw = entry.get("payload", {}).get("reply_parameters")
+        if isinstance(raw, str):
+            try:
+                return json.loads(raw)
+            except ValueError:
+                return raw
+        return raw
+
     while True:
         entries = _tg_log(base, "sendmessage")
         native, degraded = (entries + [None, None])[:2]
         ok = (
             len(entries) == 2
             and native is not None
-            and native.get("payload", {}).get("reply_parameters") == reply_parameters
+            and _sent_reply_parameters(native) == reply_parameters
             and native["status"] == 400
             and native.get("payload", {}).get("message_thread_id") == args["topic"]
             and degraded is not None
