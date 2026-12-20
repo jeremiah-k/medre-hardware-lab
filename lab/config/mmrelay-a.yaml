@@ -61,6 +61,14 @@ meshtastic:
   message_interactions:
     reactions: true
     replies: true
+  # Coexistence gate: meshtasticd-a-medre (medre-alpha's radio node, !b541989f)
+  # is a foreign bridge on this mesh. Radio tapbacks whose target packet
+  # originated from it author no competing Matrix reaction/reply — medre owns
+  # those claims. Ordinary node traffic and mmrelay-a's own sends keep
+  # authoring exactly as before.
+  coexistence:
+    foreign_bridge_node_ids:
+      - "!b541989f"
 
 database:
   msg_map:
