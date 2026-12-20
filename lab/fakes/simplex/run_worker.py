@@ -279,6 +279,22 @@ async def run(behaviour: str, worker_py: str, script_path: str | None = None) ->
                          absent.get("result", {}).get("outcome") == "absent", repr(absent))
             proc.stdin.write(b'{"op":"close","id":"c0"}\n')
             await proc.stdin.drain()
+        elif behaviour == "quote-fallback":
+            proc.stdin.write(
+                json.dumps({"op": "quote_target", "id": "qt1",
+                            "args": {"chat_type": "group", "chat_id": 1, "item_id": 7}}).encode() + b"\n"
+                + json.dumps({"op": "quote_target", "id": "qt2",
+                              "args": {"chat_type": "group", "chat_id": 1, "item_id": 8}}).encode() + b"\n"
+            )
+            await proc.stdin.drain()
+            mismatched = await wait_for("result", id="qt1", name="quote_target7")
+            checks.check("mismatched quote target selects the fallback",
+                         mismatched.get("result") is False, repr(mismatched))
+            absent_q = await wait_for("result", id="qt2", name="quote_target8")
+            checks.check("absent quote target selects the fallback",
+                         absent_q.get("result") is False, repr(absent_q))
+            proc.stdin.write(b'{"op":"close","id":"c0"}\n')
+            await proc.stdin.drain()
 
         try:
             exit_code = await asyncio.wait_for(proc.wait(), timeout=WATCHDOG / 2)
@@ -320,8 +336,10 @@ async def run(behaviour: str, worker_py: str, script_path: str | None = None) ->
             checks.check("fake recorded absence lookup for unknown item",
                          any(c == "/_get item info #1 8" for c in cmds), str(cmds))
         elif behaviour == "quote-fallback":
-            checks.check("fake recorded quote-target lookup",
+            checks.check("fake recorded quote-target lookup for item 7",
                          any(c == "/_get item info #1 7" for c in cmds), str(cmds))
+            checks.check("fake recorded quote-target lookup for item 8",
+                         any(c == "/_get item info #1 8" for c in cmds), str(cmds))
 
         verdict = checks.verdict(behaviour, exit_code, str(fake_log))
         verdict["commands"] = cmds
