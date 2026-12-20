@@ -2,7 +2,7 @@
 # Configure only the transport pairs you own. Neither clocks nor firmware are
 # changed by the lab. Provision shared private channels before a campaign.
 [hardware]
-ble_adapter = "hci0" # inspect `medre-lab doctor`; hci1 can remain after removing hci0
+ble_adapter = "hci0"     # inspect `medre-lab doctor`; hci1 can remain after removing hci0
 startup_timeout = 60
 observation_timeout = 50
 send_timeout = 100
