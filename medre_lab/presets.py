@@ -253,6 +253,12 @@ SCENARIO_FAMILY = {
     # generated medre-normal config; edit/delete share that rig), so the
     # plain base rig does not claim them.
     "matrix-": "normal",
+    # Adapter-at-head fake legs (telegram + discord): the fakes are BASE-rig
+    # services (compose, no profile) and the at-head probes are one-shot
+    # containers, so the plain base rig runs them; no medre topology claims
+    # them.
+    "telegram-": "base",
+    "discord-": "base",
 }
 
 
