@@ -161,8 +161,10 @@ SC_PASS "seed bridged end to end (probe precondition)" \
 
 # Convergence bound for the Synapse-side relation index (see the aggregation
 # fetch below): the m.replace rows can lag the edits by minutes under the
-# rig's bridge write load.
-AGGREGATION_WAIT_SECONDS="${AGGREGATION_WAIT_SECONDS:-180}"
+# rig's bridge write load. Measured 2026-12-20: the bundled seed appeared
+# within ~5.5min of the edits on every run (a 180s bound was exceeded once),
+# so the default covers it with margin.
+AGGREGATION_WAIT_SECONDS="${AGGREGATION_WAIT_SECONDS:-420}"
 
 # =============================================================================
 # Act 1 - FIRST edit of the seed (armed absence window #1).
