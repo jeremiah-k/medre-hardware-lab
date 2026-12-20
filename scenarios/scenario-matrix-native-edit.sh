@@ -220,20 +220,18 @@ assert_room_clean "${SINCE_EDIT_2}" "second edit"
 # build GET /event/{id} computes NO MSC2676 aggregations while /messages and
 # /v1/relations carry them (measured 2026-12-20: /event/{id} returned an
 # empty m.relations bundle minutes after the edits, /messages bundled the
-# latest replace, /v1/relations listed both edits latest-first). Same
+# latest replace, # /v1/relations listed both edits latest-first). Same
 # assertion, correct instrument.
-# The /messages read polls until the server's relation index carries the
-# edits: on this Synapse build m.replace relation rows are indexed LATE
-# under the rig's bridge write load (measured 2026-12-20: the seed's
-# /messages serialization lacked the replace bundle through a 30s poll
-# during the scenario while event_relations held both edit rows within
-# ~2min of the edits; a quiet room indexes instantly). The bound covers
-# that convergence; the walk exits as soon as the bundled seed appears.
-capture seed_state lib_py mx_events.py fetch "${ROOM_ID}" "${SEED_EVENT}" \
-	--timeout "${AGGREGATION_WAIT_SECONDS}" --via-messages
-((SC_STATUS == 0)) || SC_FAIL "could not fetch the seed event from Synapse (aggregation check)" \
-	"${seed_state}"
-verdict="$(printf '%s' "${seed_state}" | tools_exec python3 -c '
+# The /messages walk returns the seed the moment the page carries it, which
+# can PRECEDE the bundle: on this Synapse build the m.replace relation rows
+# are indexed LATE under the rig's bridge write load (measured 2026-12-20:
+# the seed's serialization lacked the replace bundle at first sight during
+# every scenario run while event_relations held both edit rows within ~2min
+# of the edits; a quiet room indexes instantly). The assertion therefore
+# re-reads on a bounded cadence until the bundled seed appears — same
+# assertion, same contract, instrument + convergence bound.
+aggregation_verdict() { # seed JSON on stdin; EDIT_2_EVENT as $1
+	tools_exec python3 -c '
 import json, sys
 seed = json.load(sys.stdin)
 edit_2 = sys.argv[1]
@@ -252,7 +250,22 @@ print(json.dumps({
     "fetched_event_id": seed.get("event_id"),
     "fetched_unsigned_keys": sorted((seed.get("unsigned") or {}).keys()),
 }))
-' "${EDIT_2_EVENT}")"
+' "$1"
+}
+
+verdict=""
+AGGREGATION_DEADLINE=$(( $(date +%s) + AGGREGATION_WAIT_SECONDS ))
+while (( $(date +%s) < AGGREGATION_DEADLINE )); do
+	capture seed_state lib_py mx_events.py fetch "${ROOM_ID}" "${SEED_EVENT}" \
+		--timeout 10 --via-messages
+	if ((SC_STATUS == 0)); then
+		verdict="$(printf '%s' "${seed_state}" | aggregation_verdict "${EDIT_2_EVENT}")" || true
+		printf '%s' "${verdict}" | grep -q '"problems": \[\]' && break
+	fi
+	sleep 2
+done
+[[ -n ${verdict} ]] ||
+	verdict='{"problems": ["no /messages read succeeded within the aggregation window"], "replace": {}}'
 printf '%s' "${verdict}" | grep -q '"problems": \[\]' ||
 	SC_FAIL "second edit did not replace the first (latest-edit aggregation contract violated)" \
 		"${verdict}"
