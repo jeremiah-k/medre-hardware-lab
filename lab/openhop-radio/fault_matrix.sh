@@ -84,6 +84,13 @@
 # Usage: lab/openhop-radio/fault_matrix.sh [--case NAME] [--evidence-dir DIR]
 #                                         [--selective-drop-passthrough]
 # Exit:  0 = every case that ran passed, 1 = a case failed.
+#
+# Every selected case runs to completion: a case that fails, or escapes its
+# own verdict handling before recording anything, is recorded (FAIL / NOT
+# RUN, with the reason) while its siblings still run, and the end-of-run
+# teardown (stop the fault MEDRE, drain companion A) runs for EVERY outcome,
+# not just clean ones.  Pass --fail-fast to opt back into stopping at the
+# first non-PASS.
 # =============================================================================
 set -euo pipefail
 
