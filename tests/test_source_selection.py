@@ -12,6 +12,7 @@ from medre_lab import presets
 from medre_lab.docker import (
     DEFAULT_MANIFEST,
     DEFAULT_SOURCE_GROUP,
+    FAKE_SOURCE_GROUP,
     OPENHOP_MANIFEST,
     OPENHOP_SOURCE_GROUP,
     SESSION_SOURCE_GROUP,
@@ -206,20 +207,25 @@ def test_openhop_urls_are_public_https():
 
 
 def test_source_groups_are_disjoint_and_complete():
-    """The two rig groups and the two lane groups partition the sources."""
+    """The two rig groups and the three lane groups partition the sources."""
     default = set(DEFAULT_SOURCE_GROUP)
     openhop = set(OPENHOP_SOURCE_GROUP)
     lane = set(SESSION_SOURCE_GROUP)
+    fake = set(FAKE_SOURCE_GROUP)
     sogs = set(SOGS_SOURCE_GROUP)
     assert (
         not default & openhop
         and not default & lane
+        and not default & fake
         and not default & sogs
         and not openhop & lane
+        and not openhop & fake
         and not openhop & sogs
+        and not lane & fake
         and not lane & sogs
+        and not fake & sogs
     )
-    assert default | openhop | lane | sogs == set(SOURCES)
+    assert default | openhop | lane | fake | sogs == set(SOURCES)
 
 
 def test_manifests_cover_their_groups():
@@ -240,6 +246,10 @@ def test_manifests_cover_their_groups():
     # The SOGS group feeds no mount either: the sogs image bakes its
     # checkout through a build context, so the host-only check covers it.
     assert not set(SOGS_SOURCE_GROUP) & (default_names | openhop_names)
+    # The fake-lane group feeds no mount either: the at-head scenarios
+    # install the adapter from the checkout, so the host-only check
+    # covers it.
+    assert not set(FAKE_SOURCE_GROUP) & (default_names | openhop_names)
     # The default manifest must NOT name the openHop containers: the
     # default scenario suite checks it with live container inspection.
     assert "medre-lab-medre-openhop" not in DEFAULT_MANIFEST

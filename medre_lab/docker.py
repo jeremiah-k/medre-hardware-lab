@@ -136,6 +136,14 @@ OPENHOP_SOURCE_GROUP = (
 # checkout directly; the checkout feeds no rig image, so it is its own
 # qualification group outside both rig manifests.
 SESSION_SOURCE_GROUP = ("medre-adapter-session",)
+# The adapter-at-head fake lanes pin their telegram and discord adapters
+# at held heads; the checkouts feed no rig image (the at-head scenarios
+# install from the checkout), so they are their own qualification group
+# outside both rig manifests.
+FAKE_SOURCE_GROUP = (
+    "medre-adapter-telegram",
+    "medre-adapter-discord",
+)
 # The SOGS lane bakes the pinned PySOGS reference server into the
 # medre-lab-sogs image through a build context; the checkout is mounted
 # nowhere, so the host-only source check qualifies it (like mmrelay).
