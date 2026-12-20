@@ -73,6 +73,17 @@
     "scenario:blank-reply-plugin",
     "scenario:cross-room-rejection",
     "scenario:channel-matrix",
-    "scenario:human-interactions"
+    "scenario:human-interactions",
+    "scenario:telegram-typing",
+    "scenario:telegram-native-reaction",
+    "scenario:telegram-native-edit",
+    "scenario:telegram-degraded-reply",
+    "scenario:telegram-flood-429",
+    "scenario:telegram-send-timeout",
+    "scenario:discord-typing",
+    "scenario:discord-native-reaction",
+    "scenario:discord-native-edit",
+    "scenario:discord-native-delete",
+    "scenario:discord-nonce-replay"
   ]
 }

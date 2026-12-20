@@ -100,6 +100,17 @@ ALL_SCENARIOS=(
 	matrix-typing
 	matrix-native-edit
 	matrix-native-delete
+	telegram-typing
+	telegram-native-reaction
+	telegram-native-edit
+	telegram-degraded-reply
+	telegram-flood-429
+	telegram-send-timeout
+	discord-typing
+	discord-native-reaction
+	discord-native-edit
+	discord-native-delete
+	discord-nonce-replay
 )
 
 # Scenarios deliberately NOT run (policy decisions recorded with reasons).
