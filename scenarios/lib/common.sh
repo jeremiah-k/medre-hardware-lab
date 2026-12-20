@@ -64,18 +64,125 @@ SC_PASS() {
 }
 
 SC_FAIL() {
-	echo "FAIL: $1" >&2
+	local __reason="$1"
+	echo "FAIL: ${__reason}" >&2
 	if [[ $# -gt 1 ]]; then
 		shift
 		printf '%s\n' "$*" | SC_EVIDENCE >&2
+	fi
+	# When a case-family harness (sc_family_case) drives this verdict, hand
+	# the reason to the parent so the per-case record carries it. The file
+	# is a harness implementation detail; unset outside a family case.
+	if [[ -n ${SC_CASE_REASON_FILE:-} ]]; then
+		printf 'FAIL: %s\n' "${__reason}" >>"${SC_CASE_REASON_FILE}" 2>/dev/null || true
 	fi
 	exit 1
 }
 
 SC_SKIP() {
-	echo "SKIP: $1"
+	local __reason="$1"
+	echo "SKIP: ${__reason}"
 	[[ $# -gt 1 ]] && printf '%s\n' "$2" | SC_EVIDENCE
+	if [[ -n ${SC_CASE_REASON_FILE:-} ]]; then
+		printf 'SKIP: %s\n' "${__reason}" >>"${SC_CASE_REASON_FILE}" 2>/dev/null || true
+	fi
 	exit 2
+}
+
+# --- Case-family harness -------------------------------------------------------
+# A family scenario runs several independent cases; a case that fails or cannot
+# start must not forfeit its siblings (2026-12-20: medre-reactions' beta case
+# never executed automatically because alpha failed first, and an optional-room
+# guard converted a whole family into one SKIP).
+#
+# sc_family_case runs the case body in a SUBSHELL with errexit explicitly
+# re-armed, so the body's SC_FAIL/SC_SKIP exit (or any bare failing command,
+# exactly as under the script's own set -e) is contained to that case while its
+# EXIT traps - sniffer/collector teardown - still fire for it. Every case gets
+# one row; sc_family_finish prints a per-case tally when any case did not pass
+# and decides the family verdict:
+#   any FAIL     -> exit 1
+#   else NOT RUN -> exit 2 (neutral, the optional-capability SKIP contract)
+#   else         -> exit 0 with NO additional output: a fully passing family
+#                   reports exactly as before.
+SC_FAMILY_NAMES=()
+SC_FAMILY_STATUS=()
+SC_FAMILY_REASONS=()
+
+sc_family_case() {
+	# sc_family_case NAME -- CASE_BODY [args...]
+	local name="$1"
+	shift
+	[[ ${1:-} == "--" ]] && shift
+	local reason_file rc status reason=""
+	# The reason hand-off files live beside the scenario logs; a standalone
+	# scenario run must not depend on lab/run-scenarios.sh having made the
+	# directory first.
+	mkdir -p "${LAB_ROOT}/lab/logs/scenarios"
+	reason_file="$(mktemp "${LAB_ROOT}/lab/logs/scenarios/case-reason-XXXXXX")"
+	SC_CASE_REASON_FILE="${reason_file}"
+	export SC_CASE_REASON_FILE
+	set +e
+	( set -o errexit; "$@" )
+	rc=$?
+	set -e
+	unset SC_CASE_REASON_FILE
+	case "${rc}" in
+	0) status="PASS" ;;
+	2) status="NOT RUN" ;;
+	*) status="FAIL" ;;
+	esac
+	[[ -f ${reason_file} ]] && reason="$(tail -n 1 "${reason_file}")"
+	rm -f "${reason_file}"
+	if ((rc != 0)); then
+		# A body that aborted without reaching SC_FAIL/SC_SKIP (a bare failing
+		# command under errexit, or a raw exit) still gets an honest reason.
+		[[ -z ${reason} ]] && reason="case exited ${rc} without a recorded verdict reason"
+		SC_LOG "case ${name}: ${status}${reason:+ - ${reason}}"
+	fi
+	SC_FAMILY_NAMES+=("${name}")
+	SC_FAMILY_STATUS+=("${status}")
+	SC_FAMILY_REASONS+=("${reason}")
+}
+
+sc_family_case_not_run() {
+	# sc_family_case_not_run NAME REASON [EVIDENCE]
+	# Record a case that cannot start (e.g. its optional rig room was not
+	# resolved) WITHOUT running it, so its reason is on the record and its
+	# siblings still run.
+	local name="$1" reason="$2"
+	echo "SKIP: ${reason}"
+	[[ $# -gt 2 ]] && printf '%s\n' "${3}" | SC_EVIDENCE
+	SC_LOG "case ${name}: NOT RUN - ${reason}"
+	SC_FAMILY_NAMES+=("${name}")
+	SC_FAMILY_STATUS+=("NOT RUN")
+	SC_FAMILY_REASONS+=("${reason}")
+}
+
+sc_family_finish() {
+	local index failed=0 notrun=0
+	for index in "${!SC_FAMILY_NAMES[@]}"; do
+		case "${SC_FAMILY_STATUS[${index}]}" in
+		FAIL) failed=$((failed + 1)) ;;
+		"NOT RUN") notrun=$((notrun + 1)) ;;
+		esac
+	done
+	if ((failed > 0 || notrun > 0)); then
+		echo ""
+		echo "--- case results ---"
+		for index in "${!SC_FAMILY_NAMES[@]}"; do
+			printf ' %-8s %-24s %s\n' \
+				"${SC_FAMILY_STATUS[${index}]}" \
+				"${SC_FAMILY_NAMES[${index}]}" \
+				"${SC_FAMILY_REASONS[${index}]}"
+		done
+	fi
+	if ((failed > 0)); then
+		exit 1
+	fi
+	if ((notrun > 0)); then
+		exit 2
+	fi
 }
 
 # --- lab-tools execution ------------------------------------------------------
