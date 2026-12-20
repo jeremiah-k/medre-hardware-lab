@@ -1,0 +1,4 @@
+# contactConnected: SimpleX native analog of a typing/presence signal.
+# Worker: event["user"]["userId"] == settings.user_id flips connection_status.
+user 1
+event {"type":"contactConnected","user":{"userId":1}}
