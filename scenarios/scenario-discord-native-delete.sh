@@ -44,12 +44,12 @@ capture reset_out fake_post "${DISCORD_FAKE_CONTROL_URL}" "/control/reset" '{}'
 # admission.
 # =============================================================================
 SC_LOG "act: relay's own delete, then a foreign delete scripted through the control plane"
-capture probe_out athead_run discord "${SCENARIO_DIR}/lib/discord_probe.py" delete \
+# athead_run runs in the current shell (never returns on failure: SC_FAIL
+# exits), so ATHEAD_PROBE_FACTS survives for the assert below.
+athead_run discord "${SCENARIO_DIR}/lib/discord_probe.py" delete \
 	--token "${DISCORD_FAKE_TOKEN}" \
 	--channel "${DISCORD_FAKE_CHANNEL}" \
 	--human-author "${DISCORD_FAKE_HUMAN_AUTHOR}"
-((SC_STATUS == 0)) || SC_FAIL "the at-head discord probe failed during the delete drive" \
-	"${probe_out}"
 read -r RELAY_MESSAGE_ID FOREIGN_MESSAGE_ID <<<"$(python3 -c \
 	'import json, sys; facts = json.loads(sys.argv[1]); print(facts["relay_message_id"], facts["foreign_message_id"])' \
 	"${ATHEAD_PROBE_FACTS}")"

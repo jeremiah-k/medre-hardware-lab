@@ -1,0 +1,20 @@
+# Copy to lab.toml. Paths are relative to this file; ~ is supported.
+# Configure only the transport pairs you own. Neither clocks nor firmware are
+# changed by the lab. Provision shared private channels before a campaign.
+[hardware]
+ble_adapter = "hci0" # inspect `medre-lab doctor`; hci1 can remain after removing hci0
+startup_timeout = 60
+observation_timeout = 50
+send_timeout = 100
+
+[hardware.meshtastic]
+channel = 0
+ports = ["/dev/serial/by-id/REPLACE-MT-A", "/dev/serial/by-id/REPLACE-MT-B"]
+
+[hardware.meshcore]
+channel = 1
+addresses = ["AA:BB:CC:DD:EE:01", "AA:BB:CC:DD:EE:02"]
+
+[hardware.lxmf]
+profiles = ["profiles/rns-a", "profiles/rns-b"]
+identities = ["identities/lx-a.identity", "identities/lx-b.identity"]

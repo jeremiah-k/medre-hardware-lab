@@ -178,7 +178,11 @@ routes:
     # (core runtime/builder.py): EVERY forward_typing route's source AND
     # target adapters must be native typing-sender ports — in this rig only
     # the matrix adapter is one, so radio-c/lxmf0 on such a route fail
-    # runtime startup.
+    # runtime startup. The lab-complete NOTE recording the route as removed
+    # under the pre-typing pin (cd0c9166) is superseded: the typing pin
+    # (core PRs #735/#736) added the typing_only same-adapter route form
+    # this route uses, so it validates and the matrix-typing scenario
+    # requires the committed template to ship it.
     source_adapters: ["medre"]
     dest_adapters: ["medre"]
     directionality: source_to_dest

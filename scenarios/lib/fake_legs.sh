@@ -44,12 +44,19 @@ export TELEGRAM_FAKE_SERVICE TELEGRAM_FAKE_URL TELEGRAM_FAKE_TOKEN \
 	FAKE_PROBE_IMAGE FAKE_LEG_VENVS FAKE_WAIT_SECONDS
 
 # --- Control-plane IO (host-side; the fakes publish loopback) -----------------
-# fake_get BASE PATH: one GET, body on stdout, nonzero on any error.
+# fake_get BASE PATH | fake_get FULL-URL: one GET, body on stdout, nonzero on
+# any error. The leg guard passes the pre-joined state URL as one argument.
 fake_get() {
-	python3 - "$1" "$2" <<'PYFAKEGET'
+	local url
+	if (($# >= 2)); then
+		url="$1$2"
+	else
+		url="$1"
+	fi
+	python3 - "$url" <<'PYFAKEGET'
 import sys, urllib.request
 
-with urllib.request.urlopen(sys.argv[1] + sys.argv[2], timeout=10) as response:
+with urllib.request.urlopen(sys.argv[1], timeout=10) as response:
     print(response.read().decode())
 PYFAKEGET
 }
@@ -186,7 +193,14 @@ athead_venv_ensure() {
 		"${FAKE_PROBE_IMAGE}" \
 		bash -c 'set -euo pipefail
 			python3 -m venv /cache/venv
-			/cache/venv/bin/pip install --no-cache-dir --quiet /src/medre /src/adapter
+			# pip builds local directory sources IN-TREE (egg_info is written
+			# into the project), which a read-only qualification mount cannot
+			# host: build from container-local copies; the mounts stay read-only
+			# and the container is discarded either way.
+			rm -rf /tmp/build-medre /tmp/build-adapter
+			cp -a /src/medre/. /tmp/build-medre
+			cp -a /src/adapter/. /tmp/build-adapter
+			/cache/venv/bin/pip install --no-cache-dir --quiet /tmp/build-medre /tmp/build-adapter
 			printf "%s\n" "$1" > /cache/.pins' bash "${pins}" ||
 		SC_FAIL "building the telegram probe venv failed" \
 			"the probe venv installs the pinned medre core + adapter from their checkouts (the SDK versions ride the adapter's own pins); PyPI must be reachable from the probe container" $'\n'"cache: ${cache}"
@@ -229,7 +243,13 @@ athead_run() {
 		cmd=(bash -c 'set -euo pipefail
 			update-ca-certificates >/dev/null
 			python3 -m venv /tmp/venv
-			/tmp/venv/bin/pip install --no-cache-dir --quiet /src/medre /src/adapter
+			# Same in-tree-build rule as the telegram venv cache: pip wants to
+			# write egg_info into the project, so install container-local
+			# copies; the read-only mounts keep the pinned bytes unpolluted.
+			rm -rf /tmp/build-medre /tmp/build-adapter
+			cp -a /src/medre/. /tmp/build-medre
+			cp -a /src/adapter/. /tmp/build-adapter
+			/tmp/venv/bin/pip install --no-cache-dir --quiet /tmp/build-medre /tmp/build-adapter
 			exec /tmp/venv/bin/python /probe/probe.py "$@"' bash "$@")
 	fi
 	local probe_out status
@@ -251,6 +271,12 @@ athead_run() {
 	ATHEAD_PROBE_FACTS="$(grep '^ATHEAD-OK ' <<<"${probe_out}" | tail -1 | sed 's/^ATHEAD-OK //')"
 	SC_LOG "at-head ${leg} probe completed: ${ATHEAD_PROBE_FACTS}"
 }
+
+# SUBSHELL RULE: athead_run sets ATHEAD_PROBE_OUT/ATHEAD_PROBE_FACTS in the
+# CALLING shell, but capture() evaluates its command in a command-substitution
+# subshell, so a scenario that needs the probe's facts calls athead_run
+# DIRECTLY (it never returns on failure: SC_FAIL exits) instead of capturing
+# it. Scenarios that only need the drive's pass/fail may capture as before.
 
 # --- Evidence capture -----------------------------------------------------------
 # The at-head probe (in-container) drives the adapter; EVERY scenario
