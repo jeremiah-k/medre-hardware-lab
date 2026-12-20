@@ -230,12 +230,40 @@ def main() -> int:
     fetch.add_argument("room_id")
     fetch.add_argument("event_id")
     fetch.add_argument("--timeout", type=float, default=30)
+    fetch.add_argument(
+        "--via-messages",
+        action="store_true",
+        help=(
+            "read the event from the /messages channel instead of GET "
+            "/event/{id}: /messages carries the MSC2676 bundled aggregations "
+            "(unsigned.m.relations), which this Synapse build does not "
+            "compute on GET /event/{id} (measured 2026-12-20)"
+        ),
+    )
 
     args = parser.parse_args()
     token = driver_token()
 
     if args.command == "fetch":
         deadline = time.monotonic() + args.timeout
+        if args.via_messages:
+            while time.monotonic() < deadline:
+                for event in _recent_events(token, args.room_id, 500):
+                    if event.get("event_id") == args.event_id:
+                        print(json.dumps(event))
+                        return 0
+                time.sleep(1.5)
+            print(
+                json.dumps(
+                    {
+                        "error": (
+                            f"event {args.event_id} not found via /messages "
+                            f"within {args.timeout}s"
+                        )
+                    }
+                )
+            )
+            return 1
         quoted_room = urllib.parse.quote(args.room_id, safe="")
         quoted_event = urllib.parse.quote(args.event_id, safe="")
         last = ""

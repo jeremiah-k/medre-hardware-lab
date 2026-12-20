@@ -210,9 +210,14 @@ assert_room_clean "${SINCE_EDIT_2}" "second edit"
 
 # Synapse-side latest-edit aggregation (MSC2676): the seed's
 # unsigned."m.relations"."replace" must point at the SECOND edit exactly -
-# one latest replace, moved on, not a duplicate. GET /event/{id} is one of
-# the spec-listed endpoints that bundle aggregations (mx_events.py fetch).
-capture seed_state lib_py mx_events.py fetch "${ROOM_ID}" "${SEED_EVENT}" --timeout 30
+# one latest replace, moved on, not a duplicate. The bundle is read from the
+# /messages channel (mx_events.py fetch --via-messages): on this Synapse
+# build GET /event/{id} computes NO MSC2676 aggregations while /messages and
+# /v1/relations carry them (measured 2026-12-20: /event/{id} returned an
+# empty m.relations bundle minutes after the edits, /messages bundled the
+# latest replace, /v1/relations listed both edits latest-first). Same
+# assertion, correct instrument.
+capture seed_state lib_py mx_events.py fetch "${ROOM_ID}" "${SEED_EVENT}" --timeout 30 --via-messages
 ((SC_STATUS == 0)) || SC_FAIL "could not fetch the seed event from Synapse (aggregation check)" \
 	"${seed_state}"
 verdict="$(printf '%s' "${seed_state}" | tools_exec python3 -c '
