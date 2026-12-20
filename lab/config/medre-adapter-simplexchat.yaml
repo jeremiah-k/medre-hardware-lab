@@ -1,0 +1,58 @@
+# =============================================================================
+# MEDRE simplexchat adapter instance (interop lab) - contract config template.
+#
+# The instance contract for the SimpleXChat adapter at its held head
+# (sources.lock.json medre-adapter-simplexchat) against the fake native
+# library service `simplex-fake` (compose; lab/fakes/simplex). No current
+# compose service mounts this file: the adapter-at-head scenarios install
+# the pinned adapter from its checkout and construct the runtime from this
+# contract; lab/fakes/simplex/run_worker.py is the lane's bounded runner
+# (behaviours: handshake, reply, connected, edit-fallback, quote-fallback;
+# committed control fixtures under lab/fakes/simplex/scripts/).
+#
+# Unlike the telegram and discord legs, the fake here is a LIBRARY, not a
+# service endpoint. The adapter's own worker subprocess dlopens
+# libsimplex.so resolved from SIMPLEX_LIBS_DIR (the pinned SDK's
+# simplex_chat/_native.py) and speaks JSON over the eight chat_* C ABI
+# functions; nothing above the native lib is faked. The compose service
+# builds the lib (build.sh) and publishes it to the gitignored
+# lab/state/simplex-fake/libs tree; the contract below points libs_dir at
+# it.
+#
+# - libs_dir: the publish bind, resolved against the lab repo root by the
+#   consuming process (the host-side at-head harness runs from the repo
+#   root, exactly where run_worker.py resolves SIMPLEX_LIBS_DIR; a future
+#   adapter container mounts the same bind at the same target and carries
+#   SIMPLEX_LIBS_DIR=/published, as the compose service documents). The
+#   adapter field is a plain string path (SimplexChatConfig.libs_dir,
+#   config.py:48); the session exports it verbatim as SIMPLEX_LIBS_DIR in
+#   the worker's environment (session.py:60-61), so libs_dir is the one
+#   knob and the environment variable is what the worker actually reads.
+# - chats: the fake's scripted group `group:1` — the address every
+#   committed control fixture and the runner's SETTINGS speak
+#   (config.py conversation() requires exactly the group:ID shape).
+#
+# Not registered anywhere else by design: no simplex scenario id exists —
+# the runner fails a registered id with no script.
+# =============================================================================
+
+runtime:
+  name: medre-lab-medre-simplexchat-fake
+  shutdown_timeout_seconds: 30
+
+logging:
+  level: DEBUG # bring-up visibility; medre log surfaces on container stdout
+  format: text
+
+storage:
+  backend: sqlite
+  path: "{state}/medre.sqlite" # MEDRE_HOME=/data -> /data/state/medre.sqlite
+
+adapters:
+  simplexchat:
+    simplex-fake:
+      enabled: true
+      adapter_kind: real
+      libs_dir: "lab/state/simplex-fake/libs" # resolved against the lab repo root; exported as SIMPLEX_LIBS_DIR to the worker (session.py:60-61)
+      chats:
+        - "group:1" # the fake's scripted group (lab/fakes/simplex fixtures and runner SETTINGS)

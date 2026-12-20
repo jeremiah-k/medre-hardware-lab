@@ -878,7 +878,7 @@ fi
 if ((! SKIP_BUILD)); then
 	log "Building images (mmrelay dev + lab-tools + unprivileged synapse/meshtasticd wrappers)"
 	"${COMPOSE[@]}" build --pull meshtasticd-a
-	"${COMPOSE[@]}" build mmrelay-a mmrelay-b lab-tools synapse telegram-fake discord-fake discord-tls-front
+	"${COMPOSE[@]}" build mmrelay-a mmrelay-b lab-tools synapse telegram-fake discord-fake discord-tls-front simplex-fake
 	if ((WITH_MEDRE)); then
 		log "Building image (medre dev)"
 		"${COMPOSE[@]}" build medre-relay
@@ -891,20 +891,25 @@ else
 	log "Skipping image build"
 fi
 
-# --- Adapter-at-head fakes (telegram + discord) ------------------------------
+# --- Adapter-at-head fakes (telegram + discord + simplexchat) ----------------
 # The fake Bot API / REST+gateway doubles serve the adapter-at-head legs
-# (sources.lock.json medre-adapter-telegram / medre-adapter-discord; the
-# instance contracts live in lab/config/medre-adapter-*.yaml). The discord
-# REST name (discord.com) is redirected lab-only through the TLS front,
-# whose certificate material is generated per installation (gitignored
-# lab/state/discord-fake/) BEFORE the front starts: the front fails closed
-# without it. The one-shot redirect probe is never started here (compose
-# profile `discord-redirect`).
+# (sources.lock.json medre-adapter-telegram / medre-adapter-discord /
+# medre-adapter-simplexchat; the instance contracts live in
+# lab/config/medre-adapter-*.yaml). The discord REST name (discord.com) is
+# redirected lab-only through the TLS front, whose certificate material is
+# generated per installation (gitignored lab/state/discord-fake/) BEFORE
+# the front starts: the front fails closed without it. The simplex fake is
+# a LIBRARY, not an endpoint: the compose service publishes the built
+# libsimplex.so into gitignored lab/state/simplex-fake/libs (the bind must
+# pre-exist: create_host_path is false), where the adapter contract's
+# libs_dir / SIMPLEX_LIBS_DIR points. The one-shot redirect probe is never
+# started here (compose profile `discord-redirect`).
 log "Ensuring the lab discord redirect CA and front certificate exist"
 bash lab/fakes/discord/gen-certs.sh ||
 	die "could not generate the discord redirect certificate material (openssl required)"
-log "Starting the adapter-at-head fakes (telegram Bot API, discord REST+gateway, discord TLS front)"
-"${COMPOSE[@]}" up -d --no-build telegram-fake discord-fake
+mkdir -p lab/state/simplex-fake/libs
+log "Starting the adapter-at-head fakes (telegram Bot API, discord REST+gateway, discord TLS front, simplex native library)"
+"${COMPOSE[@]}" up -d --no-build telegram-fake discord-fake simplex-fake
 "${COMPOSE[@]}" up -d --no-build --force-recreate discord-tls-front
 
 # --- Generated relay configs -------------------------------------------------

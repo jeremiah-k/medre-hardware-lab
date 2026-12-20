@@ -1534,16 +1534,22 @@ services:
         condition: service_healthy
 
   # ===========================================================================
-  # Adapter-at-head fake lanes (telegram + discord).
+  # Adapter-at-head fake lanes (telegram + discord + simplexchat).
   #
   # The real adapters at their held heads (sources.lock.json:
-  # medre-adapter-telegram, medre-adapter-discord) are exercised against
-  # these lab-owned fakes: scriptable Bot API / REST+gateway doubles that
-  # record every request and inject faults. The fakes are plain HTTP and
-  # are part of the base rig (no compose profile). The adapter containers
-  # themselves are NOT rig services: the adapter-at-head scenarios install
-  # the pinned adapter from its checkout (the instance contracts live in
+  # medre-adapter-telegram, medre-adapter-discord,
+  # medre-adapter-simplexchat) are exercised against these lab-owned
+  # fakes: scriptable Bot API / REST+gateway doubles that record every
+  # request and inject faults. The fakes are plain HTTP and are part of
+  # the base rig (no compose profile). The adapter containers themselves
+  # are NOT rig services: the adapter-at-head scenarios install the
+  # pinned adapter from its checkout (the instance contracts live in
   # lab/config/medre-adapter-*.yaml).
+  #
+  # The simplexchat leg is the one LIBRARY boundary: its fake is the
+  # native libsimplex.so the adapter's worker dlopens (SIMPLEX_LIBS_DIR,
+  # the pinned SDK's simplex_chat/_native.py), so simplex-fake publishes
+  # a file instead of listening on a port.
   # ===========================================================================
   telegram-fake:
     # Fake Telegram Bot API (lab/fakes/telegram): six methods the adapter
@@ -1708,6 +1714,53 @@ services:
       discord-tls-front:
         condition: service_healthy
 
+  simplex-fake:
+    # Fake SimpleXChat native library (lab/fakes/simplex). The adapter
+    # boundary here is the C ABI, not a port: the pinned SDK dlopens
+    # libsimplex.so from SIMPLEX_LIBS_DIR (the adapter's libs_dir config,
+    # exported to the worker by session.py:60-61) and exchanges JSON over
+    # eight chat_* functions, so this service builds the lib (build.sh,
+    # cc -shared) and PUBLISHES it instead of listening. The publish
+    # target is the gitignored lab/state/simplex-fake/libs bind, the same
+    # pattern as the discord front's generated certificate material:
+    # host-side consumers (the at-head harness; the instance contract
+    # lab/config/medre-adapter-simplexchat.yaml) point libs_dir /
+    # SIMPLEX_LIBS_DIR at it, and a future adapter container mounts the
+    # same bind at the same target. No ports: the fake's control surface
+    # (MEDRE_SIMPLEX_FAKE_SCRIPT/LOG, behaviour fixtures in
+    # lab/fakes/simplex/scripts/) is consumed in-process by the harness
+    # that spawns the worker.
+    build:
+      context: ./lab/fakes/simplex
+      dockerfile: Dockerfile
+    image: medre-lab/simplex-fake:latest
+    pull_policy: never
+    container_name: medre-lab-simplex-fake
+    restart: unless-stopped
+    environment:
+      # Where consumers find the published lib inside this lane's
+      # containers (the bind below); the baked original stays at
+      # /app/libs (the image build's own output).
+      SIMPLEX_LIBS_DIR: /published
+    volumes:
+      - type: bind
+        source: ./lab/state/simplex-fake/libs
+        target: /published
+        bind:
+          # The bring-up creates the gitignored tree before this service
+          # starts; a missing host path must fail the start, not sprout
+          # root-owned state.
+          create_host_path: false
+    healthcheck:
+      # The deliverable IS the file: healthy only once the built
+      # libsimplex.so is visible on the host-facing bind.
+      test: [CMD-SHELL, "test -f /published/libsimplex.so"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 5s
+    networks: [discord-fake]
+
 networks:
   matrix:
     name: medre-lab-matrix
@@ -1738,8 +1791,8 @@ networks:
   session:
     name: medre-lab-session
   # Private network for the adapter-at-head fake lanes: the telegram fake,
-  # the discord fake, the discord TLS front and the one-shot redirect probe
-  # live here. The subnet is pinned so the front holds a stable address the
+  # the discord fake, the simplex fake, the discord TLS front and the
+  # one-shot redirect probe live here. The subnet is pinned so the front holds a stable address the
   # consumers' extra_hosts mapping can name (discord.com -> 10.230.0.10);
   # nothing here is published to the host beyond the fakes' loopback ports.
   discord-fake:

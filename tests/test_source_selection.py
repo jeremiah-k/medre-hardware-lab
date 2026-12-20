@@ -43,11 +43,11 @@ def test_committed_sources_are_complete_and_exact():
     The five original pins (the default rig) are unchanged; the openHop
     profile adds five MORE keys, the Session prototype lane pins its own
     checkout, the SOGS lane pins the PySOGS reference server, and the
-    adapter-at-head fake lanes pin their telegram and discord adapters at
-    their held heads, so the lock has fourteen entries.
+    adapter-at-head fake lanes pin their telegram, discord and simplexchat
+    adapters at their held heads, so the lock has fifteen entries.
     """
-    assert len(lock(ROOT)) == 14
-    assert len(SOURCES) == 14
+    assert len(lock(ROOT)) == 15
+    assert len(SOURCES) == 15
 
 
 FAMILY_REPOS = frozenset(
@@ -180,6 +180,9 @@ def test_qualified_pins_move_only_with_a_requalification_round():
     )
     assert data["medre-adapter-discord"]["ref"] == (
         "cb589e94e550a04ec86b5eecfe4f4bf423786f23"
+    )
+    assert data["medre-adapter-simplexchat"]["ref"] == (
+        "c4c78e0bad75846965d0480c6a72e1b3a9d3f2a6"
     )
 
 
