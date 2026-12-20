@@ -165,6 +165,22 @@ routes:
       backoff_base: 5.0
       max_delay_seconds: 20.0
 
+  typing-bridge:
+    # Native typing relay (wave-2 matrix-typing scenario): alice's typing
+    # indicator in #lab-bridge (ch0) forwards to #lab-bridge-ch2 under the
+    # relay identity (@medre:lab.test, never the human's mxid). The lease is
+    # the snapshot default MAX_TYPING_SECONDS = 30s (core contracts/typing.py).
+    # Constraint (core runtime/builder.py): EVERY forward_typing route's
+    # source AND target adapters must be native typing-sender ports — in this
+    # rig only the matrix adapter is one, so radio-c/lxmf0 on such a route
+    # fail runtime startup.
+    source_adapters: ["medre"]
+    dest_adapters: ["medre"]
+    directionality: source_to_dest
+    source_room: "__ROOM_BRIDGE__"
+    dest_channel: "__ROOM_BRIDGE_CH2__"
+    forward_typing: true
+
 retry:
   # Executes the per-route retry schedules above. Only lxmf-bridge declares
   # one; routes admitted without a retry policy keep today's single-attempt

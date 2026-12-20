@@ -1533,6 +1533,180 @@ services:
       synapse:
         condition: service_healthy
 
+  # ===========================================================================
+  # Adapter-at-head fake lanes (telegram + discord).
+  #
+  # The real adapters at their held heads (sources.lock.json:
+  # medre-adapter-telegram, medre-adapter-discord) are exercised against
+  # these lab-owned fakes: scriptable Bot API / REST+gateway doubles that
+  # record every request and inject faults. The fakes are plain HTTP and
+  # are part of the base rig (no compose profile). The adapter containers
+  # themselves are NOT rig services: the adapter-at-head scenarios install
+  # the pinned adapter from its checkout (the instance contracts live in
+  # lab/config/medre-adapter-*.yaml).
+  # ===========================================================================
+  telegram-fake:
+    # Fake Telegram Bot API (lab/fakes/telegram): six methods the adapter
+    # uses at its held head, control plane on the same port.
+    build:
+      context: .
+      dockerfile: lab/fakes/telegram/Dockerfile
+    image: medre-lab/telegram-fake:latest
+    pull_policy: never
+    container_name: medre-lab-telegram-fake
+    restart: unless-stopped
+    ports:
+      # Loopback only: the lab is a local, untrusted-input-safe environment.
+      - "127.0.0.1:18080:18080"
+    healthcheck:
+      test:
+        [
+          CMD-SHELL,
+          'python -c "import urllib.request; urllib.request.urlopen(''http://127.0.0.1:18080/__control/state'', timeout=2)"',
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 5s
+    networks: [discord-fake]
+
+  discord-fake:
+    # Fake Discord service (lab/fakes/discord): hikari-compatible REST +
+    # gateway + control plane. Plain ws:// gateway is the real surface; the
+    # REST https://discord.com/api/v10 base is redirected lab-only through
+    # discord-tls-front below (hikari pins that base, the adapter never
+    # passes rest_url, and adding an adapter knob is a pending owner
+    # decision).
+    build:
+      context: ./lab/fakes/discord
+      dockerfile: Dockerfile
+    image: medre-lab/discord-fake:latest
+    pull_policy: never
+    container_name: medre-lab-discord-fake
+    restart: unless-stopped
+    command: ["python", "fake_discord.py", "--host", "0.0.0.0", "--advertise-gateway", "discord-fake"]
+    ports:
+      # 18080 REST, 18081 gateway, 18082 control. Loopback only.
+      - "127.0.0.1:18080:18080"
+      - "127.0.0.1:18081:18081"
+      - "127.0.0.1:18082:18082"
+    healthcheck:
+      test:
+        [
+          CMD-SHELL,
+          'python -c "import urllib.request; urllib.request.urlopen(''http://127.0.0.1:18082/control/state'', timeout=2)"',
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 5s
+    networks: [discord-fake]
+
+  discord-tls-front:
+    # LAB-OWNED TLS terminator for the lab-only REST redirect: answers as
+    # `discord.com` on 443 with a certificate issued by the lab CA
+    # (lab/fakes/discord/gen-certs.sh, gitignored lab/state/discord-fake/
+    # tree) and splices the decrypted bytes, unchanged, to the fake's plain
+    # HTTP REST listener. The same protocol-blind splice image as the
+    # WebSocket front. A consumer that dials https://discord.com maps the
+    # name to this front (extra_hosts) and trusts the lab CA (system
+    # trust store); discord-redirect-probe below is the working recipe.
+    build:
+      context: .
+      dockerfile: lab/websocket/Dockerfile
+    image: medre-lab/ws-tls-front:latest
+    pull_policy: never
+    container_name: medre-lab-discord-tls-front
+    restart: unless-stopped
+    command:
+      [
+        "python3",
+        "/app/tls_front.py",
+        "--listen-host",
+        "0.0.0.0",
+        "--listen-port",
+        "443",
+        "--upstream-host",
+        "discord-fake",
+        "--upstream-port",
+        "18080",
+        "--cert",
+        "/etc/discord-front/server.pem",
+        "--key",
+        "/etc/discord-front/server.key",
+      ]
+    volumes:
+      # Generated per installation by lab/fakes/discord/gen-certs.sh into
+      # the gitignored lab/state/discord-fake/ tree; mounted read-only as
+      # individual files so the front never sees the CA key. The front
+      # fails closed when the pair is missing or unusable.
+      - type: bind
+        source: ./lab/state/discord-fake/server.pem
+        target: /etc/discord-front/server.pem
+        bind:
+          create_host_path: false
+        read_only: true
+      - type: bind
+        source: ./lab/state/discord-fake/server.key
+        target: /etc/discord-front/server.key
+        bind:
+          create_host_path: false
+        read_only: true
+    # Process-liveness healthcheck via /proc only. NEVER probe 443: a
+    # TLS handshake probe needs the lab CA in the probing image's trust
+    # store, and the front has no liveness secret to keep anyway.
+    healthcheck:
+      test:
+        [
+          CMD-SHELL,
+          "bash -c 'for p in /proc/[0-9]*/cmdline; do tr \"\\0\" \"\\n\" < \"$$p\" | grep -qx \"/app/tls_front.py\" && exit 0; done; exit 1'",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    networks:
+      discord-fake:
+        # The address the consumers' extra_hosts mapping pins
+        # (discord.com -> 10.230.0.10).
+        ipv4_address: 10.230.0.10
+    depends_on:
+      discord-fake:
+        condition: service_healthy
+
+  discord-redirect-probe:
+    # One-shot consumer-side recipe for the lab-only REST redirect (compose
+    # profile `discord-redirect`; never started by any rig bring-up):
+    #   extra_hosts: discord.com -> the TLS front, lab CA in the system
+    #   trust store (update-ca-certificates), then plain TLS to
+    #   https://discord.com. A future adapter container copies exactly
+    #   these two wiring lines (extra_hosts + CA mount + trust update).
+    # Run: docker compose --profile discord-redirect run --rm discord-redirect-probe
+    image: medre-lab/lab-tools:latest
+    pull_policy: never
+    restart: "no"
+    extra_hosts:
+      - "discord.com:10.230.0.10"
+    command:
+      ["sh", "-c", "update-ca-certificates >/dev/null 2>&1 && exec python3 /probe/discord_redirect_probe.py"]
+    volumes:
+      - type: bind
+        source: ./lab/tools/discord_redirect_probe.py
+        target: /probe/discord_redirect_probe.py
+        read_only: true
+      - type: bind
+        source: ./lab/state/discord-fake/ca.pem
+        target: /usr/local/share/ca-certificates/lab-discord-fake-ca.crt
+        bind:
+          create_host_path: false
+        read_only: true
+    networks: [discord-fake]
+    depends_on:
+      discord-fake:
+        condition: service_healthy
+      discord-tls-front:
+        condition: service_healthy
+
 networks:
   matrix:
     name: medre-lab-matrix
@@ -1562,6 +1736,16 @@ networks:
   # exposure is the loopback publish.
   session:
     name: medre-lab-session
+  # Private network for the adapter-at-head fake lanes: the telegram fake,
+  # the discord fake, the discord TLS front and the one-shot redirect probe
+  # live here. The subnet is pinned so the front holds a stable address the
+  # consumers' extra_hosts mapping can name (discord.com -> 10.230.0.10);
+  # nothing here is published to the host beyond the fakes' loopback ports.
+  discord-fake:
+    name: medre-lab-discord-fake
+    ipam:
+      config:
+        - subnet: 10.230.0.0/24
 
 volumes:
   synapse-data:

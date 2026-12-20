@@ -23,17 +23,30 @@ from medre_lab.docker import (
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _scenario_family(name: str) -> str | None:
+    """The topology family a scenario belongs to (presets.py authority)."""
+    return next(
+        (
+            belongs_to
+            for marker, belongs_to in presets.SCENARIO_FAMILY.items()
+            if name.startswith(marker)
+        ),
+        None,
+    )
+
+
 def test_committed_sources_are_complete_and_exact():
     """The lock names every Docker dependency plus the qualification-lane
     sources, and no more.
 
     The five original pins (the default rig) are unchanged; the openHop
     profile adds five MORE keys, the Session prototype lane pins its own
-    checkout, and the SOGS lane pins the PySOGS reference server, so the
-    lock has twelve entries.
+    checkout, the SOGS lane pins the PySOGS reference server, and the
+    adapter-at-head fake lanes pin their telegram and discord adapters at
+    their held heads, so the lock has fourteen entries.
     """
-    assert len(lock(ROOT)) == 12
-    assert len(SOURCES) == 12
+    assert len(lock(ROOT)) == 14
+    assert len(SOURCES) == 14
 
 
 FAMILY_REPOS = frozenset(
@@ -146,10 +159,11 @@ def test_the_source_pin_manager_extracts_exactly_the_family():
 
 
 def test_qualified_pins_move_only_with_a_requalification_round():
-    """The relay, the openHop core/repeater, the Session prototype and the
-    PySOGS server pins are qualification pins: the exact revisions the rig
-    or the lane was qualified against, asserted literally so nothing but a
-    requalification round moves them."""
+    """The relay, the openHop core/repeater, the Session prototype, the
+    PySOGS server and the adapter-at-head fake lanes' adapter pins are
+    qualification pins: the exact revisions the rig or the lane was
+    qualified against, asserted literally so nothing but a requalification
+    round moves them."""
     data = lock(ROOT)
     assert data["mmrelay"]["ref"] == "427cd13fc5518f9ad0dd52f1c31964d3b5ce754c"
     assert data["openhop-core"]["ref"] == ("7eb2b9ea44de6ae2b7a02993a93e75d7cb8c49a6")
@@ -160,6 +174,12 @@ def test_qualified_pins_move_only_with_a_requalification_round():
         "836695d263cf6cb818a62b25167537045fc5e362"
     )
     assert data["session-pysogs"]["ref"] == ("75d0ef7c01b279d7eeb182cd8f3e45325f8f940c")
+    assert data["medre-adapter-telegram"]["ref"] == (
+        "a22245417d54d1439c05cf2e7a182eadb60950c1"
+    )
+    assert data["medre-adapter-discord"]["ref"] == (
+        "cb589e94e550a04ec86b5eecfe4f4bf423786f23"
+    )
 
 
 def test_openhop_candidate_pins_use_the_publishing_forks():
@@ -281,7 +301,7 @@ def test_seed_presets_record_the_ruled_choices():
     assert base["suite"] == [
         f"scenario:{name}"
         for name in presets.scenario_names(ROOT)
-        if not name.startswith(("medre-", "normal-"))
+        if _scenario_family(name) in (None, "base")
     ]
     assert companion["topology"] == "openhop"
     assert companion["suite"] == [

@@ -91,6 +91,24 @@ SOURCES = {
         "sogs.web",
         "/opt/sogs",
     ),
+    # The adapter-at-head fake lanes: each pinned adapter checkout is
+    # mounted into no rig container. The telegram fake (lab/fakes/telegram)
+    # and the discord fake (lab/fakes/discord) serve the adapters at their
+    # held heads; scenario harnesses install the adapter from the checkout
+    # (see lab/config/medre-adapter-telegram.yaml and
+    # lab/config/medre-adapter-discord.yaml for the instance contracts).
+    "medre-adapter-telegram": (
+        "MEDRE_TELEGRAM_SRC",
+        "src/medre/adapters/telegram/adapter.py",
+        "medre.adapters.telegram.adapter",
+        "/src/telegram",
+    ),
+    "medre-adapter-discord": (
+        "MEDRE_DISCORD_SRC",
+        "src/medre/adapters/discord/adapter.py",
+        "medre.adapters.discord.adapter",
+        "/src/discord",
+    ),
 }
 
 # MMRelay's Matrix override installs from the copied Git repository. The
@@ -185,6 +203,11 @@ BUILD_INPUT_PATHS: dict[str, tuple[str, ...]] = {
     # The session lane builds its qualification wheel from these paths of
     # the pinned checkout; no rig image consumes them.
     "medre-adapter-session": ("pyproject.toml", "README.md", "src"),
+    # The adapter-at-head fake lanes build nothing from the pinned
+    # checkouts today; the paths record what a future adapter image may
+    # consume from them (checked for cleanliness like every other source).
+    "medre-adapter-telegram": ("pyproject.toml", "README.md", "src"),
+    "medre-adapter-discord": ("pyproject.toml", "README.md", "src"),
     # The SOGS lane's image bakes the application tree of the pinned
     # checkout: the sogs package, whose directory also carries the web
     # templates and static files the Flask app serves.

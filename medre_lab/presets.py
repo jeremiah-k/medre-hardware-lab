@@ -248,6 +248,11 @@ def read_last_bringup(root: Path) -> dict:
 SCENARIO_FAMILY = {
     "medre-": "stress",
     "normal-": "normal",
+    # Wave-2 matrix behaviour scenarios ride the normal profile's
+    # medre-normal runtime (typing needs the forward_typing route in the
+    # generated medre-normal config; edit/delete share that rig), so the
+    # plain base rig does not claim them.
+    "matrix-": "normal",
 }
 
 

@@ -97,6 +97,9 @@ ALL_SCENARIOS=(
 	normal-lxmf
 	normal-untrusted
 	normal-attachments
+	matrix-typing
+	matrix-native-edit
+	matrix-native-delete
 )
 
 # Scenarios deliberately NOT run (policy decisions recorded with reasons).
