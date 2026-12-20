@@ -179,7 +179,7 @@ routes:
     # target adapters must be native typing-sender ports — in this rig only
     # the matrix adapter is one, so radio-c/lxmf0 on such a route fail
     # runtime startup. The lab-complete NOTE recording the route as removed
-    # under the pre-typing pin (cd0c9166) is superseded: the typing pin
+    # under the pre-typing core pin is superseded: the typing pin
     # (core PRs #735/#736) added the typing_only same-adapter route form
     # this route uses, so it validates and the matrix-typing scenario
     # requires the committed template to ship it.
