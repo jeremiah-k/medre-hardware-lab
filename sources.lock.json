@@ -1,7 +1,7 @@
 {
   "medre": {
     "url": "https://github.com/jeremiah-k/medre.git",
-    "ref": "1808e81a45c999c88f5116b085b57b186eb39f1b"
+    "ref": "53daba708eda391068cd8eaace19f368f7bb1655"
   },
   "medre-adapter-matrix": {
     "url": "https://github.com/jeremiah-k/medre-adapter-matrix.git",
@@ -21,7 +21,7 @@
   },
   "medre-openhop": {
     "url": "https://github.com/jeremiah-k/medre.git",
-    "ref": "1808e81a45c999c88f5116b085b57b186eb39f1b"
+    "ref": "53daba708eda391068cd8eaace19f368f7bb1655"
   },
   "medre-adapter-meshcore": {
     "url": "https://github.com/jeremiah-k/medre-adapter-meshcore.git",
