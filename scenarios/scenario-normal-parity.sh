@@ -305,13 +305,17 @@ for group in json.load(sys.stdin).get("same_packet_groups", []):
 	fi
 }
 
-run_variant "ch0" "${ROOM_BRIDGE_CH0_ID}" "" "0"
+# Each variant is recorded on its own; a variant that fails or cannot start
+# (optional rig room absent) no longer forfeits its sibling.
+sc_family_case "ch0" -- run_variant "ch0" "${ROOM_BRIDGE_CH0_ID}" "" "0"
 
 if [[ -n ${ROOM_BRIDGE_CH2_ID} ]]; then
-	run_variant "ch2" "${ROOM_BRIDGE_CH2_ID}" "2" "2"
+	sc_family_case "ch2" -- run_variant "ch2" "${ROOM_BRIDGE_CH2_ID}" "2" "2"
 else
-	SC_SKIP "secondary-channel variant needs the rig's #lab-bridge-ch2 room" \
+	sc_family_case_not_run "ch2" \
+		"secondary-channel variant needs the rig's #lab-bridge-ch2 room" \
 		"publish ROOM_BRIDGE_CH2_ALIAS in lab/state/scenario.env (scenarios/lib/normal_lib.sh header)"
 fi
 
 SC_LOG "[${SCENARIO}] complete"
+sc_family_finish

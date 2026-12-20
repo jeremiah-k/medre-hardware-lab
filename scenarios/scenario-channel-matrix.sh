@@ -121,28 +121,32 @@ run_case() {
 		"original=${orig_id} ch=${orig_channel}" $'\n'"reply=${reply_id} ch=${reply_channel}" $'\n'"reaction_target_packet=${b_packet} key=${react_key}"
 }
 
-run_case "alpha-ch0-omitted" "${ROOM_ALPHA_CH0_ID}" "${NODE_A_PEER_HOST}" "${NODE_A_PEER_PORT}" \
+# Each sub-case is recorded on its own; a case that fails or cannot start
+# (optional rig room absent) no longer forfeits its siblings.
+sc_family_case "alpha-ch0-omitted" -- run_case "alpha-ch0-omitted" "${ROOM_ALPHA_CH0_ID}" "${NODE_A_PEER_HOST}" "${NODE_A_PEER_PORT}" \
 	"${NODE_B_PEER_HOST}" "${NODE_B_PEER_PORT}" "-" "0" \
 	"${BOT_A_MXID}" "${BOT_B_MXID}" "${MAP_DB_B}"
-run_case "alpha-ch0-explicit" "${ROOM_ALPHA_CH0_ID}" "${NODE_A_PEER_HOST}" "${NODE_A_PEER_PORT}" \
+sc_family_case "alpha-ch0-explicit" -- run_case "alpha-ch0-explicit" "${ROOM_ALPHA_CH0_ID}" "${NODE_A_PEER_HOST}" "${NODE_A_PEER_PORT}" \
 	"${NODE_B_PEER_HOST}" "${NODE_B_PEER_PORT}" "0" "0" \
 	"${BOT_A_MXID}" "${BOT_B_MXID}" "${MAP_DB_B}"
 
 if [[ -n ${ROOM_ALPHA_CH2_ID} ]]; then
-	run_case "alpha-ch2" "${ROOM_ALPHA_CH2_ID}" "${NODE_A_PEER_HOST}" "${NODE_A_PEER_PORT}" \
+	sc_family_case "alpha-ch2" -- run_case "alpha-ch2" "${ROOM_ALPHA_CH2_ID}" "${NODE_A_PEER_HOST}" "${NODE_A_PEER_PORT}" \
 		"${NODE_B_PEER_HOST}" "${NODE_B_PEER_PORT}" "2" "2" \
 		"${BOT_A_MXID}" "${BOT_B_MXID}" "${MAP_DB_B}"
 else
-	SC_SKIP "alpha-ch2 sub-case needs the rig's #lab-alpha-ch2 room" \
+	sc_family_case_not_run "alpha-ch2" \
+		"alpha-ch2 sub-case needs the rig's #lab-alpha-ch2 room" \
 		"publish ROOM_ALPHA_CH2_ALIAS in lab/state/scenario.env"
 fi
 
 if [[ -n ${ROOM_BETA_CH2_ID} ]]; then
-	run_case "beta-ch2" "${ROOM_BETA_CH2_ID}" "${NODE_B_PEER_HOST}" "${NODE_B_PEER_PORT}" \
+	sc_family_case "beta-ch2" -- run_case "beta-ch2" "${ROOM_BETA_CH2_ID}" "${NODE_B_PEER_HOST}" "${NODE_B_PEER_PORT}" \
 		"${NODE_A_PEER_HOST}" "${NODE_A_PEER_PORT}" "2" "2" \
 		"${BOT_B_MXID}" "${BOT_A_MXID}" "${MAP_DB_A}"
 else
-	SC_SKIP "beta-ch2 sub-case needs the rig's #lab-beta-ch2 room" \
+	sc_family_case_not_run "beta-ch2" \
+		"beta-ch2 sub-case needs the rig's #lab-beta-ch2 room" \
 		"publish ROOM_BETA_CH2_ALIAS in lab/state/scenario.env"
 fi
 
@@ -152,3 +156,4 @@ fi
 SC_LOG "NOTE: malformed-channel sub-case skipped (not injectable over the radio API;"
 SC_LOG "NOTE: parsing branches covered by mmrelay unit tests: test_on_meshtastic_message_text_app_malformed_channel_defaults_to_zero)"
 SC_LOG "[${SCENARIO}] complete"
+sc_family_finish

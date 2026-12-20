@@ -1978,3 +1978,178 @@ def test_the_frozen_store_reader_copies_before_reading():
         '"--entrypoint",\n                "python3",\n                container["Image"],\n                "/opt/lab-store-snapshot.py",'
         not in source
     )
+
+
+# -- driver-level case containment (2026-12-20) ----------------------------
+#
+# Every case handler records its own verdict and contains its own failures;
+# the driver adds the guarantee that an escape never forfeits the remaining
+# cases, the summary, or the end-of-run teardown.
+
+
+class ContainedCaseStub:
+    """A FaultMatrix stand-off: cases that record, raise, or both.
+
+    The stub mirrors only the surface run_selected_cases/teardown touch:
+    the results list, the case methods named by CASES/WINDOW_RUNNERS, and
+    the recording/capture/teardown calls.
+    """
+
+    def __init__(self) -> None:
+        self.results: list[dict] = []
+        self.calls: list[str] = []
+        self.captured: list[str] = []
+        self.behaviours: dict[str, object] = {}
+        self.stopped = False
+        self.drain_report: dict = {"wake_batch_arrived_whole": True}
+        self.drain_error: Exception | None = None
+
+    def _row(self, name: str, status: str, reason: str = "") -> None:
+        self.results.append({"case": name, "status": status, "reason": reason})
+
+    def not_run(self, name: str, reason: str, extra: dict | None = None) -> None:
+        self.calls.append(f"not_run:{name}")
+        self._row(name, "NOT RUN", reason)
+
+    def measured_failure(self, name: str, reason: str, **_: object) -> None:
+        self.calls.append(f"measured_failure:{name}")
+        self._row(name, "FAIL", reason)
+
+    def capture_case_logs(self, name: str, captured: dict | None = None) -> None:
+        self.calls.append(f"capture:{name}")
+        self.captured.append(name)
+
+    def stop_fault_medre(self) -> None:
+        self.calls.append("stop_fault_medre")
+        self.stopped = True
+
+    def drain_companion_a(self) -> dict:
+        self.calls.append("drain_companion_a")
+        if self.drain_error is not None:
+            raise self.drain_error
+        return self.drain_report
+
+    def case_idle_blackhole(self) -> None:
+        self.calls.append("case:idle_blackhole")
+        behaviour = self.behaviours.get("idle_blackhole")
+        if callable(behaviour):
+            behaviour(self)
+            return
+        self._row("fault-idle-blackhole", "PASS")
+
+    def case_reconnect(self) -> None:
+        self.calls.append("case:reconnect")
+        self._row("fault-reconnect", "PASS")
+
+    def case_reply_stall(self) -> None:
+        self.calls.append("case:reply_stall")
+        behaviour = self.behaviours.get("reply_stall")
+        if callable(behaviour):
+            behaviour(self)
+            return
+        self._row("fault-reply-stall", "PASS")
+
+    def case_saturation(self) -> None:
+        self.calls.append("case:saturation")
+        self._row("fault-saturation", "PASS")
+
+    def run_case(self, name: str, *args: object) -> None:
+        self.calls.append(f"run_case:{name}")
+        self._row(name, "PASS")
+
+
+def _selected_keys() -> list[str]:
+    return ["idle_blackhole", "reconnect", "reply_stall", "latency_under"]
+
+
+def test_every_case_key_maps_to_its_handler_evidence_name():
+    """The containment's fallback row must land under the name the handler
+    itself would have used, so the summary counts one row per case."""
+    expected = {
+        "idle_blackhole": "fault-idle-blackhole",
+        "reconnect": "fault-reconnect",
+        "reply_stall": "fault-reply-stall",
+        "mid_fetch_close": "fault-mid-fetch-close",
+        "saturation": "fault-saturation",
+        "reply_stall_drain": "fault-reply-stall-drain",
+        "latency_under": "fault-latency-under",
+        "latency_over": "fault-latency-over",
+        "selective_drop": "fault-selective-drop",
+        "repeated_waiting": "fault-repeated-waiting",
+    }
+    assert set(expected) == set(
+        ["idle_blackhole", *fault_matrix.WINDOW_RUNNERS, *fault_matrix.CASES]
+    )
+    for key, name in expected.items():
+        assert fault_matrix.case_evidence_name(key) == name
+
+
+def test_a_case_that_raises_before_recording_is_not_run_and_siblings_run():
+    stub = ContainedCaseStub()
+    stub.behaviours["idle_blackhole"] = lambda matrix: (_ for _ in ()).throw(
+        RuntimeError("the fault splice did not start")
+    )
+    fault_matrix.run_selected_cases(stub, _selected_keys())
+    assert [row["status"] for row in stub.results] == [
+        "NOT RUN",
+        "PASS",
+        "PASS",
+        "PASS",
+    ]
+    assert stub.results[0]["case"] == "fault-idle-blackhole"
+    assert stub.results[0]["reason"] == ("RuntimeError: the fault splice did not start")
+    # The case's container logs were captured while they were reachable.
+    assert "capture:fault-idle-blackhole" in stub.calls
+    # The siblings ran: the aborted case forfeited nothing.
+    assert "case:reconnect" in stub.calls
+    assert "case:reply_stall" in stub.calls
+    assert "run_case:fault-latency-under" in stub.calls
+
+
+def test_a_case_that_records_then_escapes_keeps_its_row_and_the_family_runs():
+    """An escape during a handler's own verdict handling must not abort the
+    siblings, and the row the handler managed to record keeps its status."""
+    stub = ContainedCaseStub()
+
+    def record_then_escape(matrix: ContainedCaseStub) -> None:
+        matrix._row("fault-reply-stall", "NOT RUN", "the window never armed")
+        raise RuntimeError("log capture blew up after the verdict")
+
+    stub.behaviours["reply_stall"] = record_then_escape
+    fault_matrix.run_selected_cases(stub, _selected_keys())
+    assert [row["status"] for row in stub.results] == [
+        "PASS",
+        "PASS",
+        "NOT RUN",
+        "PASS",
+    ]
+    assert sum(1 for row in stub.results if row["case"] == "fault-reply-stall") == 1
+    assert "run_case:fault-latency-under" in stub.calls
+
+
+def test_fail_fast_still_stops_after_the_first_non_pass():
+    stub = ContainedCaseStub()
+
+    def fail(matrix: ContainedCaseStub) -> None:
+        matrix._row("fault-idle-blackhole", "FAIL", "measured loss")
+
+    stub.behaviours["idle_blackhole"] = fail
+    fault_matrix.run_selected_cases(
+        stub, ["idle_blackhole", "reconnect"], fail_fast=True
+    )
+    assert [row["status"] for row in stub.results] == ["FAIL"]
+    assert "case:reconnect" not in stub.calls
+
+
+def test_teardown_always_stops_and_drains_and_reports_a_failed_drain():
+    stub = ContainedCaseStub()
+    stub.drain_error = RuntimeError("the drain client never attached")
+    fault_matrix.teardown(stub)
+    assert stub.stopped
+    assert stub.calls.count("drain_companion_a") == 1
+
+    stub2 = ContainedCaseStub()
+    stub2.drain_report = {"wake_batch_arrived_whole": False, "remaining_rows": 3}
+    fault_matrix.teardown(stub2)
+    assert stub2.stopped
+    assert stub2.calls.count("drain_companion_a") == 1
