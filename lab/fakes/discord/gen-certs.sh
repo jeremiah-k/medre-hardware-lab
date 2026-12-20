@@ -31,7 +31,7 @@
 # =============================================================================
 set -euo pipefail
 
-LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+LAB_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 STATE_DIR="${LAB_ROOT}/lab/state/discord-fake"
 FORCE=0
 for arg in "$@"; do
