@@ -1563,7 +1563,10 @@ services:
     restart: unless-stopped
     ports:
       # Loopback only: the lab is a local, untrusted-input-safe environment.
-      - "127.0.0.1:18080:18080"
+      # Host side is 18085: discord-fake owns 127.0.0.1:18080 (REST), and both
+      # fakes start together in lab/up.sh; in-network consumers reach this
+      # service as http://telegram-fake:18080 regardless of the host port.
+      - "127.0.0.1:18085:18080"
     healthcheck:
       test:
         [

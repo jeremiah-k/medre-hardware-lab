@@ -462,7 +462,8 @@ def main() -> int:
     )
     ns = parser.parse_args()
     base = (
-        "http://127.0.0.1:18080"
+        # telegram-fake publishes host 18085; discord-fake owns host 18080.
+        "http://127.0.0.1:18085"
         if ns.leg == "telegram"
         else "http://127.0.0.1:18082"
     )
