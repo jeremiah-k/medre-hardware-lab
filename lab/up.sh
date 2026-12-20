@@ -923,18 +923,26 @@ log "Starting the adapter-at-head fakes (telegram Bot API, discord REST+gateway,
 #   - normal-profile room mapping: under --normal each relay maps ONLY the
 #     two shared bridge rooms (ch0/ch2); under the stress/default profiles
 #     the four per-meshnet rooms are kept.
-#   - medre-profile room mapping: under --with-medre relay-a maps ONLY the
-#     Alpha rooms and relay-b keeps its Beta rooms plus the single
-#     #lab-alpha-ch0 -> Beta ch0 interop leg. Closes the stress-topology
-#     bridge ring: with all four rooms mapped on both relays, one radio
-#     receive was posted into BOTH ch0 rooms (mmrelay renders a packet into
-#     every room mapped at its channel index) and relay-a re-relayed
-#     BetaLab-claimed posts back onto the Alpha radio, cycling through
-#     medre's radio->Matrix renders. Under this mapping a BetaLab render
-#     reaches no radio: relay-a no longer maps the Beta rooms, and relay-b's
-#     own-node filter plus the trusted-envelope meshtastic_id dedup stop any
-#     re-bridge of its own Beta transmissions. The default and --normal
-#     paths keep the four-room committed mapping.
+#   - medre-profile room mapping: under --with-medre every (mesh, room) pair
+#     has EXACTLY ONE bridge (owner ruling 2026-12-20: two bridges posting
+#     into the same room from the same mesh is not a supported shape — the
+#     room would hold two copies of a message, so a radio tapback produced
+#     two competing reaction claims in that room). medre keeps the four
+#     per-meshnet rooms (its committed routes); mmrelay-a moves to the two
+#     shared bridge rooms on its own Alpha channels; mmrelay-b keeps ONLY the
+#     #lab-alpha-ch0 -> Beta ch0 interop leg — the cross-mesh room, where the
+#     Alpha-side view is medre's and the Beta-side view is mmrelay-b's. Each
+#     bridge also maps at most one room per channel index, so a radio
+#     receive is never posted into two rooms (the old dual-room echo). The
+#     ring still circulates closed: Beta ch0 -> #lab-alpha-ch0 (relay-b) ->
+#     Alpha ch0 (medre TX) -> #lab-alpha-ch0 (medre render, TX-suppressed by
+#     its own-echo guard) and Alpha/Beta air -> the owners' rooms; a message
+#     can travel both meshes and every return leg is stopped by the bridges'
+#     own-node / same-meshnet / self-echo guards. Regress any of those
+#     guards and the travelling copy re-enters its origin mesh with a fresh
+#     prefix and cycles forever - exactly the loop this wiring keeps
+#     observable. The default and --normal paths keep the four-room
+#     committed mapping.
 log "Generating relay configs into lab/state/config/"
 for relay in "${RELAYS[@]}"; do
 	cp "lab/config/mmrelay-${relay}.yaml" "lab/state/config/mmrelay-${relay}.yaml"
@@ -989,36 +997,33 @@ PYROOMS
 fi
 
 # Medre-profile room mapping (generated copies only): see the patch summary
-# above. relay-a keeps one room per channel index on the radio it owns (the
-# duplicate generator was exactly the second ch0 room); relay-b drops ONLY
-# the alpha-ch2 leg (its alpha-ch0 interop leg and both Beta rooms stay).
+# above. relay-a owns the two shared bridge rooms on its own Alpha channels;
+# relay-b owns ONLY the alpha-ch0 interop leg (medre keeps the per-meshnet
+# rooms, so every (mesh, room) pair has exactly one bridge and every bridge
+# maps at most one room per channel index).
 if ((WITH_MEDRE)); then
-	log "Restricting mmrelay room mapping to own-mesh rooms + the alpha-ch0 interop leg (medre profile; bridge ring closed)"
+	log "Restricting mmrelay room mapping to one bridge per (mesh, room): relay-a -> the bridge rooms, relay-b -> the alpha-ch0 interop leg (medre profile)"
 	python3 - <<'PYROOMS'
 import re
 
 ALPHA_BLOCK = (
     "matrix_rooms:\n"
-    '  - id: "#lab-alpha-ch0:lab.test"\n'
+    '  - id: "#lab-bridge:lab.test"\n'
     "    meshtastic_channel: 0\n"
-    '  - id: "#lab-alpha-ch2:lab.test"\n'
+    '  - id: "#lab-bridge-ch2:lab.test"\n'
     "    meshtastic_channel: 2\n"
 )
 BETA_INTEROP_BLOCK = (
     "matrix_rooms:\n"
     '  - id: "#lab-alpha-ch0:lab.test"\n'
     "    meshtastic_channel: 0\n"
-    '  - id: "#lab-beta-ch0:lab.test"\n'
-    "    meshtastic_channel: 0\n"
-    '  - id: "#lab-beta-ch2:lab.test"\n'
-    "    meshtastic_channel: 2\n"
 )
 pattern = re.compile(
     r"matrix_rooms:\n(?:  - id:.*\n    meshtastic_channel: \d+\n)+"
 )
 RELAY_BLOCKS = {
-    "a": (ALPHA_BLOCK, "#lab-alpha-ch0 (ch0) + #lab-alpha-ch2 (ch2)"),
-    "b": (BETA_INTEROP_BLOCK, "#lab-alpha-ch0 (ch0, interop) + #lab-beta-ch0 (ch0) + #lab-beta-ch2 (ch2)"),
+    "a": (ALPHA_BLOCK, "#lab-bridge (ch0) + #lab-bridge-ch2 (ch2)"),
+    "b": (BETA_INTEROP_BLOCK, "#lab-alpha-ch0 (ch0, interop)"),
 }
 for relay, (block, summary) in RELAY_BLOCKS.items():
     path = f"lab/state/config/mmrelay-{relay}.yaml"
@@ -1735,15 +1740,21 @@ PYLXMFROOM
 else
 	log "Skipping smoke (--skip-smoke)"
 fi
-# NOTE (cross-bridge loop hazard): applies to the STRESS `medre` profile
-# only. With medre-relay running there, room <-> radio cycling between the
-# mmrelay relays' committed cross-mesh mapping and medre's radio->Matrix
-# echoes can flood both radios (see lab/README.md, MEDRE bridge profile,
-# KNOWN LOOP HAZARD). Bring-up leaves the relay RUNNING per the medre-profile
-# contract; stop it with `docker compose --profile medre stop medre-relay`
-# when mmrelay scenario throughput degrades, and start it again on demand.
-# The NORMAL profile is the loop-free star: every bridge owns its own
-# meshnet, so no radio TX is ever heard by another bridge.
+# NOTE (cross-bridge loop posture): the STRESS `medre` profile maps every
+# (mesh, room) pair to EXACTLY ONE bridge (relay-a owns the shared bridge
+# rooms on Alpha; relay-b owns the alpha-ch0 interop leg on Beta; medre owns
+# the four per-meshnet rooms), and each bridge maps at most one room per
+# channel index. The ring still circulates — Beta ch0 -> #lab-alpha-ch0
+# (relay-b) -> Alpha ch0 (medre TX) and back — but every return leg is
+# stopped by the bridges' own-node / same-meshnet / self-echo guards, and
+# medre-loop-inertness probes exactly that inertness on the rig. The old
+# four-room-on-both-relays wiring (KNOWN LOOP HAZARD in lab/README.md) is
+# gone under this profile; the committed default configs are untouched for
+# the default profile. Bring-up leaves the relay RUNNING per the
+# medre-profile contract; stop it with `docker compose --profile medre stop
+# medre-relay` when mmrelay scenario throughput degrades, and start it again
+# on demand. The NORMAL profile is the loop-free star: every bridge owns its
+# own meshnet, so no radio TX is ever heard by another bridge.
 
 # --- Records ----------------------------------------------------------------------------
 log "Capturing bring-up logs"

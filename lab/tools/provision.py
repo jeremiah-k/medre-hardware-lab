@@ -80,13 +80,16 @@ ROOMS: list[tuple[str, str, bool]] = [
 # the contract above.
 MEDRE_PROFILE = os.environ.get("LAB_MEDRE_PROFILE", "") == "1"
 # NORMAL-deployment profile (compose profile `normal`). Gates the two shared
-# bridge rooms: they are created ONLY on --normal bring-ups so the stress and
-# default bring-ups stay byte-identical to their recorded contract. The rooms
-# persist on the homeserver once created, so switching back and forth is safe.
+# bridge rooms: they are created on --normal bring-ups and, since the
+# 2026-12-20 stress-topology correction, on --with-medre bring-ups too
+# (mmrelay-a owns them on the Alpha mesh there — every (mesh, room) pair has
+# exactly one bridge). The default bring-up stays byte-identical to its
+# recorded contract (no bridge rooms). The rooms persist on the homeserver
+# once created, so switching back and forth is safe.
 NORMAL_PROFILE = os.environ.get("LAB_NORMAL_PROFILE", "") == "1"
 if MEDRE_PROFILE:
     USERS.append(("medre", "lab-medre-pass", False))
-if NORMAL_PROFILE:
+if NORMAL_PROFILE or MEDRE_PROFILE:
     ROOMS = ROOMS + [
         ("lab-bridge", "Interop Lab Shared Bridge Ch0", False),
         ("lab-bridge-ch2", "Interop Lab Shared Bridge Ch2", False),
