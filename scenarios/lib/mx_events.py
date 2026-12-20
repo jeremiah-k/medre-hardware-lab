@@ -244,10 +244,11 @@ def main() -> int:
         "--via-messages",
         action="store_true",
         help=(
-            "read the event from the /messages channel instead of GET "
-            "/event/{id}: /messages carries the MSC2676 bundled aggregations "
-            "(unsigned.m.relations), which this Synapse build does not "
-            "compute on GET /event/{id} (measured 2026-12-20)"
+            "read the event from the /messages channel (a stateless walk of "
+            "the newest page, no sync-token juggling) instead of GET "
+            "/event/{id}: both endpoints carry the MSC2676 bundled "
+            "aggregations (unsigned.m.relations, keyed by rel_type) on "
+            "Synapse v1.167.1 (measured 2026-12-20)"
         ),
     )
 

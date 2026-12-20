@@ -14,9 +14,10 @@
 #     event holds ZERO outbound native refs and the room stays clean.
 #   * SECOND edit of the SAME event: the latest-edit aggregation moves to
 #     the second edit (MSC2676: exactly ONE latest m.replace bundled under
-#     unsigned."m.relations"."replace" on the original event), each edit
-#     event keeps exactly ONE edit relation row, and nothing is duplicated
-#     on the wire or in the room.
+#     unsigned."m.relations" on the original event, keyed by the full
+#     rel_type - spec v1.7+ bundles are keyed by rel_type, so the edit
+#     bundle key is "m.replace"), each edit event keeps exactly ONE edit
+#     relation row, and nothing is duplicated on the wire or in the room.
 #
 # PASS = all of: seed bridged end to end (probe precondition); edit 1
 # canonical message.edited (body B1, one edit relation, zero outbound refs);
@@ -215,40 +216,53 @@ SC_PASS "second edit: canonical message.edited with its own one edit relation (n
 	"edit_2_event=${EDIT_2_EVENT}"
 assert_room_clean "${SINCE_EDIT_2}" "second edit"
 
-# Synapse-side latest-edit aggregation (MSC2676): the seed's
-# unsigned."m.relations"."replace" must point at the SECOND edit exactly -
-# one latest replace, moved on, not a duplicate. The bundle is read from the
-# /messages channel (mx_events.py fetch --via-messages): on this Synapse
-# build GET /event/{id} computes NO MSC2676 aggregations while /messages and
-# /v1/relations carry them (measured 2026-12-20: /event/{id} returned an
-# empty m.relations bundle minutes after the edits, /messages bundled the
-# latest replace, /v1/relations listed both edits latest-first). Same
-# assertion, correct instrument.
-# The /messages walk returns the seed the moment the page carries it, which
-# can PRECEDE the bundle: on this Synapse build the m.replace relation rows
-# are indexed LATE under the rig's bridge write load (measured 2026-12-20:
-# the seed's serialization lacked the replace bundle at first sight during
-# every scenario run while event_relations held both edit rows within ~2min
-# of the edits; a quiet room indexes instantly). The assertion therefore
-# re-reads on a bounded cadence until the bundled seed appears — same
-# assertion, same contract, instrument + convergence bound.
+# Synapse-side latest-edit aggregation (MSC2676): the seed's client-visible
+# bundle must point at the SECOND edit exactly - one latest replace, moved
+# on, not a duplicate. KEY SHAPE (spec-stable, Matrix spec v1.7+): the
+# bundled aggregations live at unsigned."m.relations" KEYED BY REL_TYPE - the
+# edit bundle is unsigned."m.relations"."m.replace" (spec section "Server-side
+# aggregation of m.replace relationships"; upstream Synapse's own relation
+# tests assert the same full-type key). An earlier revision of this check
+# read the stripped key "replace" from the MSC2676 draft wording: on the
+# pinned Synapse v1.167.1 the bundle is served IMMEDIATELY under "m.replace"
+# (measured 2026-12-20 on a quiet standalone v1.167.1: both GET /event/{id}
+# and GET /messages carried unsigned.m.relations["m.replace"].event_id ==
+# the latest edit at the first read), so the stripped-key read looked exactly
+# like a stale bundle while the server was healthy.
+# The bundle is read from the /messages channel (mx_events.py fetch
+# --via-messages): a stateless walk of the newest page, no sync-token
+# juggling; /event/{id} carries the same bundle on this build.
+# The /messages walk returns the seed the moment the page carries it; under
+# the rig's bridge write load the m.replace relation ROWS can be indexed a
+# couple of minutes after the edits land (measured 2026-12-20: event_relations
+# held both rows within ~2min; a quiet room indexes instantly), and the bundle
+# derives from those rows. The assertion therefore re-reads on a bounded
+# cadence until the bundled seed appears - same assertion, same contract,
+# instrument + convergence bound. A non-converged read FAILS with both facts
+# stated (index state + last read) rather than passing silently.
 aggregation_verdict() { # seed JSON on stdin; EDIT_2_EVENT as $1
 	tools_exec python3 -c '
 import json, sys
 seed = json.load(sys.stdin)
 edit_2 = sys.argv[1]
 unsigned = seed.get("unsigned") or {}
-replace = ((unsigned.get("m.relations") or {}).get("replace")) or {}
+relations = unsigned.get("m.relations")
+replace = ((relations or {}).get("m.replace")) if isinstance(relations, dict) else None
+if not isinstance(replace, dict):
+    replace = {}
 problems = []
 if not replace:
-    problems.append("seed event carries no unsigned.m.relations.replace aggregation (MSC2676 latest-edit bundle absent)")
+    problems.append(
+        "seed event carries no unsigned.m.relations.m.replace aggregation "
+        "(MSC2676 latest-edit bundle absent; spec key is the full rel_type)"
+    )
 else:
     latest = replace.get("event_id")
     if latest != edit_2:
         problems.append(f"latest replace={latest!r} != the second edit {edit_2!r} (second edit must replace the first again)")
 print(json.dumps({
     "problems": problems,
-    "replace": replace,
+    "m_replace": replace,
     "fetched_event_id": seed.get("event_id"),
     "fetched_unsigned_keys": sorted((seed.get("unsigned") or {}).keys()),
 }))
@@ -304,7 +318,7 @@ done
 if [[ -n ${verdict} ]] && printf '%s' "${verdict}" | grep -q '"problems": \[\]'; then
 	SC_PASS "client-visible latest-edit bundle converged to the second edit" "${verdict}"
 else
-	SC_FAIL "client-visible m.replace bundle did not converge within ${AGGREGATION_WAIT_SECONDS}s (relation index already correct: Synapse serves a stale serialization of the seed under rig load)" \
+	SC_FAIL "client-visible latest-edit bundle did not converge within ${AGGREGATION_WAIT_SECONDS}s (relation index state below; the bundle derives from the indexed relation rows, so the rows or the served bundle never carried the second edit within the bound)" \
 		"${verdict:-(no read succeeded)}" $'\n'"index state: ${index_state}"
 fi
 
