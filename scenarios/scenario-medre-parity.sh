@@ -3,9 +3,11 @@
 # Scenario: medre-parity
 #
 # Cross-implementation parity on a shared mesh: one radio text injected from
-# node A's PEER must produce corpus-valid canonical events from BOTH bridges
-# in the same room - @relay-a (mmrelay) AND the medre bot - and the two
-# envelopes must AGREE on the observable native facts:
+# node A's PEER must produce corpus-valid canonical events from BOTH bridges,
+# EACH IN ITS OWN ROOM - the medre bot in the per-meshnet room, @relay-a
+# (mmrelay) in the shared bridge room (one bridge per (mesh, room): a room
+# holds exactly one copy of a message) - and the two envelopes must AGREE on
+# the observable native facts:
 #
 #   * channel identity: source_channel == the injected channel ("0"/"2"),
 #     numeric, on both events (r14 invariant class);
@@ -19,8 +21,11 @@
 #   * rendering: prefix format MAY differ between the bridges, but each body
 #     carries the same authored text exactly once.
 #
+# Supported-shape probes: per room exactly one copy of the packet - no
+# @relay-a event in the per-meshnet room, no medre event in the bridge room.
+#
 # Variants: primary channel 0 and secondary channel 2 (per-meshnet x channel
-# rooms).
+# rooms, with the bridge rooms on mmrelay-a's own channels).
 #
 # Every assertion is state/API only; every event is judged by the corpus
 # validator with medre's installed schema as the authority.
@@ -57,10 +62,11 @@ print(value.count(sys.argv[2]))
 }
 
 run_variant() {
-	local variant="$1" room_id="$2" channel_arg="$3" expected_channel="$4"
+	local variant="$1" medre_room="$2" relay_room="$3" channel_arg="$4" expected_channel="$5"
 	local marker since_ms radio_out relay_json medre_json packet_id
 	local relay_event_id medre_event_id relay_sender medre_sender
 	local relay_name medre_name count
+	local relay_copy_in_medre_room medre_copy_in_bridge_room
 
 	marker="PARITY-${variant}-$(SC_UID)"
 	# since-ms bound is captured BEFORE the blocking injection (2026-11-10
@@ -80,8 +86,8 @@ run_variant() {
 	SC_PASS "[${variant}] radio text injected on channel ${expected_channel}" \
 		"packet_id=${packet_id} marker=${marker}"
 
-	# --- Both bridges' events, corpus-validated --------------------------------
-	capture relay_json lib_py mx_events.py wait "${room_id}" \
+	# --- Both bridges' events, corpus-validated, each in its own room ----------
+	capture relay_json lib_py mx_events.py wait "${relay_room}" \
 		--sender "${BOT_A_MXID}" --body-contains "${marker}" \
 		--require-envelope --envelope-kind message.created \
 		--source-channel "${expected_channel}" --native-ref-is-numeric \
@@ -94,7 +100,7 @@ run_variant() {
 	SC_PASS "[${variant}] @relay-a envelope agrees with the injected packet" \
 		"event=${relay_event_id} source_channel=${expected_channel} native_message_id=${packet_id}"
 
-	capture medre_json lib_py mx_events.py wait "${room_id}" \
+	capture medre_json lib_py mx_events.py wait "${medre_room}" \
 		--sender "${MEDRE_BOT_MXID}" --body-contains "${marker}" \
 		--require-envelope --envelope-kind message.created \
 		--source-channel "${expected_channel}" --native-ref-is-numeric \
@@ -104,6 +110,27 @@ run_variant() {
 		SC_FAIL "[${variant}] no canonical ${MEDRE_BOT_MXID} event on channel ${expected_channel} for packet ${packet_id} (medre bot did not bridge the radio text, or its envelope disagrees on channel/packet)" "${medre_json}"
 	medre_event_id="$(jq_get "${medre_json}" event.event_id | tr -d '"')"
 	medre_assert_valid "${medre_json}" "[${variant}] medre bot event"
+
+	# --- Supported shape: per room exactly ONE copy of the packet ---------------
+	# The room each bridge renders into is that bridge's own; the other bridge
+	# must hold no copy there (a second copy in the room is exactly the shared
+	# -room shape whose radio tapback produced two competing claims).
+	capture relay_copy_in_medre_room lib_py mx_events.py scan "${medre_room}" \
+		--since-ms "${since_ms}"
+	if printf '%s' "${relay_copy_in_medre_room}" | grep -q \
+		"\"sender\": \"${BOT_A_MXID}\""; then
+		SC_FAIL "[${variant}] shared-room regression: @relay-a posted a copy of packet ${packet_id} into the medre room" \
+			"${relay_copy_in_medre_room}"
+	fi
+	capture medre_copy_in_bridge_room lib_py mx_events.py scan "${relay_room}" \
+		--since-ms "${since_ms}"
+	if printf '%s' "${medre_copy_in_bridge_room}" | grep -q \
+		"\"sender\": \"${MEDRE_BOT_MXID}\""; then
+		SC_FAIL "[${variant}] shared-room regression: the medre bot posted a copy of packet ${packet_id} into the bridge room" \
+			"${medre_copy_in_bridge_room}"
+	fi
+	SC_PASS "[${variant}] one copy per room: no @relay-a event in ${medre_room}, no medre event in ${relay_room}" \
+		"packet_id=${packet_id}"
 
 	# --- Envelope agreement ------------------------------------------------------
 	relay_sender="$(jq_get "${relay_json}" event.content.medre.metadata.bridge_context.source.sender_id | tr -d '"')"
@@ -144,14 +171,18 @@ run_variant() {
 
 # Each variant is recorded on its own; a variant that fails or cannot start
 # (optional rig room absent) no longer forfeits its sibling.
-sc_family_case "ch0" -- run_variant "ch0" "${ROOM_ALPHA_CH0_ID}" "" "0"
+[[ -n ${ROOM_BRIDGE_CH0_ID} ]] ||
+	SC_SKIP "bridge room unresolved (provision the rig with the medre profile: lab/up.sh --with-medre)" \
+		"publish ROOM_BRIDGE_CH0_ALIAS in lab/state/scenario.env (scenarios/README.md)"
 
-if [[ -n ${ROOM_ALPHA_CH2_ID} ]]; then
-	sc_family_case "ch2" -- run_variant "ch2" "${ROOM_ALPHA_CH2_ID}" "2" "2"
+sc_family_case "ch0" -- run_variant "ch0" "${ROOM_ALPHA_CH0_ID}" "${ROOM_BRIDGE_CH0_ID}" "" "0"
+
+if [[ -n ${ROOM_ALPHA_CH2_ID} && -n ${ROOM_BRIDGE_CH2_ID} ]]; then
+	sc_family_case "ch2" -- run_variant "ch2" "${ROOM_ALPHA_CH2_ID}" "${ROOM_BRIDGE_CH2_ID}" "2" "2"
 else
 	sc_family_case_not_run "ch2" \
-		"secondary-channel variant needs the rig's #lab-alpha-ch2 room" \
-		"publish ROOM_ALPHA_CH2_ALIAS in lab/state/scenario.env (scenarios/README.md)"
+		"secondary-channel variant needs the rig's #lab-alpha-ch2 and #lab-bridge-ch2 rooms" \
+		"publish ROOM_ALPHA_CH2_ALIAS / ROOM_BRIDGE_CH2_ALIAS in lab/state/scenario.env (scenarios/README.md)"
 fi
 
 SC_LOG "[${SCENARIO}] complete"

@@ -23,11 +23,25 @@ after it exits.)
   far mesh's PEER node API. Scenarios never attach a second API client to a
   relay-connected node.
 - **Rooms are per meshnet x channel**: `#lab-alpha-ch0`, `#lab-alpha-ch2`,
-  `#lab-beta-ch0`, `#lab-beta-ch2`; both relays join all four and map each
-  to the same channel index on their own radio. `#lab-other` stays unmapped
-  (mapped NOWHERE) for the rejection scenario. Cross-mesh flow under test:
-  Alpha ch0 radio → `#lab-alpha-ch0` → Beta ch0 radio; the ch2 variants
-  exercise the secondary channel on both meshes.
+  `#lab-beta-ch0`, `#lab-beta-ch2`; on the DEFAULT profile both relays join
+  all four and map each to the same channel index on their own radio.
+  `#lab-other` stays unmapped (mapped NOWHERE) for the rejection scenario.
+  Cross-mesh flow under test: Alpha ch0 radio → `#lab-alpha-ch0` → Beta ch0
+  radio; the ch2 variants exercise the secondary channel on both meshes.
+- **Stress `medre` profile — one bridge per (mesh, room)** (owner ruling
+  2026-12-20; two bridges posting into the same room from the same mesh is
+  not a supported shape, because a room then holds two copies of a message
+  and a radio tapback produces two competing reaction claims in it): medre
+  keeps the four per-meshnet rooms, mmrelay-a maps the shared bridge rooms
+  `#lab-bridge`/`#lab-bridge-ch2` on its own Alpha channels, and mmrelay-b
+  keeps ONLY the `#lab-alpha-ch0` → Beta ch0 interop leg (the cross-mesh
+  room: Alpha-side view medre, Beta-side view relay-b). Each room holds one
+  copy of a message, so a tapback produces exactly one claim per room,
+  authored by that room's copy owner. The ring still circulates closed:
+  Beta ch0 → `#lab-alpha-ch0` (relay-b) → Alpha ch0 (medre TX) →
+  `#lab-alpha-ch0` (medre render, TX-suppressed); a guard regression
+  (own-node, same-meshnet, self-echo) would make the copy cycle — exactly
+  what `medre-loop-inertness` probes.
 - **Deferred**: `threenode-same-mesh` moved to `scenarios/deferred/` by
   owner decision — same-mesh multi-relay loop handling is a later work item.
   The runner reports it as `DEFERRED` with the policy reason and does not

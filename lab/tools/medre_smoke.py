@@ -4,22 +4,27 @@ Exercises the `medre` compose profile bridge (one medre runtime, bot
 @medre:lab.test, dedicated nodes meshtasticd-a-medre / meshtasticd-b-medre)
 alongside the existing mmrelay relays on the same rooms and sim meshes.
 
+Supported shape (owner ruling 2026-12-20): every (mesh, room) pair has
+EXACTLY ONE bridge, so no room ever holds two copies of a message.
+
 Part A (radio -> Matrix, smoke (a) of the medre bring-up contract):
   inject a unique text via meshtasticd-a-peer -> over the Alpha air ->
-  BOTH @relay-a:lab.test and @medre:lab.test must emit a canonical event
-  into #lab-alpha-ch0, and BOTH envelopes must be present and schema-valid
-  (content["medre"]["envelope"], schema_version 1, numeric source_channel
-  per the r14 channel-identity invariant).
+  @medre:lab.test must emit a canonical event into #lab-alpha-ch0 (the
+  per-meshnet room it owns) AND @relay-a:lab.test into #lab-bridge (the
+  shared bridge room it owns on the Alpha mesh); both envelopes must be
+  present and schema-valid (content["medre"]["envelope"], schema_version 1,
+  numeric source_channel per the r14 channel-identity invariant).
 
-Part B (Matrix -> radio, smoke (b)): a human (@alice) text in
-  #lab-alpha-ch0 must be dispatched to the Alpha radio by BOTH bridges
-  (relay-a proven by its message_map row; the combined radio copies are
-  witnessed live on meshtasticd-a-peer), with NO duplication loop: within
-  the settle window the Alpha air carries EXACTLY TWO copies of the marker
-  (one per bridge). A third copy would mean one bridge re-bridged the other
-  bridge's Matrix envelope or radio copy back to the radio. Beta-side peer
-  observations are recorded informationally (mmrelay-b maps #lab-alpha-ch0
-  onto its own radio; the medre runtime maps Alpha rooms to radio-a only).
+Part B (Matrix -> radio, smoke (b)): each room's ONE owner dispatches its
+  text to the Alpha radio and the room copy stays singular:
+  - @alice's text in #lab-alpha-ch0 is dispatched by the medre bridge
+    alone; the Alpha air carries EXACTLY ONE copy of that marker.
+  - @alice's text in #lab-bridge is dispatched by mmrelay-a (proven by its
+    message_map row); the Alpha air carries EXACTLY ONE copy of that
+    marker too.
+  A second copy of either marker (a bridge re-bridging the other bridge's
+  Matrix envelope or radio copy) is the shared-room regression. Within the
+  settle window the counts must stay at exactly one per marker: no loop.
 
 The relay-connected primaries (meshtasticd-a, meshtasticd-a-medre) are never
 touched: injection and witnessing go through the peer node.
@@ -122,18 +127,23 @@ def main() -> int:
     relay_a_user = runtime["users"]["relay-a"]["user_id"]
     medre_user = runtime["users"]["medre"]["user_id"]
     alpha_ch0_room = runtime["rooms"]["lab-alpha-ch0"]["room_id"]
+    bridge_room = runtime["rooms"]["lab-bridge"]["room_id"]
 
     marker_a = f"MEDRE_SMOKE_A_{int(time.time())}_{os.urandom(3).hex()}"
     marker_b = f"MEDRE_SMOKE_B_{int(time.time())}_{os.urandom(3).hex()}"
+    marker_c = f"MEDRE_SMOKE_C_{int(time.time())}_{os.urandom(3).hex()}"
     result: dict[str, Any] = {
         "marker_radio_to_matrix": marker_a,
-        "marker_matrix_to_radio": marker_b,
+        "marker_matrix_to_radio_medre_room": marker_b,
+        "marker_matrix_to_radio_bridge_room": marker_c,
         "started_at": datetime.datetime.now(datetime.UTC).isoformat(),
         "path": (
             "A: meshtasticd-a-peer --air-> {meshtasticd-a, meshtasticd-a-medre} "
-            "-> mmrelay-a + medre-relay -> #lab-alpha-ch0 (dual envelopes); "
-            "B: @alice -> #lab-alpha-ch0 -> {mmrelay-a, medre-relay} --air-> "
-            "Alpha (witnessed by meshtasticd-a-peer, no-loop settle window)"
+            "-> mmrelay-a -> #lab-bridge, medre-relay -> #lab-alpha-ch0 "
+            "(one owner render per room); "
+            "B: @alice -> #lab-alpha-ch0 -> medre --air-> Alpha (exactly one "
+            "copy), @alice -> #lab-bridge -> mmrelay-a --air-> Alpha (exactly "
+            "one copy; witnessed by meshtasticd-a-peer, no-loop settle window)"
         ),
         "steps": {},
     }
@@ -148,16 +158,16 @@ def main() -> int:
             "host": "meshtasticd-a-peer",
         }
 
-        print("[A2] Waiting for @relay-a canonical event in #lab-alpha-ch0...")
+        print("[A2] Waiting for @relay-a canonical event in #lab-bridge (its own room)...")
         relay_event = wait_for_matrix_event(
             token=untrusted_token,
-            room_id=alpha_ch0_room,
+            room_id=bridge_room,
             timeout_seconds=MEDRE_SMOKE_TIMEOUT_MATRIX,
             sender=relay_a_user,
             event_type="m.room.message",
             body_contains=marker_a,
         )
-        print("[A3] Waiting for @medre canonical event in #lab-alpha-ch0...")
+        print("[A3] Waiting for @medre canonical event in #lab-alpha-ch0 (its own room)...")
         medre_event = wait_for_matrix_event(
             token=untrusted_token,
             room_id=alpha_ch0_room,
@@ -177,7 +187,10 @@ def main() -> int:
                 print(
                     f"MEDRE SMOKE FAIL: no Matrix event from {user} containing {marker_a}"
                 )
-                result["steps"][f"ingress_{label}"] = {"status": "TIMEOUT"}
+                result["steps"][f"ingress_{label}"] = {
+                    "status": "TIMEOUT",
+                    "room": bridge_room if label == "relay-a" else alpha_ch0_room,
+                }
                 write_result(result)
                 return 1
             envelope = envelope_of(event)
@@ -199,11 +212,12 @@ def main() -> int:
                 write_result(result)
                 return 1
 
-        # ---------------- Part B: human -> dual radio, no loop -------------
+        # ---------------- Part B: each room's ONE owner dispatches ----------
         # The injector PeerNode is already armed as the Alpha-side witness
         # (4s settle on construction, pubsub receive filter on its iface).
         print(
-            f"[B1] Alpha witness armed on meshtasticd-a-peer; @alice sends {marker_b}"
+            f"[B1] Alpha witness armed on meshtasticd-a-peer; @alice sends {marker_b} "
+            "in #lab-alpha-ch0 (the medre bridge's room)"
         )
         send_response = matrix_request(
             "PUT",
@@ -223,15 +237,55 @@ def main() -> int:
             return 1
         result["steps"]["alice_send"] = {"status": "OK"}
 
-        print("[B3] Waiting for relay-a message_map row (Alpha radio dispatch)...")
+        print("[B2] Waiting for the room owner's radio copy (medre dispatch)...")
+        copies_b = wait_for_peer_texts(
+            injector, marker_b, expected=1, timeout=MEDRE_SMOKE_TIMEOUT_RADIO
+        )
+        result["steps"]["radio_copies_medre_room"] = {
+            "count": len(copies_b),
+            "texts": copies_b,
+            "witness": "meshtasticd-a-peer",
+        }
+        for text in copies_b:
+            print(f"  radio copy: {text!r}")
+        if len(copies_b) != 1:
+            print(
+                "MEDRE SMOKE FAIL: #lab-alpha-ch0's owner must bridge the text "
+                f"ALONE (exactly 1 radio copy), saw {len(copies_b)}: {copies_b!r}"
+            )
+            write_result(result)
+            return 1
+
+        print(
+            f"[B3] @alice sends {marker_c} in #lab-bridge (relay-a's room); "
+            "waiting for its message_map row (Alpha radio dispatch)..."
+        )
+        send_response_c = matrix_request(
+            "PUT",
+            f"/_matrix/client/v3/rooms/{bridge_room}/send/m.room.message/{int(time.time() * 1000)}",
+            alice_token,
+            {"msgtype": "m.text", "body": marker_c},
+        )
+        if send_response_c.status_code >= 400:
+            print(
+                f"MEDRE SMOKE FAIL: alice bridge-room send failed: {send_response_c.status_code} {send_response_c.text}"
+            )
+            result["steps"]["alice_bridge_send"] = {
+                "status": "ERROR",
+                "code": send_response_c.status_code,
+            }
+            write_result(result)
+            return 1
+        result["steps"]["alice_bridge_send"] = {"status": "OK"}
+
         relay_row = wait_message_map_row(
             "/state/mmrelay-a/database/meshtastic.sqlite",
-            send_response.json().get("event_id", ""),
+            send_response_c.json().get("event_id", ""),
             MEDRE_SMOKE_TIMEOUT_DB,
         )
         if relay_row is None:
             print(
-                "MEDRE SMOKE FAIL: relay-a did not map the human text into the Alpha mesh"
+                "MEDRE SMOKE FAIL: relay-a did not map the bridge-room text into the Alpha mesh"
             )
             result["steps"]["relay_a_dispatch"] = {"status": "TIMEOUT"}
             write_result(result)
@@ -239,56 +293,60 @@ def main() -> int:
         print(f"  relay-a meshtastic_id={relay_row['meshtastic_id']}")
         result["steps"]["relay_a_dispatch"] = {"status": "OK", **relay_row}
 
-        print("[B4] Waiting for BOTH bridges' radio copies on meshtasticd-a-peer...")
-        copies = wait_for_peer_texts(
-            injector, marker_b, expected=2, timeout=MEDRE_SMOKE_TIMEOUT_RADIO
+        print("[B4] Waiting for relay-a's radio copy of the bridge-room text...")
+        copies_c = wait_for_peer_texts(
+            injector, marker_c, expected=1, timeout=MEDRE_SMOKE_TIMEOUT_RADIO
         )
-        result["steps"]["radio_copies_initial"] = {
-            "count": len(copies),
-            "texts": copies,
+        result["steps"]["radio_copies_bridge_room"] = {
+            "count": len(copies_c),
+            "texts": copies_c,
             "witness": "meshtasticd-a-peer",
         }
-        for text in copies:
+        for text in copies_c:
             print(f"  radio copy: {text!r}")
-        if len(copies) < 2:
+        if len(copies_c) != 1:
             print(
-                "MEDRE SMOKE FAIL: expected BOTH bridges on the Alpha radio "
-                f"(2 copies), saw {len(copies)}"
+                "MEDRE SMOKE FAIL: #lab-bridge's owner must bridge the text "
+                f"ALONE (exactly 1 radio copy), saw {len(copies_c)}: {copies_c!r}"
             )
             write_result(result)
             return 1
 
         print(
             f"[B5] Settle window ({MEDRE_SMOKE_SETTLE_SECONDS:.0f}s): watching for "
-            "duplication loops (peer copies must be inert on the radio side)..."
+            "duplication loops (room copies must stay singular on the radio side)..."
         )
         time.sleep(MEDRE_SMOKE_SETTLE_SECONDS)
-        final_copies = [t for t in injector.received_texts() if marker_b in t]
+        final_b = [t for t in injector.received_texts() if marker_b in t]
+        final_c = [t for t in injector.received_texts() if marker_c in t]
         result["steps"]["radio_copies_final"] = {
-            "count": len(final_copies),
-            "texts": final_copies,
+            "medre_room": {"count": len(final_b), "texts": final_b},
+            "bridge_room": {"count": len(final_c), "texts": final_c},
             "settle_seconds": MEDRE_SMOKE_SETTLE_SECONDS,
         }
-        if len(final_copies) != 2:
+        if len(final_b) != 1 or len(final_c) != 1:
             print(
                 "MEDRE SMOKE FAIL: duplication loop — a bridge re-bridged the "
-                f"other bridge's copy: {len(final_copies)} radio copies "
-                f"(expected exactly 2): {final_copies!r}"
+                f"other bridge's copy: {len(final_b)} copies of the medre-room "
+                f"marker, {len(final_c)} copies of the bridge-room marker "
+                "(expected exactly 1 each): "
+                f"{final_b!r} / {final_c!r}"
             )
             write_result(result)
             return 1
-        print("  no loop: exactly 2 radio copies after settle window")
+        print("  no loop: exactly one radio copy per room marker after settle window")
     finally:
         injector.close()
 
     result["finished_at"] = datetime.datetime.now(datetime.UTC).isoformat()
     write_result(result)
     print(
-        "MEDRE SMOKE PASS: radio text produced BOTH canonical envelopes "
-        f"(relay-a={result['steps']['ingress_relay-a']['event_id']}, "
-        f"medre={result['steps']['ingress_medre']['event_id']}), the human text "
-        "was dispatched to the Alpha radio by BOTH bridges, and no bridge "
-        "re-bridged the other's copy (exactly 2 radio copies after settle)."
+        "MEDRE SMOKE PASS: radio text produced BOTH owners' canonical envelopes "
+        f"(relay-a in #lab-bridge={result['steps']['ingress_relay-a']['event_id']}, "
+        f"medre in #lab-alpha-ch0={result['steps']['ingress_medre']['event_id']}), "
+        "each room's owner dispatched its text to the Alpha radio alone "
+        "(exactly one radio copy per marker), and no bridge re-bridged the "
+        "other's copy (exactly one copy per marker after settle)."
     )
     return 0
 

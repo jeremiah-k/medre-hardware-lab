@@ -6,9 +6,11 @@
 #
 # (a) Radio reply targeting an mmrelay-bridged packet, consumed by the medre
 #     bridge:
-#       1. A human Matrix text is bridged by BOTH bridges (mmrelay packet P_a,
-#          medre packet P_m). The medre bridge also hears mmrelay's P_a packet
-#          over the air and maps it (inbound native ref).
+#       1. A human Matrix text in MMRELAY'S OWN ROOM (#lab-bridge; one bridge
+#          per (mesh, room)) is bridged by mmrelay (packet P_a). The medre
+#          bridge is not in that room - the room copy is mmrelay's alone -
+#          but it hears mmrelay's P_a packet over the air and maps it
+#          (inbound native ref), which is what makes the reply resolvable.
 #       2. A radio reply injected from the ALPHA PEER with reply_id=P_a must
 #          produce a medre replied event whose bridge_context relation hint
 #          targets the RADIO-NATIVE packet id P_a (numeric, channel 0).
@@ -75,22 +77,34 @@ print(packets[0] if packets else "")
 # (a) radio reply targeting an mmrelay-bridged packet -> medre replied event,
 #     mmrelay peer copy inert (no radio echo)
 # =============================================================================
+[[ -n ${ROOM_BRIDGE_CH0_ID} ]] ||
+	SC_SKIP "bridge room unresolved (provision the rig with the medre profile: lab/up.sh --with-medre)" \
+		"publish ROOM_BRIDGE_CH0_ALIAS in lab/state/scenario.env (scenarios/README.md)"
 MARKER_A="MEDRE-RPL-A-$(SC_UID)"
 SINCE_A="$(date +%s%3N)"
-capture out lib_py mx_user.py send "${HUMAN_ALICE_LOCALPART}" "${ROOM_ALPHA_CH0_ID}" "${MARKER_A}"
+capture out lib_py mx_user.py send "${HUMAN_ALICE_LOCALPART}" "${ROOM_BRIDGE_CH0_ID}" "${MARKER_A}"
 ((SC_STATUS == 0)) || SC_FAIL "(a) human seed text failed" "${out}"
 ALICE_EVENT_A="$(jq_get "${out}" event_id | tr -d '"')"
 
 capture out lib_py maps.py rows-for-event "${MAP_DB_A}" "${ALICE_EVENT_A}" --wait "${RADIO_WAIT_SECONDS}"
 ((SC_STATUS == 0)) || SC_FAIL "(a) mmrelay did not bridge the seed text (no P_a)" "${out}"
 PACKET_A="$(printf '%s' "${out}" | tools_exec python3 -c 'import json,sys; print(json.load(sys.stdin)["rows"][0]["meshtastic_id"])')"
-SC_PASS "(a) mmrelay bridged the seed text" "matrix_event=${ALICE_EVENT_A} mmrelay_packet=${PACKET_A}"
+SC_PASS "(a) mmrelay bridged the seed text from its own room" \
+	"matrix_event=${ALICE_EVENT_A} mmrelay_packet=${PACKET_A} room=${ROOM_BRIDGE_CH0_ID}"
 
-capture out medre_state_py events-for-native "${MEDRE_DB_A}" "${ALICE_EVENT_A}" --wait "${RADIO_WAIT_SECONDS}"
-((SC_STATUS == 0)) || SC_FAIL "(a) medre state has no canonical event for the seed text" "${out}"
-MEDRE_OUT_PACKET_A="$(medre_packet_from_events "${out}")"
-SC_PASS "(a) medre bridged the seed text to radio" \
-	"db=${MEDRE_DB_A} medre_outbound_packet=${MEDRE_OUT_PACKET_A:-none}"
+# Supported shape: the seed room's copy is mmrelay-a's ALONE. The medre bot
+# is not in #lab-bridge and must hold no canonical event for the seed text -
+# a medre event there would be the shared-room second copy.
+capture out medre_state_py events-for-native "${MEDRE_DB_A}" "${ALICE_EVENT_A}"
+seed_copy_verdict="$(printf '%s' "${out}" | tools_exec python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+print(len(data.get("events", [])))')"
+[[ ${seed_copy_verdict} == "0" ]] ||
+	SC_FAIL "(a) shared-room regression: medre holds a canonical event for the bridge-room seed text" \
+		"db=${MEDRE_DB_A} events=${out}"
+SC_PASS "(a) one copy per room: medre holds no canonical event for the bridge-room seed" \
+	"db=${MEDRE_DB_A} seed_event=${ALICE_EVENT_A}"
 
 # The medre bridge must also hold mmrelay's packet (heard over the air) so the
 # reply can resolve; wait for that inbound ref before injecting the reply.

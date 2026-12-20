@@ -5,7 +5,10 @@
 # Prefixes and formatting across BOTH bridges, both directions:
 #
 # Forward (radio -> room): one radio text per mesh, rendered by @relay-a AND
-#   the medre bot. Each rendering must:
+#   the medre bot - EACH IN ITS OWN ROOM (one bridge per (mesh, room): the
+#   medre bot in the per-meshnet room, @relay-a in the room it owns on its
+#   mesh; for the Beta mesh that room is the cross-mesh #lab-alpha-ch0,
+#   where relay-b holds the Beta-side view). Each rendering must:
 #     * carry the authored text exactly once (no doubled body, no
 #       duplicate-prefix re-render of the same text);
 #     * leak no internal fields in the body (no native node id !hex, no
@@ -14,16 +17,17 @@
 #       native_facts);
 #     * keep formatted_body consistent with the plain body (marker present).
 #
-# Reverse (room -> radio): one human Matrix text per mesh, bridged to radio
-#   by BOTH bridges. Every radio transmission captured on the mesh's PEER
-#   node must:
+# Reverse (room -> radio): one human Matrix text per room, bridged to radio
+#   by that room's ONE owner bridge. Every radio transmission captured on
+#   the mesh's PEER node must:
 #     * carry the authored text exactly once;
 #     * stay within the radio UTF-8 byte limit (<= mmrelay's
 #       DEFAULT_MESSAGE_TRUNCATE_BYTES == medre max_text_bytes == 227);
 #     * carry at most ONE meshnet-label occurrence (a double prefix -
 #       e.g. "[X/AlphaLab]: [X/AlphaLab]: text" - is the regression);
-#     * come from at least two distinct sender nodes: both bridges actually
-#       rendered and transmitted the room text.
+#     * come from EXACTLY ONE sender node: the room's owner is the only
+#       bridge with a copy, so a second transmission is a shared-room
+#       regression echo.
 #
 # Human tokens are required for the reverse direction (mx_user.py); the
 # scenario SKIPs with the rig requirement when the rig has not provisioned
@@ -84,18 +88,28 @@ print('|'.join(problems))
 		SC_FAIL "${label}: body rendering violations" "${findings}" $'\n'"event: ${event_json}"
 }
 
-run_forward() { # VARIANT ROOM INJECT_HOST INJECT_PORT ORIGIN_BOT OTHER_BOT MESHNET
-	local variant="$1" room_id="$2" inject_host="$3" inject_port="$4"
-	local origin_bot="$5" other_bot="$6" meshnet="$7"
+run_forward() { # VARIANT MEDRE_ROOM RELAY_ROOM INJECT_HOST INJECT_PORT ORIGIN_BOT OTHER_BOT MESHNET
+	# MEDRE_ROOM: where the medre bot renders this mesh's packets.
+	# RELAY_ROOM: where the mmrelay bot renders them (its own view room).
+	local variant="$1" medre_room="$2" relay_room="$3" inject_host="$4" inject_port="$5"
+	local origin_bot="$6" other_bot="$7" meshnet="$8"
 	local marker since_ms out ev count
+	local bot_room
 
 	marker="RENDER-F-${variant}-$(SC_UID)"
 	since_ms="$(date +%s%3N)"
 	capture out lib_py radio.py send-text "${inject_host}" "${inject_port}" "${marker}"
 	((SC_STATUS == 0)) || SC_FAIL "[forward ${variant}] radio injection failed" "${out}"
 
+	# Supported shape: each bot's copy lives in the room that bot owns for
+	# this (mesh, channel).
 	for bot in "${origin_bot}" "${other_bot}"; do
-		capture out lib_py mx_events.py wait "${room_id}" \
+		if [[ ${bot} == "${MEDRE_BOT_MXID}" ]]; then
+			bot_room="${medre_room}"
+		else
+			bot_room="${relay_room}"
+		fi
+		capture out lib_py mx_events.py wait "${bot_room}" \
 			--sender "${bot}" --body-contains "${marker}" \
 			--require-envelope --envelope-kind message.created \
 			--native-ref-is-numeric --since-ms "${since_ms}" \
@@ -126,7 +140,7 @@ run_reverse() { # VARIANT ROOM SENDER_TOKEN SENDER_LOCALPART PEER_HOST PEER_PORT
 
 	marker="RENDER-R-${variant}-$(SC_UID)"
 	# The collector prints its result line only when its window closes; the
-	# window must span the human send plus BOTH bridges' radio sends.
+	# window must span the human send and the room OWNER's radio send.
 	start_collector COLLECT "${peer_host}" "${peer_port}" \
 		--timeout "${SNIFF_WAIT_SECONDS}" --contains "${marker}"
 	trap 'stop_collector "${COLLECT_PID}" "${COLLECT}"' EXIT
@@ -152,8 +166,12 @@ limit = int(sys.argv[3])
 packets = data.get('packets', [])
 senders = {str(p.get('from_id')) for p in packets}
 problems = []
-if len(senders) < 2:
-    problems.append(f'expected BOTH bridges to transmit (distinct senders={len(senders)}: {sorted(senders)})')
+if len(packets) != 1 or len(senders) != 1:
+    problems.append(
+        f'expected EXACTLY ONE transmission from the room owner '
+        f'(packets={len(packets)}, distinct senders={len(senders)}: {sorted(senders)}); '
+        'a second transmission is a shared-room regression echo'
+    )
 for p in packets:
     text = p.get('text') or ''
     label = f\"packet {p.get('packet_id')} from {p.get('from_id')}\"
@@ -170,20 +188,28 @@ print(json.dumps({'problems': problems, 'packets': packets, 'senders': sorted(se
 	printf '%s' "${analysis}" | grep -q '"problems": \[\]' ||
 		SC_FAIL "[reverse ${variant}] radio rendering violations" \
 			"analysis: ${analysis}" $'\n'"collector: ${result}"
-	SC_PASS "[reverse ${variant}] both bridges rendered the room text for radio, each within the byte limit, no double prefix" \
+	SC_PASS "[reverse ${variant}] the room owner bridged the text alone: one transmission, within the byte limit, no double prefix" \
 		"senders=$(jq_get "${analysis}" senders) packets=$(jq_get "${analysis}" packets)"
 	stop_collector "${COLLECT_PID}" "${COLLECT}"
 	trap - EXIT
 }
 
-run_forward "alpha-ch0" "${ROOM_ALPHA_CH0_ID}" "${NODE_A_PEER_HOST}" "${NODE_A_PEER_PORT}" \
+[[ -n ${ROOM_BRIDGE_CH0_ID} ]] ||
+	SC_SKIP "bridge room unresolved (provision the rig with the medre profile: lab/up.sh --with-medre)" \
+		"publish ROOM_BRIDGE_CH0_ALIAS in lab/state/scenario.env (scenarios/README.md)"
+
+run_forward "alpha-ch0" "${ROOM_ALPHA_CH0_ID}" "${ROOM_BRIDGE_CH0_ID}" \
+	"${NODE_A_PEER_HOST}" "${NODE_A_PEER_PORT}" \
 	"${BOT_A_MXID}" "${MEDRE_BOT_MXID}" "${MESHNET_A}"
-run_forward "beta-ch0" "${ROOM_BETA_CH0_ID}" "${NODE_B_PEER_HOST}" "${NODE_B_PEER_PORT}" \
+run_forward "beta-ch0" "${ROOM_BETA_CH0_ID}" "${ROOM_ALPHA_CH0_ID}" \
+	"${NODE_B_PEER_HOST}" "${NODE_B_PEER_PORT}" \
 	"${BOT_B_MXID}" "${MEDRE_BOT_MXID}" "${MESHNET_B}"
 
 run_reverse "alpha-ch0" "${ROOM_ALPHA_CH0_ID}" "${ALICE_TOKEN}" "${HUMAN_ALICE_LOCALPART}" \
 	"${NODE_A_PEER_HOST}" "${NODE_A_PEER_PORT}" "${MESHNET_A}"
 run_reverse "beta-ch0" "${ROOM_BETA_CH0_ID}" "${BOB_TOKEN}" "${HUMAN_BOB_LOCALPART}" \
 	"${NODE_B_PEER_HOST}" "${NODE_B_PEER_PORT}" "${MESHNET_B}"
+run_reverse "bridge-ch0" "${ROOM_BRIDGE_CH0_ID}" "${ALICE_TOKEN}" "${HUMAN_ALICE_LOCALPART}" \
+	"${NODE_A_PEER_HOST}" "${NODE_A_PEER_PORT}" "${MESHNET_A}"
 
 SC_LOG "[${SCENARIO}] complete"

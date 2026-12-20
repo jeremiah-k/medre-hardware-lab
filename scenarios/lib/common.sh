@@ -368,6 +368,8 @@ resolve_rooms() {
 		"${ROOM_ALPHA_CH2_ALIAS:-}" \
 		"${ROOM_BETA_CH0_ALIAS:-}" \
 		"${ROOM_BETA_CH2_ALIAS:-}" \
+		"${ROOM_BRIDGE_CH0_ALIAS:-}" \
+		"${ROOM_BRIDGE_CH2_ALIAS:-}" \
 		"${ROOM_OTHER_ALIAS:-}"; do
 		[[ -n ${_al} ]] || continue
 		_al="${_al#\#}"
@@ -382,14 +384,18 @@ resolve_rooms() {
 	ROOM_ALPHA_CH2_ID=""
 	ROOM_BETA_CH0_ID=""
 	ROOM_BETA_CH2_ID=""
+	ROOM_BRIDGE_CH0_ID=""
+	ROOM_BRIDGE_CH2_ID=""
 	ROOM_OTHER_ID=""
 	# Alias env values may be "#localpart", "localpart", or "localpart:homeserver";
 	# resolve.py always reports bare localparts. Normalize to the bare localpart.
 	local key_a0="${ROOM_ALPHA_CH0_ALIAS#\#}" key_a2="${ROOM_ALPHA_CH2_ALIAS#\#}"
 	local key_b0="${ROOM_BETA_CH0_ALIAS#\#}" key_b2="${ROOM_BETA_CH2_ALIAS#\#}"
 	local key_ot="${ROOM_OTHER_ALIAS#\#}"
+	local key_br0="${ROOM_BRIDGE_CH0_ALIAS#\#}" key_br2="${ROOM_BRIDGE_CH2_ALIAS#\#}"
 	key_a0="${key_a0%%:*}" key_a2="${key_a2%%:*}" key_b0="${key_b0%%:*}"
 	key_b2="${key_b2%%:*}" key_ot="${key_ot%%:*}"
+	key_br0="${key_br0%%:*}" key_br2="${key_br2%%:*}"
 	local line
 	while IFS= read -r line; do
 		case "${line}" in
@@ -397,6 +403,8 @@ resolve_rooms() {
 		"${key_a2}"=*) ROOM_ALPHA_CH2_ID="${line#*=}" ;;
 		"${key_b0}"=*) ROOM_BETA_CH0_ID="${line#*=}" ;;
 		"${key_b2}"=*) ROOM_BETA_CH2_ID="${line#*=}" ;;
+		"${key_br0}"=*) ROOM_BRIDGE_CH0_ID="${line#*=}" ;;
+		"${key_br2}"=*) ROOM_BRIDGE_CH2_ID="${line#*=}" ;;
 		"${key_ot}"=*) ROOM_OTHER_ID="${line#*=}" ;;
 		esac
 	done <<<"${resolved}"

@@ -7,8 +7,10 @@ Path exercised (owner topology: per-relay node PAIRS, injection via peers):
   meshtasticd-b-peer.
 
 Assertions (state/API based, no log greps):
-  1. Matrix event from @relay-a:lab.test in #lab-alpha-ch0 whose body
-     contains the unique smoke text (observed via @untrusted sync).
+  1. Matrix event from the OWNER of #lab-alpha-ch0 whose body contains the
+     unique smoke text (observed via @untrusted sync). Owner = @relay-a on
+     the default profile (no medre runtime); under the stress medre profile
+     the room's owner is the medre bridge (one bridge per (mesh, room)).
   2. Row in relay B's message_map SQLite table mapping that Matrix event to a
      non-null meshtastic_id (proof relay B dispatched into the Beta mesh).
   3. The Beta-side peer node (meshtasticd-b-peer) actually RECEIVES the text
@@ -148,12 +150,18 @@ def main() -> int:
     relay_a_user = runtime["users"]["relay-a"]["user_id"]
     alpha_ch0_room = runtime["rooms"]["lab-alpha-ch0"]["room_id"]
 
+    # The owner of #lab-alpha-ch0 renders the injected text there: @relay-a on
+    # the default profile, the medre bridge under the stress medre profile
+    # (one bridge per (mesh, room); relay-a maps #lab-bridge there instead).
+    medre_user = runtime["users"].get("medre", {}).get("user_id")
+    ingress_sender = medre_user or relay_a_user
+
     smoke_text = f"INTEROP_SMOKE_{int(time.time())}_{os.urandom(3).hex()}"
     result: dict[str, Any] = {
         "smoke_text": smoke_text,
         "started_at": datetime.datetime.now(datetime.UTC).isoformat(),
         "path": (
-            "meshtasticd-a-peer --air--> meshtasticd-a -> mmrelay-a -> "
+            "meshtasticd-a-peer --air--> meshtasticd-a -> room owner -> "
             "#lab-alpha-ch0 -> mmrelay-b --air--> meshtasticd-b "
             "(witnessed by meshtasticd-b-peer listener)"
         ),
@@ -172,17 +180,17 @@ def main() -> int:
             "host": "meshtasticd-a-peer",
         }
 
-        print("[2/4] Waiting for Matrix event from relay A in #lab-alpha-ch0...")
+        print(f"[2/4] Waiting for Matrix event from {ingress_sender} in #lab-alpha-ch0...")
         matched = wait_for_matrix_event(
             token=untrusted_token,
             room_id=alpha_ch0_room,
             timeout_seconds=SMOKE_TIMEOUT_MATRIX,
-            sender=relay_a_user,
+            sender=ingress_sender,
             event_type="m.room.message",
             body_contains=smoke_text,
         )
         if matched is None:
-            print("SMOKE FAIL: no Matrix event from relay A containing smoke text")
+            print(f"SMOKE FAIL: no Matrix event from {ingress_sender} containing smoke text")
             result["steps"]["matrix_event"] = {"status": "TIMEOUT"}
             write_result(result)
             return 1
@@ -247,10 +255,10 @@ def main() -> int:
     result["finished_at"] = datetime.datetime.now(datetime.UTC).isoformat()
     write_result(result)
     print(
-        "SMOKE PASS: Alpha radio text reached Matrix via relay A "
-        f"({result['steps']['matrix_event']['event_id']}), was dispatched into "
-        f"the Beta mesh by relay B (meshtastic_id={row['meshtastic_id']}), and "
-        "arrived over the Beta air (peer witness)"
+        "SMOKE PASS: Alpha radio text reached Matrix via the room owner "
+        f"{ingress_sender} ({result['steps']['matrix_event']['event_id']}), was "
+        f"dispatched into the Beta mesh by relay B (meshtastic_id={row['meshtastic_id']}), "
+        "and arrived over the Beta air (peer witness)"
     )
     return 0
 

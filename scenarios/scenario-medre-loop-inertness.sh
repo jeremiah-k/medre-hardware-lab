@@ -8,9 +8,14 @@
 # itself. Not two (a bridge re-bridging the other's copy), not four (a
 # cascade).
 #
+# Supported shape (one bridge per (mesh, room)): the medre bot's copy lives
+# in the per-meshnet #lab-alpha-ch0; @relay-a's copy lives in its own
+# #lab-bridge room. The inertness under test is unchanged: neither bridge
+# may re-bridge the other's room copy to radio.
+#
 # Assertions:
 #   1. BOTH bridges emit a corpus-valid canonical event for the packet
-#      (@relay-a and the medre bot in #lab-alpha-ch0).
+#      (@medre in #lab-alpha-ch0, @relay-a in #lab-bridge).
 #   2. Same-mesh inertness, state evidence (race-free: rows exist only after
 #      confirmed radio sends):
 #        * no mmrelay message_map row for the medre bot's Matrix copy
@@ -91,7 +96,12 @@ start_collector COLLECT_B "${NODE_B_PEER_HOST}" "${NODE_B_PEER_PORT}" --timeout 
 trap 'stop_collector "${COLLECT_A_PID:-}" "${COLLECT_A:-}"; stop_collector "${COLLECT_B_PID:-}" "${COLLECT_B:-}"' EXIT
 
 # --- Assertion 1: both bridges' room copies, corpus-valid ----------------------
-capture relay_json lib_py mx_events.py wait "${ROOM_ALPHA_CH0_ID}" \
+# Supported shape: @relay-a renders into its OWN room (#lab-bridge), the
+# medre bot into #lab-alpha-ch0 - one copy per room, never both in one.
+[[ -n ${ROOM_BRIDGE_CH0_ID} ]] ||
+	SC_SKIP "bridge room unresolved (provision the rig with the medre profile: lab/up.sh --with-medre)" \
+		"publish ROOM_BRIDGE_CH0_ALIAS in lab/state/scenario.env (scenarios/README.md)"
+capture relay_json lib_py mx_events.py wait "${ROOM_BRIDGE_CH0_ID}" \
 	--sender "${BOT_A_MXID}" --body-contains "${MARKER}" \
 	--require-envelope --envelope-kind message.created \
 	--source-channel "0" --native-ref-is-numeric --native-ref-msg-id "${PACKET_ID}" \
@@ -108,8 +118,8 @@ capture medre_json lib_py mx_events.py wait "${ROOM_ALPHA_CH0_ID}" \
 ((SC_STATUS == 0)) || SC_FAIL "no canonical medre-bot copy of the radio text (medre did not bridge the packet, or its envelope disagrees)" "${medre_json}"
 MEDRE_EVENT_ID="$(jq_get "${medre_json}" event.event_id | tr -d '"')"
 medre_assert_valid "${medre_json}" "medre-bot copy"
-SC_PASS "both bridges emitted corpus-valid copies of the same packet" \
-	"packet=${PACKET_ID} relay=${RELAY_EVENT_ID} medre=${MEDRE_EVENT_ID}"
+SC_PASS "both bridges emitted corpus-valid copies of the same packet, each in its own room" \
+	"packet=${PACKET_ID} relay=${RELAY_EVENT_ID} (in #lab-bridge) medre=${MEDRE_EVENT_ID} (in #lab-alpha-ch0)"
 
 # --- Assertion 2: same-mesh inertness, state evidence --------------------------
 capture rows lib_py maps.py rows-for-event "${MAP_DB_A}" "${MEDRE_EVENT_ID}"
