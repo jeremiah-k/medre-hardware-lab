@@ -398,8 +398,9 @@ async def qualify(session, base, secret, evidence, name, fixture):
             Runs in its own runtime session after the strict one-row
             receipt check, because each media delivery writes its own
             receipt rows. The provider → Matrix leg proves bounded
-            admission against the fixture's media source: one fetch, one
-            retained blob whose content ref is the source digest, and the
+            admission against the fixture's media source: a bounded
+            fetch (its count is recorded in the verdict), one retained
+            blob whose content ref is the source digest, and the
             media event observed exactly once with those bytes on the
             room's Synapse upload. An oversize declaration admits
             descriptor-only — the stable reason, no content reference, no
@@ -444,7 +445,10 @@ async def qualify(session, base, secret, evidence, name, fixture):
             await runtime.start()
             try:
                 # The provider's real media arm delivers the source into
-                # the room through one bounded fetch and core's retention.
+                # the room through a bounded fetch and core's retention.
+                # The baseline sits before the first ingress so the verdict
+                # can record the session's total fetch count.
+                fetches_before = len(fetches)
                 await fixture.ingress_file(
                     fixture.address,
                     130,
@@ -475,7 +479,7 @@ async def qualify(session, base, secret, evidence, name, fixture):
 
                 # A declaration past the ceiling refuses before any byte
                 # moves: descriptor-only admission, no fetch, no media event.
-                fetches_before = len(fetches)
+                oversize_fetches_before = len(fetches)
                 await fixture.ingress_file(
                     fixture.address,
                     131,
@@ -490,7 +494,7 @@ async def qualify(session, base, secret, evidence, name, fixture):
                 refused = await wait_until(refused_descriptor)
                 assert refused["unavailable_reason"] == "oversized"
                 assert "content_ref" not in refused
-                assert len(fetches) == fetches_before
+                assert len(fetches) == oversize_fetches_before
                 assert all(
                     event["content"].get("filename") != ATTACHMENT_OVERSIZE_FILENAME
                     for event in await media_timeline()
@@ -525,19 +529,18 @@ async def qualify(session, base, secret, evidence, name, fixture):
                     },
                 )
 
+                def outbound_uploads():
+                    # Only accepted uploads: the fixture records the failed
+                    # 503 attempt beside the accepted list, never in it.
+                    source = fixture.uploads if name == "discord" else fixture.documents
+                    return [
+                        item
+                        for item in source
+                        if item.filename == ATTACHMENT_OUTBOUND_FILENAME
+                    ]
+
                 async def outbound_seen():
-                    if name == "discord":
-                        delivered = [
-                            upload
-                            for upload in fixture.uploads
-                            if upload.filename == ATTACHMENT_OUTBOUND_FILENAME
-                        ]
-                    else:
-                        delivered = [
-                            document
-                            for document in fixture.documents
-                            if document.filename == ATTACHMENT_OUTBOUND_FILENAME
-                        ]
+                    delivered = outbound_uploads()
                     if not delivered:
                         return None
                     caption = (
@@ -550,6 +553,25 @@ async def qualify(session, base, secret, evidence, name, fixture):
 
                 upload = await wait_until(outbound_seen)
                 assert hashlib.sha256(upload.data).hexdigest() == digest
+
+                # Exactly-once over the whole media session, rechecked after
+                # every leg settled: a duplicate that lands after its leg's
+                # observation must fail the case, not slip past the poll.
+                # The admitted leg's fetch count is the adapter arm's own
+                # behavior; the verdict records it so drift stays visible.
+                timeline = await media_timeline()
+                admitted = [
+                    event
+                    for event in timeline
+                    if event["content"].get("filename") == ATTACHMENT_FILENAME
+                ]
+                assert len(admitted) == 1
+                assert admitted[0]["event_id"] == event["event_id"]
+                assert all(
+                    event["content"].get("filename") != ATTACHMENT_OVERSIZE_FILENAME
+                    for event in timeline
+                )
+                assert len(outbound_uploads()) == 1
             finally:
                 await stop_recorded(runtime, "media")
 
@@ -558,6 +580,7 @@ async def qualify(session, base, secret, evidence, name, fixture):
                 "matrix_event_id": event["event_id"],
                 "content_ref": f"sha256:{digest}",
                 "oversize_reason": refused["unavailable_reason"],
+                "source_fetches": len(fetches) - fetches_before,
             }
 
         media_facts = {}

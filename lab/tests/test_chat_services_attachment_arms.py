@@ -380,7 +380,27 @@ def test_qualify_media_roundtrip_assertions(qualify_source):
     # reason and never reaches the provider's media source.
     assert 'assert refused["unavailable_reason"] == "oversized"' in qualify_source
     assert 'assert "content_ref" not in refused' in qualify_source
-    assert "assert len(fetches) == fetches_before" in qualify_source
+    # The session baseline sits before the first ingress and the verdict
+    # records the session's total fetch count; the oversize phase keeps
+    # its own baseline because the documented contract pins it fetch-free.
+    assert "fetches_before = len(fetches)" in qualify_source
+    assert "oversize_fetches_before = len(fetches)" in qualify_source
+    assert "assert len(fetches) == oversize_fetches_before" in qualify_source
+    assert '"source_fetches": len(fetches) - fetches_before' in qualify_source
+
+
+def test_qualify_media_session_pins_exactly_once_counts(qualify_source):
+    # A duplicate landing after its leg's observation must fail the case:
+    # the session rechecks the admitted event, the accepted upload count,
+    # and the admitted event identity after every leg settled.
+    assert "assert len(admitted) == 1" in qualify_source
+    assert 'assert admitted[0]["event_id"] == event["event_id"]' in qualify_source
+    assert "assert len(outbound_uploads()) == 1" in qualify_source
+    # The outbound count reads only accepted uploads: the failed 503
+    # attempt is recorded beside the accepted list, never in it.
+    assert "def outbound_uploads():" in qualify_source
+    assert "async def outbound_seen():" in qualify_source
+    assert "delivered = outbound_uploads()" in qualify_source
 
 
 def test_qualify_outbound_upload_byte_identity(qualify_source):
