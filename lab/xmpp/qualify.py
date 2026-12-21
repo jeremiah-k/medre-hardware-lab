@@ -161,19 +161,18 @@ async def media_upload(session, base, token, data, filename):
 
 
 async def media_download(session, base, token, mxc):
+    # The pinned Synapse serves the authenticated download endpoint only:
+    # the legacy unauthenticated routes answer 404, and reading the case
+    # bytes through one would let a misconfigured server pass byte
+    # identity without the admission path the route actually uses.
     server, _, media_id = mxc.removeprefix("mxc://").partition("/")
-    headers = {"Authorization": f"Bearer {token}"}
-    paths = (
-        f"/_matrix/client/v1/media/download/{server}/{media_id}",
-        f"/_matrix/media/v3/download/{server}/{media_id}",
-    )
-    for path in paths:
-        async with session.get(f"{base}{path}", headers=headers) as response:
-            if response.status == 200:
-                return await response.read()
-            if response.status != 404:
-                raise RuntimeError(f"media download {path} returned {response.status}")
-    raise RuntimeError("both media download endpoints refused the media id")
+    path = f"/_matrix/client/v1/media/download/{quote(server, safe='')}/{media_id}"
+    async with session.get(
+        f"{base}{path}", headers={"Authorization": f"Bearer {token}"}
+    ) as response:
+        if response.status != 200:
+            raise RuntimeError(f"media download returned {response.status}")
+        return await response.read()
 
 
 async def qualify(session, base, secret, evidence, args, document):

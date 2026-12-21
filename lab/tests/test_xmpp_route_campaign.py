@@ -79,6 +79,14 @@ def test_qualify_shell_provisions_accounts_and_trusts_the_chain(shell_source):
     assert "DNS:conference.localhost" in shell_source
 
 
+def test_runner_downloads_media_authenticated_only(runner_source):
+    # The pinned Synapse serves the authenticated download endpoint only,
+    # and reading the case bytes through the legacy unauthenticated route
+    # would let a misconfigured server pass the byte-identity case.
+    assert "_matrix/client/v1/media/download" in runner_source
+    assert "_matrix/media/v3/download" not in runner_source
+
+
 def test_qualify_shell_teardown_and_scan_run_after_the_runner(shell_source):
     assert "teardown.json" in shell_source
     assert "prosody.cid" in shell_source
