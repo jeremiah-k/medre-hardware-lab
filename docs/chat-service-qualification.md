@@ -5,11 +5,10 @@ released MEDRE and the Matrix adapter. It runs a disposable local Synapse
 server and uses the pinned Hikari and aiogram clients over loopback with
 synthetic credentials. The provider fixtures model the HTTP and Gateway
 responses needed for the route. No external bot account is needed. The
-Telegram fixture serves only the subscription the installed selected wheel
-declares at `getUpdates`, bound to that wheel's version: released 0.3.x
-wheels (`message`) and the 0.4.0 line (`message`, `edited_message`,
-`message_reaction`) both qualify; a missing or extra type, a duplicate
-entry, or an unknown version fails the wire gate.
+Telegram fixture checks `getUpdates` against the installed wheel version.
+Released 0.3.x wheels must request only `message`. For 0.4.x the required
+types are `message`, `edited_message` and `message_reaction`, in any order.
+Missing, duplicate or extra types and unrecognized versions fail the check.
 
 The IRC case additionally runs a disposable local ergo server (see
 below); its provider side is a real pydle counterpart client, not a
@@ -31,7 +30,7 @@ install -d -m 700 "$CAMPAIGN"
 python3.12 -m venv "$CAMPAIGN/venv"
 PYTHON="$CAMPAIGN/venv/bin/python"
 
-"$PYTHON" -m pip install "medre==0.3.6" "medre-adapter-matrix==0.3.3" \
+"$PYTHON" -m pip install "medre==0.3.10" "medre-adapter-matrix==0.3.5" \
     ${DISCORD_WHEEL:+"$DISCORD_WHEEL"} \
     ${TELEGRAM_WHEEL:+"$TELEGRAM_WHEEL"} \
     ${IRC_WHEEL:+"$IRC_WHEEL"}

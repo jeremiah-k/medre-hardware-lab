@@ -439,7 +439,7 @@ async def qualify(session, base, secret, evidence, name, fixture):
 
 
 async def qualify_selection(
-    base, secret, evidence, selection, results, irc_settings, telegram_version
+    base, secret, evidence, selection, results, irc_settings, packages
 ):
     async with aiohttp.ClientSession(
         timeout=aiohttp.ClientTimeout(total=10)
@@ -459,7 +459,9 @@ async def qualify_selection(
             if name == "irc":
                 settings = irc_settings
             elif name == "telegram":
-                settings = {"adapter_version": telegram_version}
+                settings = {
+                    "adapter_version": packages["medre-adapter-telegram"]["version"]
+                }
             else:
                 settings = {}
             async with boundary(**settings) as fixture:
@@ -528,6 +530,7 @@ def main():
                 "qualify.sh",
                 "qualify.py",
                 "wire_boundaries.py",
+                "telegram_contract.py",
                 "irc_support.py",
             )
         },
@@ -546,7 +549,6 @@ def main():
                 "qualification requires assertions; disable Python optimization"
             )
         document["packages"] = installed_selection(wheels)
-        telegram_version = document["packages"]["medre-adapter-telegram"]["version"]
         asyncio.run(
             qualify_selection(
                 f"http://127.0.0.1:{args.matrix_port}",
@@ -555,7 +557,7 @@ def main():
                 wheels,
                 document["cases"],
                 irc_settings,
-                telegram_version,
+                document["packages"],
             )
         )
         document["verdict"] = "pass"
