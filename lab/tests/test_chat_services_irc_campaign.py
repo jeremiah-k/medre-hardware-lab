@@ -53,12 +53,29 @@ def test_qualify_shell_ergo_gate_uses_the_exact_loop_key():
     assert "${PIPESTATUS[1]}" in script
 
 
-def test_qualify_shell_scans_credentials_after_the_runner():
+def test_qualify_shell_scans_in_the_exit_finalization_path():
     script = (CHAT_SERVICES / "qualify.sh").read_text(encoding="utf-8")
     assert "scan-credentials" in script
     assert ".irc-scan-secret" in script
     # The scan runs even when the qualification failed.
     assert "runner_status" in script
+    # The scan lives inside the EXIT handler, after both container logs
+    # are collected: the logs the trap writes are inside the scan
+    # contract, on failure paths too.
+    cleanup = script[script.index("cleanup() {") :]
+    scan_at = cleanup.index("scan-credentials")
+    assert cleanup.index('>"$evidence/synapse.log"') < scan_at
+    assert cleanup.index('>"$evidence/ergo.log"') < scan_at
+    assert cleanup.index("exit") > scan_at
+    # The scan-input file is written where the credential is minted,
+    # before the first container call in the IRC branch, so a bring-up
+    # failure still exits through the teardown scan.
+    branch = script[script.index("if [[ -n ${selected[$irc_flag]-} ]]") :]
+    write_at = branch.index('>"$evidence/.irc-scan-secret"')
+    assert branch.index("docker ") > write_at
+    assert 'chmod 0600 "$evidence/.irc-scan-secret"' in script
+    # The runner consumes the shell-minted credential as the wire secret.
+    assert "--irc-sasl-password" in script
 
 
 def test_qualify_shell_pins_both_server_images_and_stays_valid_bash():
@@ -107,6 +124,10 @@ def test_qualify_runner_registers_the_irc_case(qualify_source):
     )
     # The verdict record hashes every runner file, the new helper included.
     assert "irc_support.py" in qualify_source
+    # The scan-input file belongs to the campaign script, not the runner:
+    # a pre-runner failure must still exit through the teardown scan.
+    assert ".irc-scan-secret" not in qualify_source
+    assert "--irc-sasl-password" in qualify_source
     # DEBUG wire-log capture and the relay-ceiling measurement.
     assert "MEDRE_CHAT_QUALIFICATION_LOGLEVEL" in qualify_source
     assert "relay_ceiling" in qualify_source
@@ -118,7 +139,6 @@ def test_qualify_runner_registers_the_irc_case(qualify_source):
     assert '"relayed_intact": received == expected_relayed' in qualify_source
     assert "assert received == expected_relayed" in qualify_source
     assert 'adapter_config["max_text_bytes"]' in qualify_source
-    assert ".irc-scan-secret" in qualify_source
     shell = (CHAT_SERVICES / "qualify.sh").read_text(encoding="utf-8")
     assert "genpasswd" in shell
     assert "--oper-password-hash" in shell
@@ -167,6 +187,9 @@ def test_irc_boundary_signature_demands_the_server_coordinates(boundaries_tree):
         if isinstance(node, ast.AsyncFunctionDef) and node.name == "irc_boundary":
             keywords = {arg.arg for arg in node.args.kwonlyargs}
             assert {"host", "port", "oper_name", "oper_password"} <= keywords
+            # The campaign script hands in the minted SASL password so the
+            # scanned secret is the credential the wire carries.
+            assert "bridge_password" in keywords
             break
     else:
         raise AssertionError("irc_boundary fixture is missing")

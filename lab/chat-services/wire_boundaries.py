@@ -14,6 +14,13 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from aiohttp import web
+from media_contract import (
+    discord_attachment_payload,
+    discord_multipart_upload,
+    telegram_document_payload,
+    telegram_get_file_result,
+    telegram_send_document_upload,
+)
 from telegram_contract import telegram_subscription
 
 
@@ -41,10 +48,18 @@ async def telegram_boundary(adapter_version):
     acknowledged = []
     sent = []
     changed = asyncio.Event()
+    # The media arms: registered Bot API files, their download observations,
+    # and the recorded sendDocument uploads. The download route models the
+    # short-lived file_path URL the server's file_url template resolves.
+    file_meta = {}
+    files = {}
+    get_file_calls = []
+    file_fetches = []
+    documents = []
 
-    def message(addr, msg_id, text, *, automated=False):
+    def message(addr, msg_id, text=None, *, automated=False, document=None):
         chat, topic = addr.split("/")
-        return {
+        payload = {
             "chat": {"id": int(chat), "type": "supergroup"},
             "message_id": msg_id,
             "from": {
@@ -53,14 +68,50 @@ async def telegram_boundary(adapter_version):
                 "first_name": "Fixture",
             },
             "date": int(datetime.now(UTC).timestamp()),
-            "text": text,
             "is_topic_message": True,
             "message_thread_id": int(topic),
         }
+        if text is not None:
+            payload["text"] = text
+        if document is not None:
+            payload["document"] = document
+        return payload
 
     async def ingress(addr, msg_id, text):
         update_id = 201 + len(queued)
         queued.append({"update_id": update_id, "message": message(addr, msg_id, text)})
+        changed.set()
+
+    async def ingress_file(
+        addr, msg_id, *, filename, content_type, data, declared_size=None
+    ):
+        size = declared_size if declared_size is not None else len(data)
+        file_id = f"loop-file-{msg_id}"
+        file_path = f"documents/{msg_id}/{filename}"
+        file_meta[file_id] = {
+            "file_id": file_id,
+            "file_unique_id": f"loop-unique-{msg_id}",
+            "file_size": size,
+            "file_path": file_path,
+        }
+        files[file_path] = data
+        update_id = 201 + len(queued)
+        queued.append(
+            {
+                "update_id": update_id,
+                "message": message(
+                    addr,
+                    msg_id,
+                    document=telegram_document_payload(
+                        file_id=file_id,
+                        file_unique_id=f"loop-unique-{msg_id}",
+                        file_size=size,
+                        filename=filename,
+                        content_type=content_type,
+                    ),
+                ),
+            }
+        )
         changed.set()
 
     async def endpoint(request):
@@ -127,17 +178,51 @@ async def telegram_boundary(adapter_version):
                     for record in queued
                     if record["update_id"] not in acknowledged
                 ]
+        elif method == "getfile":
+            file_id = form["file_id"]
+            get_file_calls.append(file_id)
+            meta = file_meta.get(file_id)
+            if meta is None:
+                raise web.HTTPNotFound()
+            result = telegram_get_file_result(**meta)
         elif method == "sendmessage":
             assert f'{form["chat_id"]}/{form["message_thread_id"]}' == address
             assert json.loads(form["link_preview_options"]) == {"is_disabled": True}
             sent.append(form["text"])
             result = message(address, 9900 + len(sent), form["text"], automated=True)
+        elif method == "senddocument":
+            upload = telegram_send_document_upload(form)
+            assert f"{upload.chat_id}/{upload.thread_id}" == address
+            documents.append(upload)
+            result = message(
+                address,
+                9920 + len(documents),
+                automated=True,
+                document=telegram_document_payload(
+                    file_id=f"loop-out-{len(documents)}",
+                    file_unique_id=f"loop-out-unique-{len(documents)}",
+                    file_size=len(upload.data),
+                    filename=upload.filename,
+                    content_type=upload.content_type,
+                ),
+            )
         else:
             raise web.HTTPNotFound()
         return web.json_response({"ok": True, "result": result})
 
+    async def file_endpoint(request):
+        if request.match_info["token"] != token:
+            raise web.HTTPUnauthorized()
+        path = request.match_info["path"]
+        data = files.get(path)
+        if data is None:
+            raise web.HTTPNotFound()
+        file_fetches.append(path)
+        return web.Response(body=data, content_type="application/octet-stream")
+
     server = web.Application()
     server.router.add_post("/bot{token}/{method}", endpoint)
+    server.router.add_get("/file/bot{token}/{path:.+}", file_endpoint)
     async with serve(server) as base:
         api = TelegramAPIServer.from_base(base)
 
@@ -151,8 +236,12 @@ async def telegram_boundary(adapter_version):
                 outside="-1001234567890/43",
                 send=sent,
                 ingress=ingress,
+                ingress_file=ingress_file,
                 acknowledged=acknowledged,
                 outbound_id="9901",
+                documents=documents,
+                file_fetches=file_fetches,
+                get_file_calls=get_file_calls,
             )
 
 
@@ -166,6 +255,12 @@ async def discord_boundary():
     sockets = {}
     sent = []
     attempts = []
+    # The media arms: one CDN-mock download source per gateway attachment,
+    # the fetches it served, and the multipart uploads the adapter sent.
+    cdn_served = {}
+    cdn_fetches = []
+    upload_attempts = []
+    uploads = []
 
     def user(user_id, *, automated=False):
         return {
@@ -178,7 +273,7 @@ async def discord_boundary():
             "flags": 0,
         }
 
-    def message(addr, msg_id, text, *, automated=False):
+    def message(addr, msg_id, text, *, automated=False, attachments=()):
         return {
             "id": str(msg_id),
             "channel_id": addr,
@@ -191,7 +286,7 @@ async def discord_boundary():
             "pinned": False,
             "type": 0,
             "flags": 0,
-            "attachments": [],
+            "attachments": list(attachments),
             "embeds": [],
             "mention_everyone": False,
         }
@@ -228,6 +323,8 @@ async def discord_boundary():
     async def send_message(request):
         assert request.match_info["channel"] == address
         assert request.headers["Authorization"] == f"Bot {token}"
+        if request.content_type.startswith("multipart/"):
+            return await send_attachment(request)
         body = await request.json()
         assert body["allowed_mentions"] == {"parse": []}
         assert body["enforce_nonce"] is True and body["nonce"]
@@ -238,6 +335,46 @@ async def discord_boundary():
         sent.append(body["content"])
         return web.json_response(
             message(address, 9910, body["content"], automated=True)
+        )
+
+    async def send_attachment(request):
+        form = await request.post()
+        upload = discord_multipart_upload(form)
+        upload_attempts.append(upload)
+        if len(upload_attempts) == 1:
+            return web.json_response({"message": "Retry fixture"}, status=503)
+        assert upload_attempts[0] == upload
+        uploads.append(upload)
+        return web.json_response(
+            message(address, 9920 + len(uploads), upload.content, automated=True)
+        )
+
+    async def cdn_media(request):
+        path = request.match_info["path"]
+        data = cdn_served.get(path)
+        if data is None:
+            raise web.HTTPNotFound()
+        cdn_fetches.append(path)
+        return web.Response(body=data, content_type="application/octet-stream")
+
+    async def ingress_file(
+        addr, msg_id, *, filename, content_type, data, declared_size=None
+    ):
+        assert len(sockets) == 1
+        dispatch = next(iter(sockets.values()))
+        attachment_id = f"7700{msg_id}"
+        path = f"{attachment_id}/{filename}"
+        cdn_served[path] = data
+        url = f"{cdn_base['url']}/cdn/{path}"
+        payload = discord_attachment_payload(
+            attachment_id=attachment_id,
+            filename=filename,
+            content_type=content_type,
+            size=declared_size if declared_size is not None else len(data),
+            url=url,
+        )
+        await dispatch(
+            "MESSAGE_CREATE", message(addr, msg_id, "", attachments=[payload])
         )
 
     async def websocket(request):
@@ -307,9 +444,12 @@ async def discord_boundary():
     server.router.add_get("/gateway/bot", get_gateway)
     server.router.add_get("/channels/{channel}", get_channel)
     server.router.add_post("/channels/{channel}/messages", send_message)
+    server.router.add_get("/cdn/{path:.+}", cdn_media)
     server.router.add_get("/gateway", websocket)
     gateway_bot = hikari.GatewayBot
+    cdn_base = {}
     async with serve(server) as base:
+        cdn_base["url"] = base
 
         def bot_factory(token, **kwargs):
             return gateway_bot(token, rest_url=base, **kwargs)
@@ -321,8 +461,11 @@ async def discord_boundary():
                 outside="123456789112345679",
                 send=sent,
                 ingress=ingress,
+                ingress_file=ingress_file,
                 acknowledged=None,
                 outbound_id="9910",
+                uploads=uploads,
+                cdn_fetches=cdn_fetches,
             )
 
 
@@ -360,7 +503,7 @@ def _redact_lab_line(data, encoding):
 
 
 @asynccontextmanager
-async def irc_boundary(*, host, port, oper_name, oper_password):
+async def irc_boundary(*, host, port, oper_name, oper_password, bridge_password=None):
     """The IRC side of the qualification: real ergo server, real pydle.
 
     Unlike the Telegram and Discord fixtures, nothing is faked here: the
@@ -627,7 +770,10 @@ async def irc_boundary(*, host, port, oper_name, oper_password):
         await client.connect(host, port, tls=True, tls_verify=True)
         return client
 
-    bridge_password = f"bridge-{b64encode(os.urandom(18)).decode()}"
+    # The campaign script mints this before bring-up so the exit-path
+    # credential scan holds the exact wire secret; the mint here is the
+    # fallback for direct fixture use.
+    bridge_password = bridge_password or f"bridge-{b64encode(os.urandom(18)).decode()}"
     human_password = f"human-{b64encode(os.urandom(18)).decode()}"
     bridge_quit = asyncio.Event()
     bridge_joined = asyncio.Event()

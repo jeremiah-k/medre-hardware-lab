@@ -32,6 +32,71 @@ PROVIDERS = {
     "telegram": ("aiogram", telegram_boundary),
     "irc": ("pydle", irc_boundary),
 }
+# The attachment cases ride the shared route under the generic attachment
+# policy. The 64 KiB per-attachment ceiling keeps the oversize refusal a
+# small declaration while the legal transfers move a few kilobytes.
+ATTACHMENT_CEILING = 65_536
+ATTACHMENT_FILENAME = "qualified.txt"
+ATTACHMENT_OVERSIZE_FILENAME = "oversize.txt"
+ATTACHMENT_OUTBOUND_FILENAME = "outbound.txt"
+ATTACHMENT_CONTENT_TYPE = "text/plain"
+MEDIA_MSGTYPES = frozenset({"m.file", "m.image", "m.audio", "m.video"})
+
+
+def attachment_source_bytes():
+    return b"".join(
+        f"medre attachment line {index:04d}\n".encode() for index in range(120)
+    )
+
+
+def attachment_oversize_bytes():
+    return b"".join(
+        f"medre oversize line {index:04d}\n".encode() for index in range(4_000)
+    )
+
+
+def file_event_payloads(database):
+    """Read every admitted message.file payload from the campaign store."""
+    with sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True) as connection:
+        rows = connection.execute(
+            "SELECT payload FROM canonical_events"
+            " WHERE event_kind = 'message.file' ORDER BY rowid"
+        ).fetchall()
+    return [json.loads(payload) for (payload,) in rows]
+
+
+async def download_media(session, base, token, mxc):
+    # The pinned Synapse serves the authenticated download endpoint only:
+    # the legacy unauthenticated download routes answer 404.
+    server, media_id = mxc.removeprefix("mxc://").split("/", 1)
+    path = f"/_matrix/client/v1/media/download/{quote(server, safe='')}/{media_id}"
+    async with session.get(
+        f"{base}{path}",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as response:
+        if response.status != 200:
+            raise RuntimeError(f"media download returned {response.status}")
+        return await response.read()
+
+
+async def upload_media(session, base, token, data, filename, content_type):
+    # The upload rides the same endpoint the released Matrix adapter's SDK
+    # posts to, so the campaign observes the identical wire the route uses.
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Content-Type": content_type,
+    }
+    async with session.post(
+        f"{base}/_matrix/media/v3/upload",
+        params={"filename": filename},
+        headers=headers,
+        data=data,
+    ) as response:
+        if response.status != 200:
+            raise RuntimeError(f"media upload returned {response.status}")
+        return (await response.json())["content_uri"]
+
+
 # The credential environment field each adapter's schema actually carries.
 SECRET_FIELD = {
     "discord": "BOT_TOKEN",
@@ -191,24 +256,22 @@ async def qualify(session, base, secret, evidence, name, fixture):
                 "source_room": room,
                 "dest_channel": fixture.address,
                 "directionality": "bidirectional",
-                "policy": {"allowed_event_types": ["message.created", "message.text"]},
+                "policy": {
+                    "allowed_event_types": [
+                        "message.created",
+                        "message.text",
+                        "message.file",
+                    ]
+                },
             },
         },
+        "attachments": {"enabled": True, "max_attachment_bytes": ATTACHMENT_CEILING},
     }
 
     state = evidence / name
     state.mkdir()
     config_path = state / "bridge.yaml"
     config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
-    if name == "irc":
-        # The external credential scan after the run needs the disposable
-        # value; the file lives in the 0700 campaign directory like the
-        # Synapse registration secret does, and the scan skips it.
-        scan_input = evidence / ".irc-scan-secret"
-        scan_input.write_text(
-            f"{name}\n{fixture.nickname}\n{fixture.token}\n", encoding="utf-8"
-        )
-        scan_input.chmod(0o600)
     values = {
         "MEDRE_HOME": str(state),
         "XDG_CONFIG_HOME": str(state / "config"),
@@ -320,6 +383,201 @@ async def qualify(session, base, secret, evidence, name, fixture):
 
         check_reverse_receipt(paths.database_path, name, fixture.outbound_id)
 
+        async def qualify_media():
+            """Exercise one attachment round trip in each direction.
+
+            Runs in its own runtime session after the strict one-row
+            receipt check, because each media delivery writes its own
+            receipt rows. The provider → Matrix leg proves bounded
+            admission against the fixture's media source: a bounded
+            fetch (its count is recorded in the verdict), one retained
+            blob whose content ref is the source digest, and the
+            media event observed exactly once with those bytes on the
+            room's Synapse upload. An oversize declaration admits
+            descriptor-only — the stable reason, no content reference, no
+            provider-side fetch, no media event. The Matrix → provider leg
+            proves the retained bytes reach the counterpart through its
+            real upload arm with byte identity and the caption intact.
+            """
+            source = attachment_source_bytes()
+            digest = hashlib.sha256(source).hexdigest()
+            oversize = attachment_oversize_bytes()
+            fetches = fixture.cdn_fetches if name == "discord" else fixture.file_fetches
+
+            async def media_timeline():
+                result = await call(
+                    session,
+                    base,
+                    "GET",
+                    f"/_matrix/client/v3/rooms/{quoted_room}/messages",
+                    token=human["access_token"],
+                    params={"dir": "b", "limit": 50},
+                )
+                return [
+                    event
+                    for event in result["chunk"]
+                    if event["type"] == "m.room.message"
+                    and event.get("sender") == bot["user_id"]
+                    and event.get("content", {}).get("msgtype") in MEDIA_MSGTYPES
+                ]
+
+            def declared_descriptor(filename):
+                """Return the one persisted descriptor for *filename*, or None."""
+                for payload in file_event_payloads(paths.database_path):
+                    descriptor = payload.get("attachment")
+                    if (
+                        isinstance(descriptor, dict)
+                        and descriptor.get("filename") == filename
+                    ):
+                        return descriptor
+                return None
+
+            runtime = RuntimeBuilder(loaded, paths).build()
+            await runtime.start()
+            try:
+                # The provider's real media arm delivers the source into
+                # the room through a bounded fetch and core's retention.
+                # The baseline sits before the first ingress so the verdict
+                # can record the session's total fetch count.
+                fetches_before = len(fetches)
+                await fixture.ingress_file(
+                    fixture.address,
+                    130,
+                    filename=ATTACHMENT_FILENAME,
+                    content_type=ATTACHMENT_CONTENT_TYPE,
+                    data=source,
+                )
+
+                async def ingress_event():
+                    # The room's media event carries the descriptor filename
+                    # beside its attribution-prefixed caption body.
+                    matching = [
+                        event
+                        for event in await media_timeline()
+                        if event["content"].get("filename") == ATTACHMENT_FILENAME
+                    ]
+                    return matching[0] if len(matching) == 1 else None
+
+                event = await wait_until(ingress_event)
+                assert event["content"]["info"]["mimetype"] == ATTACHMENT_CONTENT_TYPE
+                served = await download_media(
+                    session, base, human["access_token"], event["content"]["url"]
+                )
+                assert hashlib.sha256(served).hexdigest() == digest
+                descriptor = declared_descriptor(ATTACHMENT_FILENAME)
+                assert descriptor is not None
+                assert descriptor["content_ref"] == f"sha256:{digest}"
+
+                # A declaration past the ceiling refuses before any byte
+                # moves: descriptor-only admission, no fetch, no media event.
+                oversize_fetches_before = len(fetches)
+                await fixture.ingress_file(
+                    fixture.address,
+                    131,
+                    filename=ATTACHMENT_OVERSIZE_FILENAME,
+                    content_type=ATTACHMENT_CONTENT_TYPE,
+                    data=oversize,
+                )
+
+                async def refused_descriptor():
+                    return declared_descriptor(ATTACHMENT_OVERSIZE_FILENAME)
+
+                refused = await wait_until(refused_descriptor)
+                assert refused["unavailable_reason"] == "oversized"
+                assert "content_ref" not in refused
+                assert len(fetches) == oversize_fetches_before
+                assert all(
+                    event["content"].get("filename") != ATTACHMENT_OVERSIZE_FILENAME
+                    for event in await media_timeline()
+                )
+
+                # The reverse leg uploads the retained bytes to the
+                # provider's real upload arm and rides the caption through.
+                marker = f"outbound-{name}"
+                mxc = await upload_media(
+                    session,
+                    base,
+                    human["access_token"],
+                    source,
+                    ATTACHMENT_OUTBOUND_FILENAME,
+                    ATTACHMENT_CONTENT_TYPE,
+                )
+                await call(
+                    session,
+                    base,
+                    "PUT",
+                    f"/_matrix/client/v3/rooms/{quoted_room}/send/m.room.message/attachment-outbound",
+                    token=human["access_token"],
+                    body={
+                        "msgtype": "m.file",
+                        "body": marker,
+                        "filename": ATTACHMENT_OUTBOUND_FILENAME,
+                        "url": mxc,
+                        "info": {
+                            "mimetype": ATTACHMENT_CONTENT_TYPE,
+                            "size": len(source),
+                        },
+                    },
+                )
+
+                def outbound_uploads():
+                    # Only accepted uploads: the fixture records the failed
+                    # 503 attempt beside the accepted list, never in it.
+                    source = fixture.uploads if name == "discord" else fixture.documents
+                    return [
+                        item
+                        for item in source
+                        if item.filename == ATTACHMENT_OUTBOUND_FILENAME
+                    ]
+
+                async def outbound_seen():
+                    delivered = outbound_uploads()
+                    if not delivered:
+                        return None
+                    caption = (
+                        delivered[0].content
+                        if name == "discord"
+                        else delivered[0].caption
+                    )
+                    assert marker in caption
+                    return delivered[0]
+
+                upload = await wait_until(outbound_seen)
+                assert hashlib.sha256(upload.data).hexdigest() == digest
+
+                # Exactly-once over the whole media session, rechecked after
+                # every leg settled: a duplicate that lands after its leg's
+                # observation must fail the case, not slip past the poll.
+                # The admitted leg's fetch count is the adapter arm's own
+                # behavior; the verdict records it so drift stays visible.
+                timeline = await media_timeline()
+                admitted = [
+                    event
+                    for event in timeline
+                    if event["content"].get("filename") == ATTACHMENT_FILENAME
+                ]
+                assert len(admitted) == 1
+                assert admitted[0]["event_id"] == event["event_id"]
+                assert all(
+                    event["content"].get("filename") != ATTACHMENT_OVERSIZE_FILENAME
+                    for event in timeline
+                )
+                assert len(outbound_uploads()) == 1
+            finally:
+                await stop_recorded(runtime, "media")
+
+            return {
+                "source_sha256": digest,
+                "matrix_event_id": event["event_id"],
+                "content_ref": f"sha256:{digest}",
+                "oversize_reason": refused["unavailable_reason"],
+                "source_fetches": len(fetches) - fetches_before,
+            }
+
+        media_facts = {}
+        if getattr(fixture, "ingress_file", None) is not None:
+            media_facts = await qualify_media()
+
         # Relay fidelity at the adapter's ceiling: the adapter relays each
         # body with an attribution prefix and truncates prefix+body to its
         # configured byte ceiling (the rig sets it via max_text_bytes); the
@@ -427,12 +685,22 @@ async def qualify(session, base, secret, evidence, name, fixture):
     if getattr(fixture, "reconnect", None) is not None:
         checks.append("bounded_reconnect")
     checks.append("support_bundle_redaction")
+    if media_facts:
+        checks.extend(
+            [
+                "attachment_ingress_bytes",
+                "attachment_oversize_refusal",
+                "attachment_outbound_bytes",
+            ]
+        )
     result = {
         "verdict": "pass",
         "checks": checks,
     }
     if ceiling:
         result["relay_ceiling"] = ceiling
+    if media_facts:
+        result["attachment_media"] = media_facts
     if facts:
         result.update(facts)
     return result
@@ -486,6 +754,7 @@ def main():
     parser.add_argument("--irc-port", type=int)
     parser.add_argument("--irc-oper", default="admin")
     parser.add_argument("--irc-oper-password")
+    parser.add_argument("--irc-sasl-password")
     parser.add_argument("--image-id-irc", dest="image_id_irc")
     args = parser.parse_args()
     wheels = {
@@ -501,9 +770,16 @@ def main():
             parser.error("the IRC case requires an --irc-port inside its range")
         if not args.irc_oper_password:
             parser.error("the IRC case requires the --irc-oper-password")
+        if not args.irc_sasl_password:
+            parser.error(
+                "the IRC case requires the --irc-sasl-password the campaign"
+                " script mints before bring-up for the exit-path credential"
+                " scan"
+            )
         if not args.image_id_irc:
             parser.error("the IRC case requires the --image-id-irc digest")
         irc_settings = {
+            "bridge_password": args.irc_sasl_password,
             "host": args.irc_host,
             "port": args.irc_port,
             "oper_name": args.irc_oper,
@@ -530,6 +806,7 @@ def main():
                 "qualify.sh",
                 "qualify.py",
                 "wire_boundaries.py",
+                "media_contract.py",
                 "telegram_contract.py",
                 "irc_support.py",
             )
