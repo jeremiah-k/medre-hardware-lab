@@ -120,7 +120,7 @@ for event in events:
         problems.append(f"outbound native refs exist: {outbound!r} (radio/lxmf declare edits unsupported: designed SKIP)")
 print(json.dumps({"problems": problems, "events": events}))
 ' "${NEW_BODY}")"
-printf '%s' "${verdict}" | grep -q '"problems": \[\]' ||
+grep -q '"problems": \[\]' <<<"${verdict}" ||
 	SC_FAIL "canonical edit-state contract violated (r26: kind/relation matching, payload from m.new_content, capability skip)" \
 		"${verdict}"
 SC_PASS "canonical message.edited with m.new_content body + edit relation; no outbound radio/lxmf refs (designed capability skip)" \

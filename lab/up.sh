@@ -1129,7 +1129,7 @@ if ((WITH_NORMAL)); then
 	echo "  /data/reticulum/config seeded (loopback UDPInterface 4242<->4243)"
 	BOOTSTRAP_OUT="$("${COMPOSE[@]}" run --rm --no-deps medre-normal \
 		python /opt/lab-tools/lxmf_peer_bootstrap.py /data-lxmf/peer.identity)"
-	echo "${BOOTSTRAP_OUT}" | grep -q "LXMF_PEER_BOOTSTRAP_RESULT=" ||
+	grep -q "LXMF_PEER_BOOTSTRAP_RESULT=" <<<"${BOOTSTRAP_OUT}" ||
 		die "lxmf peer bootstrap failed: ${BOOTSTRAP_OUT}"
 	LXMF_PEER_HASH="$(echo "${BOOTSTRAP_OUT}" | sed -n 's/.*LXMF_PEER_BOOTSTRAP_RESULT=//p' | python3 -c 'import json,sys;print(json.load(sys.stdin)["destination_hash"])')"
 	if [[ ${#LXMF_PEER_HASH} -ne 32 ]]; then

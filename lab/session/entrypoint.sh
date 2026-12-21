@@ -23,7 +23,7 @@ if [[ ! -e /data/sogs.db ]]; then
 	python3 -msogs --initialize
 fi
 
-if ! python3 -msogs -L 2>/dev/null | grep -q '^interop$'; then
+if ! rooms="$(python3 -msogs -L 2>/dev/null)" || ! grep -qx interop <<<"${rooms}"; then
 	python3 -msogs --add-room interop --name 'MEDRE Lab Interop' \
 		--description 'Hardware lab Session Communities qualification room'
 fi

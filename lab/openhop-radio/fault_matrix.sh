@@ -140,8 +140,9 @@ fail() {
 }
 
 log "Phase 0: preconditions"
-docker inspect -f '{{.State.Running}}' "${REPEATER_A}" 2>/dev/null | grep -qx true ||
+if ! container_state="$(docker inspect -f '{{.State.Running}}' "${REPEATER_A}" 2>/dev/null)" || [[ $container_state != true ]]; then
 	fail "${REPEATER_A} is not running (bring the bridge profile up first)"
+fi
 
 # The fault proxy splices MEDRE to companion A.  MEDRE's own config points
 # at the companion directly, so the splice is applied by pointing a

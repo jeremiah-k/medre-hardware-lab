@@ -125,7 +125,7 @@ for event in events:
         problems.append(f"outbound lxmf0 refs exist: {lxmf_out!r} (lxmf declares reactions unsupported: designed SKIP)")
 print(json.dumps({"problems": problems, "events": events}))
 ' "${AUTHORED_BODY}" "🦄")"
-printf '%s' "${verdict}" | grep -q '"problems": \[\]' ||
+grep -q '"problems": \[\]' <<<"${verdict}" ||
 	SC_FAIL "canonical authored-reaction contract violated (r26: body preserved once, reaction context not duplicated)" \
 		"${verdict}"
 SC_PASS "canonical message.reacted: authored body stored exactly once + exactly one reaction relation with the exact key" \
@@ -156,12 +156,12 @@ if n > 227:
     problems.append(f"{n} UTF-8 bytes exceeds the radio limit 227")
 print(json.dumps({"problems": problems, "text": text, "view": view}))
 ' "🦄" "${AUTHORED_BODY}")"
-printf '%s' "${wire_verdict}" | grep -q '"problems": \[\]' ||
+grep -q '"problems": \[\]' <<<"${wire_verdict}" ||
 	SC_FAIL "MeshC wire contract violated (described reaction shape)" "${wire_verdict}"
 wire_text="$(jq_get "${wire_verdict}" text | tr -d '"')"
-if printf '%s' "${wire_text}" | grep -q "${SEED_MARKER}"; then
+if grep -q "${SEED_MARKER}" <<<"${wire_text}"; then
 	PREVIEW_SHAPE="quoted seed text (ceiling-governed reply-quote grant fired, core #504)"
-elif printf '%s' "${wire_text}" | grep -q "an earlier message"; then
+elif grep -q "an earlier message" <<<"${wire_text}"; then
 	PREVIEW_SHAPE="honest degradation (no grant borrow; core #504 fallback wording)"
 else
 	PREVIEW_SHAPE="UNEXPECTED preview shape"

@@ -109,7 +109,7 @@ print(json.dumps({'hits': hits[:5], 'count': len(hits), 'seen_total': data.get('
 assert_clean_absence() {
 	local verdict="$1" label="$2"
 	shift 2
-	printf '%s' "${verdict}" | grep -q '"poisoned": false' ||
+	grep -q '"poisoned": false' <<<"${verdict}" ||
 		SC_FAIL "${label}: collector window POISONED (transport dropped queued packets mid-window) - its zero is not evidence" \
 			"verdict: ${verdict}" "$@" $'\n'"rerun the scenario on a quiet rig (one client per peer node while scenarios run)"
 }
@@ -189,7 +189,7 @@ SC_PASS "forged packet id never adopted as a medre native ref" "db=${MEDRE_NORMA
 # mmrelay claim-free handling of the forged event's VISIBLE text (documented
 # contract): if a map row exists it carries local meshnet + own packet id.
 capture rows_a lib_py maps.py rows-for-event "${MAP_DB_A}" "${FORGED_EVENT_ID}"
-if printf '%s' "${rows_a}" | grep -q '"meshtastic_id"'; then
+if grep -q '"meshtastic_id"' <<<"${rows_a}"; then
 	meshnet_a="$(printf '%s' "${rows_a}" | tools_exec python3 -c '
 import json, sys
 rows = json.load(sys.stdin)["rows"]
@@ -218,9 +218,9 @@ fi
 # relation rows - none may carry a forged claim, and the real sender must
 # be preserved).
 capture out medre_state_py events-for-native "${MEDRE_NORMAL_DB}" "${FORGED_EVENT_ID}"
-if printf '%s' "${out}" | grep -q '"event_id"'; then
+if grep -q '"event_id"' <<<"${out}"; then
 	verdict="$(printf '%s' "${out}" | medre_lib_py normal_checks.py medre-claim-verdict - "${CLAIMS[@]}")"
-	printf '%s' "${verdict}" | grep -q '"ok": true' ||
+	grep -q '"ok": true' <<<"${verdict}" ||
 		SC_FAIL "medre-normal adopted forged claims into authoritative canonical state" \
 			"verdict: ${verdict}" $'\n'"state output: ${out}"
 	SC_PASS "medre stored only unverified observations of the forged claims; authoritative state adopts nothing" \
@@ -236,7 +236,7 @@ wait_collector "${COLLECT_C}" "${CLAIM_WINDOW}"
 for mesh in A B C; do
 	eval "collect_file=\${COLLECT_${mesh}}"
 	verdict="$(radio_hits "${collect_file}" "${CLAIMS[@]}")"
-	printf '%s' "${verdict}" | grep -q '"count": 0' ||
+	grep -q '"count": 0' <<<"${verdict}" ||
 		SC_FAIL "forged claims appeared on Mesh${mesh} radio" \
 			"verdict: ${verdict}" $'\n'"collector: $(collector_result "${collect_file}")"
 	assert_clean_absence "${verdict}" "Mesh${mesh} claim window" \
@@ -271,7 +271,7 @@ wait_collector "${COLLECT_C}" "${OTHER_WINDOW}"
 for mesh in A B C; do
 	eval "collect_file=\${COLLECT_${mesh}}"
 	verdict="$(radio_hits "${collect_file}" "${OTHER_MARKER}")"
-	printf '%s' "${verdict}" | grep -q '"count": 0' ||
+	grep -q '"count": 0' <<<"${verdict}" ||
 		SC_FAIL "unmapped-room text leaked to Mesh${mesh} radio" \
 			"verdict: ${verdict}" $'\n'"collector: $(collector_result "${collect_file}")"
 	assert_clean_absence "${verdict}" "Mesh${mesh} unmapped-room window" \
@@ -374,7 +374,7 @@ SC_PASS "radio DM never surfaced in the mapped bridge room" \
 # canonical event for the DM packet id; a stored event would be a divergence
 # from the pin's documented classification contract.
 capture dm_state medre_state_py events-for-native "${MEDRE_NORMAL_DB}" "${DM_PACKET_ID}"
-if printf '%s' "${dm_state}" | grep -q '"event_id"'; then
+if grep -q '"event_id"' <<<"${dm_state}"; then
 	SC_LOG "NOTE: medre state holds a canonical event for the DM packet id ${DM_PACKET_ID} (divergence from the classifier's direct-message ignore contract; room surface stays clean): ${dm_state}"
 else
 	SC_LOG "NOTE: medre state holds no canonical event for the DM packet id (classifier direct-message ignore contract holds end to end)"

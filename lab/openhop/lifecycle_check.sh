@@ -87,8 +87,10 @@ fail() {
 
 require_container() {
 	local name=$1
-	docker inspect -f '{{.State.Running}}' "${name}" 2>/dev/null |
-		grep -qx true || fail "${name} is not running"
+	local container_state
+	if ! container_state="$(docker inspect -f '{{.State.Running}}' "${name}" 2>/dev/null)" || [[ $container_state != true ]]; then
+		fail "${name} is not running"
+	fi
 }
 
 wait_healthy() {
@@ -300,8 +302,9 @@ stop_at="$(docker inspect -f '{{.State.StartedAt}}' "${MEDRE_CONTAINER}")" ||
 stop_rc=0
 "${COMPOSE[@]}" stop -t 30 "${MEDRE_SERVICE}" >/dev/null || stop_rc=$?
 ((stop_rc == 0)) || fail "MEDRE did not stop cleanly (compose exit ${stop_rc})"
-docker inspect -f '{{.State.Running}} {{.State.ExitCode}}' "${MEDRE_CONTAINER}" 2>/dev/null |
-	grep -qx 'false 0' || fail "MEDRE container did not exit with status 0"
+if ! exit_state="$(docker inspect -f '{{.State.Running}} {{.State.ExitCode}}' "${MEDRE_CONTAINER}" 2>/dev/null)" || [[ $exit_state != 'false 0' ]]; then
+	fail "MEDRE container did not exit with status 0"
+fi
 docker logs --since "${stop_at}" "${MEDRE_CONTAINER}" >"${EVIDENCE_DIR}/medre-openhop-stopped.log" 2>&1 ||
 	fail "cannot read the stopped MEDRE process logs"
 grep -q "MEDRE stopped" "${EVIDENCE_DIR}/medre-openhop-stopped.log" ||

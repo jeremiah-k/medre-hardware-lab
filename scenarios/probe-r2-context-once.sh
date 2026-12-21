@@ -126,7 +126,7 @@ for event in events:
         problems.append("reply FALLBACK quote survived ingest: %r (presentation artifacts must be stripped, not re-embedded)" % (body,))
 print(json.dumps({"problems": problems, "events": events}))
 ' "${REPLY_BODY}")"
-printf '%s' "${verdict}" | grep -q '"problems": \[\]' ||
+grep -q '"problems": \[\]' <<<"${verdict}" ||
 	SC_FAIL "re-ingestion canonical contract violated (reply context not exactly once / fallback survived)" "${verdict}"
 SC_PASS "re-ingestion: canonical message.created + ONE reply relation; stored body = authored text once; reply fallback quote stripped" \
 	"relay_event=${RELAY_REPLY_EVENT}"
@@ -161,7 +161,7 @@ if n > 227:
     problems.append("%d UTF-8 bytes exceeds the radio limit 227" % (n,))
 print(json.dumps({"problems": problems, "text": text, "reply_id": reply_id}))
 ' "${REPLY_BODY}")"
-printf '%s' "${wire_verdict}" | grep -q '"problems": \[\]' ||
+grep -q '"problems": \[\]' <<<"${wire_verdict}" ||
 	SC_FAIL "MeshC wire: readable reply context not EXACTLY ONCE after bridge re-ingestion" "${wire_verdict}"
 wire_text="$(jq_get "${wire_verdict}" text | tr -d '"')"
 wire_reply_id="$(jq_get "${wire_verdict}" reply_id | tr -d '"')"

@@ -109,8 +109,9 @@ fail() {
 }
 
 log "Phase 0: preconditions"
-docker inspect -f '{{.State.Running}}' "${MEDRE_CONTAINER}" 2>/dev/null |
-	grep -qx true || fail "${MEDRE_CONTAINER} is not running"
+if ! container_state="$(docker inspect -f '{{.State.Running}}' "${MEDRE_CONTAINER}" 2>/dev/null)" || [[ $container_state != true ]]; then
+	fail "${MEDRE_CONTAINER} is not running"
+fi
 echo "  ${MEDRE_CONTAINER}: running"
 
 # The expected openHop wire prefix on the direction-2 arrival is repeater

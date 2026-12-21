@@ -140,7 +140,7 @@ SC_PASS "forged packet id never adopted as a medre native ref" "db=${MEDRE_DB_A}
 # mmrelay claim-free handling of the forged event's VISIBLE text (documented
 # contract): if a map row exists it carries local meshnet + own packet id.
 capture rows_a lib_py maps.py rows-for-event "${MAP_DB_A}" "${FORGED_EVENT_ID}"
-if jq_get "${rows_a}" rows | grep -q '"meshtastic_id"'; then
+if map_rows="$(jq_get "${rows_a}" rows)" && grep -q '"meshtastic_id"' <<<"${map_rows}"; then
 	meshnet_a="$(printf '%s' "${rows_a}" | tools_exec python3 -c '
 import json, sys
 rows = json.load(sys.stdin)["rows"]
@@ -170,7 +170,7 @@ fi
 # identity (adapter/native_message_id/direction), and relation rows: none of
 # them may carry a forged claim, and the real sender must be preserved.
 capture out medre_state_py events-for-native "${MEDRE_DB_A}" "${FORGED_EVENT_ID}"
-if printf '%s' "${out}" | grep -q '"event_id"'; then
+if grep -q '"event_id"' <<<"${out}"; then
 	verdict="$(printf '%s' "${out}" | tools_exec python3 -c '
 import json, sys
 data = json.load(sys.stdin)
@@ -203,7 +203,7 @@ for event in data.get("events", []):
         )
 print(json.dumps({"problems": problems, "count": len(data.get("events", []))}))
 ')"
-	printf '%s' "${verdict}" | grep -q '"problems": \[\]' ||
+	grep -q '"problems": \[\]' <<<"${verdict}" ||
 		SC_FAIL "medre adopted forged claims into authoritative canonical state" \
 			"verdict: ${verdict}"
 	SC_PASS "medre stored only unverified observations of the forged claims; authoritative state adopts nothing" \
@@ -217,9 +217,9 @@ wait_collector "${COLLECT_A}" "${CLAIM_WINDOW}"
 wait_collector "${COLLECT_B}" "${CLAIM_WINDOW}"
 verdict_a="$(radio_hits "${COLLECT_A}" "${CLAIMS[@]}")"
 verdict_b="$(radio_hits "${COLLECT_B}" "${CLAIMS[@]}")"
-printf '%s' "${verdict_a}" | grep -q '"count": 0' ||
+grep -q '"count": 0' <<<"${verdict_a}" ||
 	SC_FAIL "forged claims appeared on Alpha radio" "verdict: ${verdict_a}" $'\n'"collector: $(collector_result "${COLLECT_A}")"
-printf '%s' "${verdict_b}" | grep -q '"count": 0' ||
+grep -q '"count": 0' <<<"${verdict_b}" ||
 	SC_FAIL "forged claims appeared on Beta radio" "verdict: ${verdict_b}" $'\n'"collector: $(collector_result "${COLLECT_B}")"
 SC_PASS "no forged claims on either mesh's radio across the claim window" \
 	"alpha=${verdict_a}" $'\n'"beta=${verdict_b}"
@@ -248,9 +248,9 @@ wait_collector "${COLLECT_A}" "${OTHER_WINDOW}"
 wait_collector "${COLLECT_B}" "${OTHER_WINDOW}"
 verdict_a="$(radio_hits "${COLLECT_A}" "${OTHER_MARKER}")"
 verdict_b="$(radio_hits "${COLLECT_B}" "${OTHER_MARKER}")"
-printf '%s' "${verdict_a}" | grep -q '"count": 0' ||
+grep -q '"count": 0' <<<"${verdict_a}" ||
 	SC_FAIL "unmapped-room text leaked to Alpha radio" "verdict: ${verdict_a}" $'\n'"collector: $(collector_result "${COLLECT_A}")"
-printf '%s' "${verdict_b}" | grep -q '"count": 0' ||
+grep -q '"count": 0' <<<"${verdict_b}" ||
 	SC_FAIL "unmapped-room text leaked to Beta radio" "verdict: ${verdict_b}" $'\n'"collector: $(collector_result "${COLLECT_B}")"
 SC_PASS "unmapped-room negative: radio silence on both meshes" \
 	"alpha=${verdict_a}" $'\n'"beta=${verdict_b}"

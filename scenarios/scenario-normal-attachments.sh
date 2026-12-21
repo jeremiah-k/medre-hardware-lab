@@ -221,8 +221,8 @@ if [[ -z ${SEED_TELEMETRY_TIME} || ${SEED_TELEMETRY_TIME} == "null" ]]; then
 fi
 capture out lib_py maps.py plugin-data "${MAP_DB_A}" telemetry --wait 60 \
 	--contains "\"time\": ${SEED_TELEMETRY_TIME}"
-if ((SC_STATUS != 0)) || ! printf '%s' "${out}" | grep -q "\"time\": ${SEED_TELEMETRY_TIME}" ||
-	! printf '%s' "${out}" | grep -q "\"batteryLevel\": ${SEED_BATTERY}"; then
+if ((SC_STATUS != 0)) || ! grep -q "\"time\": ${SEED_TELEMETRY_TIME}" <<<"${out}" ||
+	! grep -q "\"batteryLevel\": ${SEED_BATTERY}" <<<"${out}"; then
 	SC_FAIL "relay-a telemetry plugin did not record the seed within 60s (graph would have no real rows)" \
 		"plugin_data verdict: ${out}"
 fi

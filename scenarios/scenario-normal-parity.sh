@@ -158,7 +158,7 @@ run_variant() {
 				continue
 			fi
 			capture rows lib_py maps.py rows-for-event "${map_db}" "${owner_event_id}" --wait "${RADIO_WAIT_SECONDS}"
-			if printf '%s' "${rows}" | grep -q '"meshtastic_id"'; then
+			if grep -q '"meshtastic_id"' <<<"${rows}"; then
 				row_ids="$(printf '%s' "${rows}" | tools_exec python3 -c '
 import json, sys
 rows = json.load(sys.stdin)["rows"]
@@ -170,7 +170,7 @@ print(",".join(sorted({str(r.get("meshtastic_meshnet")) for r in rows})))')"
 				[[ ${row_ids} =~ ^[0-9]+(,[0-9]+)*$ ]] ||
 					SC_FAIL "[${variant}/${mesh}] relay-${far_name} re-bridge row packet id is not numeric" \
 						"meshtastic_id=${row_ids} rows=${rows}"
-				printf '%s' "${rows}" | grep -q "${marker}" ||
+				grep -q "${marker}" <<<"${rows}" ||
 					SC_FAIL "[${variant}/${mesh}] relay-${far_name} re-bridge row lost the authored text" "${rows}"
 				SC_PASS "[${variant}/${mesh}] relay-${far_name} re-bridged the ${mesh} origin (own numeric packet id)" \
 					"db=${map_db} row_packet_ids=${row_ids} row_meshnet=${row_mesh} (meshnet label reported, not asserted)"
@@ -273,7 +273,7 @@ for pid, group in sorted(groups.items()):
     else:
         soft.append(f"packet {pid}: {len(group)} events from {sorted(senders)} (cross-bridge same-packet)")
 print(json.dumps({"same_packet_groups": same_packet, "problems": hard, "notes": soft}))')"
-	printf '%s' "${dup_verdict}" | grep -q '"problems": \[\]' ||
+	grep -q '"problems": \[\]' <<<"${dup_verdict}" ||
 		SC_FAIL "[${variant}] same-packet metadata disagreement across canonical events" \
 			"verdict: ${dup_verdict}" $'\n'"scan: ${out}"
 	# Sender-agreement on every same-packet pair (bounded: fetches happen
@@ -292,7 +292,7 @@ for group in json.load(sys.stdin).get("same_packet_groups", []):
 		capture ev_a_json lib_py mx_events.py fetch "${room_id}" "${ev_a}" --timeout 30
 		capture ev_b_json lib_py mx_events.py fetch "${room_id}" "${ev_b}" --timeout 30
 		agree="$(medre_lib_py normal_checks.py parity-agree "${ev_a_json}" "${ev_b_json}")"
-		printf '%s' "${agree}" | grep -q '"ok": true' ||
+		grep -q '"ok": true' <<<"${agree}" ||
 			SC_FAIL "[${variant}] same-packet sender-agreement violated (events claim one packet but disagree on attribution)" \
 				"verdict: ${agree}" $'\n'"events=${ev_a}/${ev_b}" $'\n'"scan: ${out}"
 	done

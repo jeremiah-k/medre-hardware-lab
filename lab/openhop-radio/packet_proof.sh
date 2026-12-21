@@ -64,9 +64,10 @@ fail() {
 
 require_running() {
 	local container=$1
-	docker inspect -f '{{.State.Running}}' "${container}" 2>/dev/null |
-		grep -qx true ||
+	local container_state
+	if ! container_state="$(docker inspect -f '{{.State.Running}}' "${container}" 2>/dev/null)" || [[ $container_state != true ]]; then
 		fail "${container} is not running (bring the profile up first)"
+	fi
 }
 
 log "Phase 0: preconditions"
@@ -84,7 +85,7 @@ require_running "${REPEATER_B}"
 # (lab/up.sh --openhop-radio), where no MEDRE exists yet, so the refusal
 # never fires on the documented path.
 for holder in medre-lab-medre-openhop-bridge medre-lab-medre-openhop-fault; do
-	if docker inspect -f '{{.State.Running}}' "${holder}" 2>/dev/null | grep -qx true; then
+	if holder_running="$(docker inspect -f '{{.State.Running}}' "${holder}" 2>/dev/null)" && [[ $holder_running == true ]]; then
 		fail "companion A's single client slot is held by the running container ${holder}: the openHop companion accepts ONE client at a time and evicts the previous one (one client per companion), so this proof's subscriber would evict MEDRE and MEDRE's reconnect would evict it right back. Stop ${holder} first, or run this proof on its own rig (lab/up.sh --openhop-radio)."
 	fi
 done

@@ -134,7 +134,7 @@ for event in events:
             outbound.append(ref.get("native_message_id"))
 print(json.dumps({"events": len(events), "outbound_radio_refs": outbound}))
 ')"
-printf '%s' "${medre_state_verdict}" | grep -q '"outbound_radio_refs": \[\]' ||
+grep -q '"outbound_radio_refs": \[\]' <<<"${medre_state_verdict}" ||
 	SC_FAIL "medre re-delivered @relay-a's Matrix copy to radio (outbound radio ref exists)" \
 		"verdict: ${medre_state_verdict}" $'\n'"relay_event=${RELAY_EVENT_ID} db=${MEDRE_DB_A}"
 SC_PASS "medre state holds no outbound radio ref for the @relay-a copy (no re-delivery)" \
@@ -220,10 +220,10 @@ foreign = [p for p in packets if marker in (p.get('text') or '')]
 drops = data.get('transport_drops') or []
 print(json.dumps({'marker_packets': foreign, 'count': len(foreign), 'seen_total': data.get('seen_total'), 'poisoned': bool(drops), 'transport_drops': drops}))
 " "${MARKER}" "${PEER_NODE_NUM}")"
-printf '%s' "${alpha_verdict}" | grep -q '"count": 0' ||
+grep -q '"count": 0' <<<"${alpha_verdict}" ||
 	SC_FAIL "Alpha radio re-bridged the text: a room copy was sent back to the mesh" \
 		"verdict: ${alpha_verdict}" $'\n'"collector: ${alpha_result}" $'\n'"injected_packet=${PACKET_ID} (its own transmission predates the collector arming; any capture here is an echo)"
-printf '%s' "${alpha_verdict}" | grep -q '"poisoned": false' ||
+grep -q '"poisoned": false' <<<"${alpha_verdict}" ||
 	SC_FAIL "Alpha zero-capture window POISONED (the collector's transport dropped queued packets mid-window): the clean zero is not inertness evidence" \
 		"verdict: ${alpha_verdict}" $'\n'"a dropped-queued-packet window cannot distinguish radio silence from packet loss; rerun on a quiet rig"
 SC_PASS "exactly one Alpha radio transmission per injected text (the injection itself; collector window clean, not poisoned)" \

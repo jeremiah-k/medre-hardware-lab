@@ -186,7 +186,7 @@ if key not in text:
     problems.append(f'exact key {key!r} missing from the transmitted body')
 print(json.dumps({'problems': problems, 'sniffed': text, 'medre_body': stripped}))
 " "${react_body}" "${key}" "${MEDRE_TRUNCATE_BYTES}")"
-	printf '%s' "${sniff_verdict}" | grep -q '"problems": \[\]' ||
+	grep -q '"problems": \[\]' <<<"${sniff_verdict}" ||
 		SC_FAIL "[${variant}] far-mesh peer reaction re-bridge violates the r15 contract" \
 			"verdict: ${sniff_verdict}" $'\n'"match: ${match_line}" $'\n'"medre reacted event: ${react_json}"
 
