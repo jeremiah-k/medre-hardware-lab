@@ -503,7 +503,7 @@ def _redact_lab_line(data, encoding):
 
 
 @asynccontextmanager
-async def irc_boundary(*, host, port, oper_name, oper_password):
+async def irc_boundary(*, host, port, oper_name, oper_password, bridge_password=None):
     """The IRC side of the qualification: real ergo server, real pydle.
 
     Unlike the Telegram and Discord fixtures, nothing is faked here: the
@@ -770,7 +770,10 @@ async def irc_boundary(*, host, port, oper_name, oper_password):
         await client.connect(host, port, tls=True, tls_verify=True)
         return client
 
-    bridge_password = f"bridge-{b64encode(os.urandom(18)).decode()}"
+    # The campaign script mints this before bring-up so the exit-path
+    # credential scan holds the exact wire secret; the mint here is the
+    # fallback for direct fixture use.
+    bridge_password = bridge_password or f"bridge-{b64encode(os.urandom(18)).decode()}"
     human_password = f"human-{b64encode(os.urandom(18)).decode()}"
     bridge_quit = asyncio.Event()
     bridge_joined = asyncio.Event()

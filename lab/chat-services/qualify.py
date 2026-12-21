@@ -272,15 +272,6 @@ async def qualify(session, base, secret, evidence, name, fixture):
     state.mkdir()
     config_path = state / "bridge.yaml"
     config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
-    if name == "irc":
-        # The external credential scan after the run needs the disposable
-        # value; the file lives in the 0700 campaign directory like the
-        # Synapse registration secret does, and the scan skips it.
-        scan_input = evidence / ".irc-scan-secret"
-        scan_input.write_text(
-            f"{name}\n{fixture.nickname}\n{fixture.token}\n", encoding="utf-8"
-        )
-        scan_input.chmod(0o600)
     values = {
         "MEDRE_HOME": str(state),
         "XDG_CONFIG_HOME": str(state / "config"),
@@ -763,6 +754,7 @@ def main():
     parser.add_argument("--irc-port", type=int)
     parser.add_argument("--irc-oper", default="admin")
     parser.add_argument("--irc-oper-password")
+    parser.add_argument("--irc-sasl-password")
     parser.add_argument("--image-id-irc", dest="image_id_irc")
     args = parser.parse_args()
     wheels = {
@@ -778,9 +770,16 @@ def main():
             parser.error("the IRC case requires an --irc-port inside its range")
         if not args.irc_oper_password:
             parser.error("the IRC case requires the --irc-oper-password")
+        if not args.irc_sasl_password:
+            parser.error(
+                "the IRC case requires the --irc-sasl-password the campaign"
+                " script mints before bring-up for the exit-path credential"
+                " scan"
+            )
         if not args.image_id_irc:
             parser.error("the IRC case requires the --image-id-irc digest")
         irc_settings = {
+            "bridge_password": args.irc_sasl_password,
             "host": args.irc_host,
             "port": args.irc_port,
             "oper_name": args.irc_oper,

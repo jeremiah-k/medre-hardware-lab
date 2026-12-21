@@ -47,7 +47,7 @@ mkdir "$evidence/data"
 printf 'Evidence: %s\n' "$evidence"
 
 cleanup() {
-	local status=$? container_id
+	local status=$? container_id scan_username scan_secret
 	if [[ -s $evidence/container.cid ]]; then
 		container_id="$(cat "$evidence/container.cid")"
 		docker logs "$container_id" >"$evidence/synapse.log" 2>&1 || true
@@ -62,6 +62,23 @@ cleanup() {
 		container_id="$(cat "$evidence/ergo.cid")"
 		docker logs "$container_id" >"$evidence/ergo.log" 2>&1 || true
 		docker rm -f "$container_id" >/dev/null || status=1
+	fi
+	# The scan runs only after the container logs above are on disk, so
+	# every file the campaign wrote is inside the contract — on the
+	# failure paths too, since this is the EXIT path.
+	if [[ -s $evidence/.irc-scan-secret ]]; then
+		{
+			read -r _
+			read -r scan_username
+			read -r scan_secret
+		} <"$evidence/.irc-scan-secret"
+		"$python" "$root/lab/chat-services/irc_support.py" scan-credentials \
+			"$evidence" "$scan_username" "$scan_secret" \
+			"$evidence/credential-scan.json" ||
+			echo "the credential scan failed" >&2
+		if [[ -s $evidence/credential-scan.json ]]; then
+			cat "$evidence/credential-scan.json"
+		fi
 	fi
 	exit "$status"
 }
@@ -104,6 +121,20 @@ port="$(docker port "$container_id" 8008/tcp | awk -F: 'NR == 1 {print $2}')"
 # disposable accounts (the runner provisions them over that TLS port).
 irc_args=()
 if [[ -n ${selected[$irc_flag]-} ]]; then
+	# The bridge's SASL credential is minted here, before any container
+	# starts: the scan-input file lands first, so a bring-up failure
+	# still exits through the teardown scan with its needles on disk.
+	# The nickname comes from the fixture source so the scanned needle
+	# stays the credential the wire actually carries.
+	irc_nick="$("$python" -c "
+import sys
+sys.path.insert(0, '$root/lab/chat-services')
+from wire_boundaries import IRC_BRIDGE_NICKNAME
+print(IRC_BRIDGE_NICKNAME)
+")"
+	irc_sasl_password="$("$python" -c "import secrets; print('bridge-' + secrets.token_hex(16))")"
+	printf 'irc\n%s\n%s\n' "$irc_nick" "$irc_sasl_password" >"$evidence/.irc-scan-secret"
+	chmod 0600 "$evidence/.irc-scan-secret"
 	ergo_id="$(docker image inspect --format '{{.Id}}' "$ergo_image")"
 	mkdir -p "$evidence/ergo" "$evidence/certs"
 	chmod 700 "$evidence/ergo" "$evidence/certs"
@@ -170,6 +201,7 @@ if [[ -n ${selected[$irc_flag]-} ]]; then
 		--irc-port "$irc_port"
 		--irc-oper "$irc_oper"
 		--irc-oper-password "$irc_oper_password"
+		--irc-sasl-password "$irc_sasl_password"
 		--image-id-irc "$ergo_id"
 	)
 fi
@@ -184,21 +216,6 @@ printf '%s\n' "$secret" | timeout "$qualify_timeout" "$python" "$root/lab/chat-s
 runner_status="${PIPESTATUS[1]}"
 set -e
 
-# The irc case leaves the disposable SASL credential in the private campaign
-# directory for a post-run scan of EVERY file the campaign wrote, in all
-# four forms the wire could carry it. The scan skips the input file itself,
-# runs even after a failed qualification, and the runner status is preserved.
-if [[ -s $evidence/.irc-scan-secret ]]; then
-	{
-		read -r _
-		read -r scan_username
-		read -r scan_secret
-	} <"$evidence/.irc-scan-secret"
-	"$python" "$root/lab/chat-services/irc_support.py" scan-credentials \
-		"$evidence" "$scan_username" "$scan_secret" \
-		"$evidence/credential-scan.json" || true
-	cat "$evidence/credential-scan.json"
-fi
 # Propagate the runner's status as the script's; the EXIT trap preserves it
 # for teardown. (A trailing explicit exit makes shellcheck flag the trap-only
 # cleanup function as unused.)
