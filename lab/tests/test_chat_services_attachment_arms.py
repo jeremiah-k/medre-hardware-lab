@@ -10,6 +10,7 @@ because the lab environment has no hikari, aiogram or pydle.
 """
 
 import ast
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -327,3 +328,160 @@ def test_telegram_fixture_ingress_file_queues_a_document_update(boundaries_sourc
     assert "file_fetches=file_fetches," in boundaries_source
     assert "documents=documents," in boundaries_source
     assert "ingress_file=ingress_file," in boundaries_source
+
+
+# ---------------------------------------------------------------------------
+# qualify.py: the runner's attachment qualification
+
+
+@pytest.fixture(scope="module")
+def qualify_source():
+    return (CHAT_SERVICES / "qualify.py").read_text(encoding="utf-8")
+
+
+def test_qualify_route_config_enables_attachments_and_message_file(
+    qualify_source,
+):
+    # The loader defaults the section off and the route policy filtered the
+    # media kind away; the qualification enables both explicitly.
+    assert (
+        '"attachments": {"enabled": True, "max_attachment_bytes": ATTACHMENT_CEILING}'
+        in qualify_source
+    )
+    assert "ATTACHMENT_CEILING = 65_536" in qualify_source
+    assert '"message.file"' in qualify_source
+
+
+def test_qualify_media_wire_helpers(qualify_source):
+    assert "def attachment_source_bytes():" in qualify_source
+    assert "def attachment_oversize_bytes():" in qualify_source
+    assert "def file_event_payloads(database):" in qualify_source
+    assert "async def download_media(session, base, token, mxc):" in qualify_source
+    assert "async def upload_media(" in qualify_source
+    # The upload rides the same POST endpoint the released Matrix adapter's
+    # SDK posts to, and the download rides the authenticated media endpoint
+    # the pinned Synapse serves (the legacy download routes answer 404).
+    assert '/_matrix/media/v3/upload"' in qualify_source
+    assert '"/_matrix/client/v1/media/download/' in qualify_source
+    assert "async with session.post(" in qualify_source
+
+
+def test_qualify_media_roundtrip_assertions(qualify_source):
+    assert "async def qualify_media():" in qualify_source
+    # Only the fixtures that model the provider media arm run the leg.
+    assert 'if getattr(fixture, "ingress_file", None) is not None:' in qualify_source
+    # The provider → Matrix media event is observed exactly once.
+    assert "if len(matching) == 1 else None" in qualify_source
+    # Byte identity: the Synapse upload and the admitted content ref both
+    # carry the source digest.
+    assert "assert hashlib.sha256(served).hexdigest() == digest" in qualify_source
+    assert 'assert descriptor["content_ref"] == f"sha256:{digest}"' in qualify_source
+    # The oversize declaration admits descriptor-only with the stable
+    # reason and never reaches the provider's media source.
+    assert 'assert refused["unavailable_reason"] == "oversized"' in qualify_source
+    assert 'assert "content_ref" not in refused' in qualify_source
+    assert "assert len(fetches) == fetches_before" in qualify_source
+
+
+def test_qualify_outbound_upload_byte_identity(qualify_source):
+    assert "async def outbound_seen():" in qualify_source
+    assert "assert hashlib.sha256(upload.data).hexdigest() == digest" in qualify_source
+    # The event carries the source filename beside its caption, so the
+    # provider's upload names the file exactly like the descriptor.
+    assert '"filename": ATTACHMENT_OUTBOUND_FILENAME,' in qualify_source
+
+
+def test_qualify_verdict_records_media_checks(qualify_source):
+    assert '"attachment_ingress_bytes"' in qualify_source
+    assert '"attachment_oversize_refusal"' in qualify_source
+    assert '"attachment_outbound_bytes"' in qualify_source
+    assert 'result["attachment_media"] = media_facts' in qualify_source
+
+
+def test_qualify_hashes_the_media_contract_runner_file(qualify_source):
+    assert '"media_contract.py"' in qualify_source
+
+
+def test_qualify_media_events_match_on_the_descriptor_filename(qualify_source):
+    # The room's media event carries the descriptor filename beside its
+    # attribution-prefixed caption body, so the observation keys on the
+    # filename, never on the composed body text.
+    assert 'event["content"].get("filename") == ATTACHMENT_FILENAME' in qualify_source
+    assert (
+        'event["content"].get("filename") != ATTACHMENT_OVERSIZE_FILENAME'
+        in qualify_source
+    )
+
+
+def test_qualify_descriptor_lookup_polls_until_admitted(qualify_source):
+    # The persisted descriptor may lag its admission warning by a beat, so
+    # the lookup returns None until the row lands and the wait can poll.
+    assert (
+        "Return the one persisted descriptor for *filename*, or None." in qualify_source
+    )
+    assert "assert descriptor is not None" in qualify_source
+    assert 'raise AssertionError(f"no admitted message.file event' not in qualify_source
+
+
+def test_discord_multipart_upload_decodes_the_real_wire_bytes():
+    # aiohttp yields hikari's charset-less JSON payload field as a
+    # bytearray on the real wire, and the file part as a FileField.
+    form = {
+        "payload_json": bytearray(
+            json.dumps(hikari_payload("hello.txt", "a caption")).encode()
+        ),
+        "files[0]": FilePart("hello.txt", b"hello", "text/plain"),
+    }
+    upload = contract.discord_multipart_upload(form)
+    assert upload.content == "a caption"
+    assert upload.filename == "hello.txt"
+    assert upload.data == b"hello"
+
+
+def test_upload_parts_read_the_spooled_temp_file_shape():
+    # aiohttp 3.14 hands each uploaded part's body over as a spooled
+    # temporary file; both upload arms read it to exact bytes.
+    import tempfile
+
+    spooled = tempfile.SpooledTemporaryFile()
+    spooled.write(b"hello")
+    spooled.seek(0)
+    form = {
+        "payload_json": bytearray(
+            json.dumps(hikari_payload("hello.txt", "a caption")).encode()
+        ),
+        "files[0]": SimpleNamespace(
+            filename="hello.txt", content_type="text/plain", file=spooled
+        ),
+    }
+    assert contract.discord_multipart_upload(form).data == b"hello"
+    spooled.seek(0)
+    document_form = {
+        "chat_id": "-1001234567890",
+        "document": SimpleNamespace(
+            filename="hello.txt", content_type="text/plain", file=spooled
+        ),
+    }
+    assert contract.telegram_send_document_upload(document_form).data == b"hello"
+
+
+def test_telegram_send_document_resolves_the_attach_reference():
+    # aiogram follows the Bot API multipart convention: the document field
+    # references the attached file part through attach://<name>, and the
+    # bytes ride a field named exactly that.
+    form = {
+        "chat_id": "-1001234567890",
+        "message_thread_id": "42",
+        "document": "attach://rB5u6CQY1MDSuw",
+        "rB5u6CQY1MDSuw": FilePart("hello.txt", b"hello", "text/plain"),
+    }
+    upload = contract.telegram_send_document_upload(form)
+    assert upload.chat_id == "-1001234567890"
+    assert upload.thread_id == "42"
+    assert upload.filename == "hello.txt"
+    assert upload.data == b"hello"
+
+
+def test_telegram_send_document_refuses_a_bare_reference():
+    with pytest.raises(ValueError):
+        contract.telegram_send_document_upload({"document": "not-attach://x"})

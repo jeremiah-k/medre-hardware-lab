@@ -20,10 +20,20 @@ TELEGRAM_DOCUMENT_FIELD = "document"
 
 
 def _part_bytes(part):
+    # aiohttp 3.14 hands each uploaded part's body over as a spooled
+    # temporary file; the raw in-memory shapes cover the offline stubs and
+    # older parsers.
     data = getattr(part, "file", None)
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        return bytes(data)
     if data is None:
         raise ValueError("the upload part carries no file payload")
-    return data if isinstance(data, bytes) else bytes(data)
+    read = getattr(data, "read", None)
+    if callable(read):
+        return bytes(read())
+    raise ValueError(
+        f"the upload part carries no readable payload: {type(data).__name__}"
+    )
 
 
 def discord_attachment_payload(*, attachment_id, filename, content_type, size, url):
@@ -71,7 +81,11 @@ def discord_multipart_upload(form):
     """
     if DISCORD_MULTIPART_FILE_FIELD not in form:
         raise ValueError("the multipart upload carries no files[0] part")
+    # aiohttp yields the charset-less JSON payload field as a bytearray on
+    # the real hikari wire; accept the decoded form too.
     raw = form.get("payload_json")
+    if isinstance(raw, (bytes, bytearray)):
+        raw = bytes(raw).decode("utf-8")
     if not isinstance(raw, str):
         raise ValueError("the multipart upload carries no payload_json field")
     try:
@@ -139,10 +153,21 @@ class TelegramDocumentUpload(NamedTuple):
 
 
 def telegram_send_document_upload(form):
-    """Decode one sendDocument form post into its exact wire facts."""
-    if TELEGRAM_DOCUMENT_FIELD not in form:
+    """Decode one sendDocument form post into its exact wire facts.
+
+    aiogram follows the Bot API's multipart convention: the media field
+    references the attached file part through ``attach://<name>`` and the
+    bytes ride a field named exactly *name*.
+    """
+    document = form.get(TELEGRAM_DOCUMENT_FIELD)
+    if isinstance(document, str):
+        if not document.startswith("attach://"):
+            raise ValueError("the sendDocument form carries no attach reference")
+        part = form.get(document.removeprefix("attach://"))
+    else:
+        part = document
+    if part is None or isinstance(part, str):
         raise ValueError("the sendDocument form carries no document part")
-    part = form[TELEGRAM_DOCUMENT_FIELD]
     return TelegramDocumentUpload(
         chat_id=form.get("chat_id"),
         thread_id=form.get("message_thread_id"),

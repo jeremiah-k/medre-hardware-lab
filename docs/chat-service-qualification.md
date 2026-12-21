@@ -30,7 +30,7 @@ install -d -m 700 "$CAMPAIGN"
 python3.12 -m venv "$CAMPAIGN/venv"
 PYTHON="$CAMPAIGN/venv/bin/python"
 
-"$PYTHON" -m pip install "medre==0.3.10" "medre-adapter-matrix==0.3.5" \
+"$PYTHON" -m pip install "medre==0.4.0" "medre-adapter-matrix==0.4.0" \
     ${DISCORD_WHEEL:+"$DISCORD_WHEEL"} \
     ${TELEGRAM_WHEEL:+"$TELEGRAM_WHEEL"} \
     ${IRC_WHEEL:+"$IRC_WHEEL"}
@@ -111,6 +111,39 @@ bare base64, NUL-prefixed base64, and the base64 SASL PLAIN payload) and
 writes the occurrence counts to `credential-scan.json`; the counts must
 be zero.
 
+## The attachment cases
+
+The Discord and Telegram cases additionally qualify the attachment route
+through the same fixture servers. The route config enables the generic
+attachment policy under a 64 KiB per-attachment ceiling and admits the
+`message.file` canonical kind through the route policy, so the campaign
+requires the 0.4.0 released pair: the policy section and the Matrix
+adapter's media upload operation predate it.
+
+Each selected provider proves one bounded transfer in each direction:
+
+- An inbound media message (a Discord gateway message create carrying
+  attachments, a Telegram document update) reaches the Matrix room as a
+  media event exactly once, and the Synapse upload the event references
+  carries the fixture's source bytes byte for byte. The admitted content
+  reference is the source digest.
+- A declaration past the configured ceiling admits descriptor-only: the
+  stored event carries the stable `oversized` reason with no content
+  reference, the provider's media source is never fetched, and no media
+  event reaches the room.
+- A Matrix media event routes to the provider through its real upload
+  arm — Discord's multipart message upload, Telegram's `sendDocument`
+  form — and the counterpart records the same bytes, with the relay
+  attribution composing the media caption.
+
+The Discord fixture serves each attachment's CDN body on a loopback route
+the gateway payload declares, and models Discord's multipart message
+upload (`payload_json` plus the `files[0]` part) beside its JSON text arm
+under the same one-retry-after-503 contract. The Telegram fixture answers
+`getFile` with the metadata and `file/bot<token>/<path>` download route
+the Bot API hands out, records the `sendDocument` form upload, and still
+refuses every unmodeled method.
+
 ## Read the result
 
 Each adapter exchanges one message in both directions with an independent
@@ -119,7 +152,10 @@ unlisted channel or topic, then restarts MEDRE against the same SQLite store
 and verifies deduplication and fresh delivery. The support bundle is scanned
 for the test credentials. Discord exercises one adapter-managed retry after
 an HTTP 503 with the same nonce. Telegram verifies offsets for the delivered and
-deliberately filtered updates and the exact destination topic.
+deliberately filtered updates and the exact destination topic. For Discord
+and Telegram the verdict additionally records the attachment checks: the
+media event observed once with byte identity in both directions, and the
+descriptor-only oversize refusal.
 
 The command prints a private directory under
 `.local/campaigns/chat-services/`. Require a zero exit code, a passing
