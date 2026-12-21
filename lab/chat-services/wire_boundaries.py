@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from aiohttp import web
+from telegram_contract import telegram_subscription
 
 
 @asynccontextmanager
@@ -28,7 +29,7 @@ async def serve(app):
 
 
 @asynccontextmanager
-async def telegram_boundary():
+async def telegram_boundary(adapter_version):
     from aiogram import Bot
     from aiogram.client.session.aiohttp import AiohttpSession
     from aiogram.client.telegram import TelegramAPIServer
@@ -97,7 +98,13 @@ async def telegram_boundary():
                 "pending_update_count": 0,
             }
         elif method == "getupdates":
-            assert json.loads(form["allowed_updates"]) == ["message"]
+            subscription = telegram_subscription(
+                form["allowed_updates"], adapter_version
+            )
+            assert subscription is not None, (
+                f"declared subscription {form['allowed_updates']!r} violates "
+                f"the {adapter_version} wire contract"
+            )
             if "offset" in form:
                 acknowledged.extend(
                     record["update_id"]

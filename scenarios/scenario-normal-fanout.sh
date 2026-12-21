@@ -124,7 +124,7 @@ run_variant() {
 	check_mesh() { # NAME COLLECTOR_RESULT
 		local name="$1" result="$2" analysis
 		analysis="$(printf '%s' "${result}" | medre_lib_py normal_checks.py fanout-packets - "${marker}" "${expected_channel}" "${MEDRE_TRUNCATE_BYTES}")"
-		printf '%s' "${analysis}" | grep -q '"ok": true' ||
+		grep -q '"ok": true' <<<"${analysis}" ||
 			SC_FAIL "[${variant}] ${name} fanout violates the exactly-once/loop-free contract" \
 				"verdict: ${analysis}" $'\n'"collector: ${result}"
 		SC_PASS "[${variant}] ${name}: exactly one air, nested-prefix-free, within the byte limit" \
@@ -138,7 +138,7 @@ run_variant() {
 	capture scan_json lib_py mx_events.py scan "${room_id}" \
 		--body-contains "${marker}" --since-ms "${since_ms}" --limit 500
 	scan_verdict="$(printf '%s' "${scan_json}" | medre_lib_py normal_checks.py room-scan - "${marker}")"
-	printf '%s' "${scan_verdict}" | grep -q '"ok": true' ||
+	grep -q '"ok": true' <<<"${scan_verdict}" ||
 		SC_FAIL "[${variant}] room scan found the loop signature (bot echo, doubled marker, or human_events != 1)" \
 			"verdict: ${scan_verdict}" $'\n'"scan: ${scan_json}"
 	SC_PASS "[${variant}] room scan clean: exactly one human origin (human_events==1 asserted), bot echoes (if any) nested-free" \
@@ -157,7 +157,7 @@ run_variant() {
 		while ((SECONDS < lxmf_deadline)); do
 			capture lxmf_json medre_state_py events-for-native "${MEDRE_NORMAL_DB}" "${ORIGIN_EVENT_ID}"
 			lxmf_verdict="$(printf '%s' "${lxmf_json}" | medre_lib_py normal_checks.py lxmf-ref - "${MEDRE_NORMAL_LXMF_ADAPTER}")"
-			if printf '%s' "${lxmf_verdict}" | grep -q '"found": true'; then
+			if grep -q '"found": true' <<<"${lxmf_verdict}"; then
 				lxmf_found=1
 				break
 			fi
@@ -173,7 +173,7 @@ run_variant() {
 		# not wire this room to the lxmf leg).
 		capture lxmf_json medre_state_py events-for-native "${MEDRE_NORMAL_DB}" "${ORIGIN_EVENT_ID}"
 		lxmf_verdict="$(printf '%s' "${lxmf_json}" | medre_lib_py normal_checks.py lxmf-ref - "${MEDRE_NORMAL_LXMF_ADAPTER}")"
-		if printf '%s' "${lxmf_verdict}" | grep -q '"found": true'; then
+		if grep -q '"found": true' <<<"${lxmf_verdict}"; then
 			SC_LOG "[${variant}] NOTE: lxmf0 ref present outside the route-contract room (superset of the configured scope): ${lxmf_verdict}"
 		else
 			SC_LOG "[${variant}] NOTE: no lxmf0 ref for this variant - expected per contract: the rig's lxmf-bridge route scopes fan-out to the ch0 room (lab/config/medre-normal.yaml routes.lxmf-bridge.source_room)"

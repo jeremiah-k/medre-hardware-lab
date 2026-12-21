@@ -226,7 +226,7 @@ if '${HUMAN_REPLY_B}' not in text:
     problems.append('human reply body missing from the radio text')
 print(json.dumps({'problems': problems, 'view': view}))
 ")"
-printf '%s' "${reply_check}" | grep -q '"problems": \[\]' ||
+grep -q '"problems": \[\]' <<<"${reply_check}" ||
 	SC_FAIL "(b) medre structured reply is wrong (target/body/limit)" \
 		"check: ${reply_check}" $'\n'"match: ${MATCH_LINE}"
 # Prefix-freeness (the r15 no-re-prefix pin, 2026-11-11 review): the
@@ -235,7 +235,7 @@ REPLY_TEXT_B="$(printf '%s' "${MATCH_LINE}" | tools_exec python3 -c '
 import json, sys
 print((json.load(sys.stdin).get("match") or {}).get("text") or "")')"
 REPLY_NESTED_B="$(medre_lib_py normal_checks.py nested-info "${REPLY_TEXT_B}")"
-printf '%s' "${REPLY_NESTED_B}" | grep -q '"nested": false' ||
+grep -q '"nested": false' <<<"${REPLY_NESTED_B}" ||
 	SC_FAIL "(b) the transmitted reply body gained a second prefix token (r15 no-re-prefix regression on the reply path)" \
 		"nested-info: ${REPLY_NESTED_B}" $'\n'"captured body: ${REPLY_TEXT_B}" $'\n'"match: ${MATCH_LINE}"
 SC_PASS "(b) medre resolved the human reply through its own map and targeted the original packet (prefix-free body)" \

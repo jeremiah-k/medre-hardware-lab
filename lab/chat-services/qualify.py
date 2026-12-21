@@ -438,7 +438,9 @@ async def qualify(session, base, secret, evidence, name, fixture):
     return result
 
 
-async def qualify_selection(base, secret, evidence, selection, results, irc_settings):
+async def qualify_selection(
+    base, secret, evidence, selection, results, irc_settings, packages
+):
     async with aiohttp.ClientSession(
         timeout=aiohttp.ClientTimeout(total=10)
     ) as session:
@@ -454,7 +456,14 @@ async def qualify_selection(base, secret, evidence, selection, results, irc_sett
         await wait_until(ready, budget=30)
         for name in selection:
             _, boundary = PROVIDERS[name]
-            settings = irc_settings if name == "irc" else {}
+            if name == "irc":
+                settings = irc_settings
+            elif name == "telegram":
+                settings = {
+                    "adapter_version": packages["medre-adapter-telegram"]["version"]
+                }
+            else:
+                settings = {}
             async with boundary(**settings) as fixture:
                 results[name] = {"verdict": "failed"}
                 results[name] = await qualify(
@@ -521,6 +530,7 @@ def main():
                 "qualify.sh",
                 "qualify.py",
                 "wire_boundaries.py",
+                "telegram_contract.py",
                 "irc_support.py",
             )
         },
@@ -547,6 +557,7 @@ def main():
                 wheels,
                 document["cases"],
                 irc_settings,
+                document["packages"],
             )
         )
         document["verdict"] = "pass"

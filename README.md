@@ -104,8 +104,9 @@ qualifying unreleased provider changes:
 uv sync --locked --extra dev --extra hardware
 # Include the published MeshCore adapter:
 uv sync --locked --extra dev --extra hardware --extra meshcore
-# Or use a checkout at the exact candidate commit:
-# uv pip install --python .venv/bin/python --no-deps -e /path/to/medre-adapter-meshcore
+# Or resolve an exact candidate checkout alongside the locked hardware set:
+# uv pip install --python .venv/bin/python -e '.[hardware,meshcore]' -e /path/to/medre-adapter-meshcore
+# uv pip check --python .venv/bin/python
 ```
 
 Fill in `lab.toml`: stable serial by-id paths; MeshCore BLE addresses, channel and

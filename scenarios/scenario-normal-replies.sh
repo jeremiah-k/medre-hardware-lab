@@ -132,14 +132,14 @@ if '${marker}' not in text:
     problems.append('reply body missing from the radio text')
 print(json.dumps({'problems': problems, 'view': view}))
 ")"
-	printf '%s' "${verdict}" | grep -q '"problems": \[\]' ||
+	grep -q '"problems": \[\]' <<<"${verdict}" ||
 		SC_FAIL "${label}: structured radio reply is wrong (target/body/limit)" \
 			"check: ${verdict}" $'\n'"match: ${match_json}"
 	text="$(printf '%s' "${match_json}" | tools_exec python3 -c '
 import json, sys
 print((json.load(sys.stdin).get("match") or {}).get("text") or "")')"
 	nested="$(medre_lib_py normal_checks.py nested-info "${text}")"
-	printf '%s' "${nested}" | grep -q '"nested": false' ||
+	grep -q '"nested": false' <<<"${nested}" ||
 		SC_FAIL "${label}: the re-bridged reply body gained a second prefix token (r15 no-re-prefix regression on the reply path)" \
 			"nested-info: ${nested}" $'\n'"captured body: ${text}" $'\n'"match: ${match_json}" $'\n'"PRODUCT CANDIDATE: report with the captured body if the current build reproduces this"
 	SC_PASS "${label}: structured radio reply targets the expected packet (prefix-free body)" \
@@ -203,7 +203,7 @@ fi
 assert_reply_capture "${MATCH_A}" "${PACKET_A}" "${REPLY_A}" "(a) relay-a re-bridge"
 
 capture rows lib_py maps.py rows-for-event "${MAP_DB_A}" "${MEDRE_REPLY_EVENT_A}" --wait "${RADIO_WAIT_SECONDS}"
-printf '%s' "${rows}" | grep -q '"meshtastic_id"' ||
+grep -q '"meshtastic_id"' <<<"${rows}" ||
 	SC_FAIL "(a) relay-a has no map row for the medre replied event (rows exist only after confirmed radio sends)" \
 		"db=${MAP_DB_A} medre_event=${MEDRE_REPLY_EVENT_A} rows=${rows}"
 SC_PASS "(a) relay-a map row confirms the re-bridged radio reply" \
@@ -315,7 +315,7 @@ sniff_match MATCH_C "${SNIFF_C}"
 assert_reply_capture "${MATCH_C}" "${PACKET_B2}" "${REPLY_C}" "(c) relay-b structured reply"
 
 capture rows lib_py maps.py rows-for-event "${MAP_DB_B}" "${RELAY_REPLY_EVENT_C}"
-printf '%s' "${rows}" | grep -q '"meshtastic_id"' ||
+grep -q '"meshtastic_id"' <<<"${rows}" ||
 	SC_FAIL "(c) relay-b has no map row for the replied event (no confirmed send)" \
 		"db=${MAP_DB_B} replied_event=${RELAY_REPLY_EVENT_C} rows=${rows}"
 SC_PASS "(c) relay-b map row confirms the structured reply send" \

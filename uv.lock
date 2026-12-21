@@ -509,7 +509,7 @@ meshcore = [
 requires-dist = [
     { name = "medre", marker = "extra == 'hardware'", specifier = "==0.3.10" },
     { name = "medre-adapter-lxmf", marker = "extra == 'hardware'", specifier = "==0.3.4" },
-    { name = "medre-adapter-meshcore", marker = "extra == 'meshcore'", specifier = ">=0.3.0,<0.4.0" },
+    { name = "medre-adapter-meshcore", marker = "extra == 'meshcore'", specifier = ">=0.3.0" },
     { name = "medre-adapter-meshtastic", marker = "extra == 'hardware'", specifier = "==0.3.4" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8,<10" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1,<2" },

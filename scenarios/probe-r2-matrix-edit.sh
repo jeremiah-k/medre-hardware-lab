@@ -93,7 +93,7 @@ for event in events:
         problems.append(f"outbound native refs exist: {outbound!r} (radio/lxmf declare edits unsupported: designed SKIP)")
 print(json.dumps({"problems": problems, "events": events}))
 ' "${expected_body}")"
-	printf '%s' "${verdict}" | grep -q '"problems": \[\]' ||
+	grep -q '"problems": \[\]' <<<"${verdict}" ||
 		SC_FAIL "${label}: canonical edit-state contract violated" "${verdict}"
 }
 
@@ -185,7 +185,7 @@ for event in events:
         problems.append(f"relation rows exist: {relations!r} (denied intent must produce ZERO relations)")
 print(json.dumps({"problems": problems, "events": events}))
 ' "${FORGED_BODY}")"
-printf '%s' "${verdict}" | grep -q '"problems": \[\]' ||
+grep -q '"problems": \[\]' <<<"${verdict}" ||
 	SC_FAIL "denied intent: ingest treated relation-less m.new_content as a mutation" "${verdict}"
 SC_PASS "denied intent: relation-less m.new_content stays an ordinary message.created, body verbatim, zero relations" \
 	"event=${FORGED_EVENT}"
@@ -247,7 +247,7 @@ for event in events:
         problems.append(f"outbound native refs exist: {outbound!r} (cannot become an ordinary native send: capability skip)")
 print(json.dumps({"problems": problems, "events": events}))
 ')"
-printf '%s' "${verdict}" | grep -q '"problems": \[\]' ||
+grep -q '"problems": \[\]' <<<"${verdict}" ||
 	SC_FAIL "malformed edit: tolerance contract violated" "${verdict}"
 SC_PASS "malformed edit tolerance: message.edited + edit relation, still no ordinary native send (skip)" \
 	"event=${MALFORMED_EVENT}"

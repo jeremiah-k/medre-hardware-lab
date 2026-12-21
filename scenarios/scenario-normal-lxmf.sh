@@ -114,7 +114,7 @@ capture lxmf_origin_json lib_py mx_events.py wait "${ROOM_ID}" \
 	--body-contains "${MARKER}" \
 	--require-envelope \
 	--since-ms "${SINCE_MS}" --timeout "${MATRIX_WAIT_SECONDS}" || true
-if ! printf '%s' "${lxmf_origin_json}" | grep -q '"event"'; then
+if ! grep -q '"event"' <<<"${lxmf_origin_json}"; then
 	kill "${LXMF_PID}" 2>/dev/null || true
 	SC_SKIP "no lxmf-origin canonical event for the originated message (loopback did not deliver)" \
 		"waited ${MATRIX_WAIT_SECONDS}s in ${ROOM_ID} for an lxmf-attributed event carrying ${MARKER}" $'\n'"counterpart log: $(tail -3 "${LOG_ORIGIN}" 2>/dev/null | tr '\n' ' ')" $'\n'"REQUIREMENT FOR THE RIG: the counterpart driver must deliver into medre's lxmf0 adapter (see LXMF_COUNTERPART_LOG in lab/state/scenario.env)"
@@ -167,7 +167,7 @@ for far_name in A B; do
 		map_db="${MAP_DB_B}"
 	fi
 	capture rows lib_py maps.py rows-for-event "${map_db}" "${ORIGIN_EVENT_ID}" --wait "${RADIO_WAIT_SECONDS}"
-	if printf '%s' "${rows}" | grep -q '"meshtastic_id"'; then
+	if grep -q '"meshtastic_id"' <<<"${rows}"; then
 		count="$(printf '%s' "${rows}" | tools_exec python3 -c '
 import json, sys
 rows = json.load(sys.stdin)["rows"]
@@ -209,7 +209,7 @@ rx_deadline=$((SECONDS + ${LXMF_COUNTERPART_TIMEOUT:-120}))
 while ((SECONDS < rx_deadline)); do
 	capture lxmf_json medre_state_py events-for-native "${MEDRE_NORMAL_DB}" "${RX_EVENT_ID}"
 	lxmf_ref_verdict="$(printf '%s' "${lxmf_json}" | medre_lib_py normal_checks.py lxmf-ref - "${MEDRE_NORMAL_LXMF_ADAPTER}")"
-	if printf '%s' "${lxmf_ref_verdict}" | grep -q '"found": true' &&
+	if grep -q '"found": true' <<<"${lxmf_ref_verdict}" &&
 		grep -q "LXMF_COUNTERPART_MESSAGE=" "${LOG_RX}" 2>/dev/null; then
 		lxmf_rx_found=1
 		break

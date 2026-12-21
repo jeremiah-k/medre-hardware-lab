@@ -167,7 +167,7 @@ for p in packets:
 print(json.dumps({'problems': problems, 'packets': packets, 'senders': sorted(senders)}))
 " "${marker}" "${meshnet}" "${MEDRE_TRUNCATE_BYTES}")"
 
-	printf '%s' "${analysis}" | grep -q '"problems": \[\]' ||
+	grep -q '"problems": \[\]' <<<"${analysis}" ||
 		SC_FAIL "[reverse ${variant}] radio rendering violations" \
 			"analysis: ${analysis}" $'\n'"collector: ${result}"
 	SC_PASS "[reverse ${variant}] both bridges rendered the room text for radio, each within the byte limit, no double prefix" \

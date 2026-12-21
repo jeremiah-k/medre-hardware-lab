@@ -35,7 +35,8 @@ resolve_rooms
 SCENARIO="threenode-same-mesh"
 
 # Profile gate: relay C must actually be up and reachable.
-if ! docker compose -f "${LAB_COMPOSE_FILE}" ps --status running --services 2>/dev/null | grep -Fxq mmrelay-c; then
+if ! running_services="$(docker compose -f "${LAB_COMPOSE_FILE}" ps --status running --services 2>/dev/null)" ||
+	! grep -Fxq mmrelay-c <<<"${running_services}"; then
 	SC_SKIP "threenode profile is not running (mmrelay-c container absent)" \
 		"bring up with: docker compose -f compose.yaml --profile threenode up -d"
 fi

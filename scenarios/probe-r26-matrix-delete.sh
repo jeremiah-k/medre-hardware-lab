@@ -112,7 +112,7 @@ for event in events:
         problems.append(f"outbound native refs exist: {outbound!r} (radio/lxmf declare deletes unsupported: designed SKIP)")
 print(json.dumps({"problems": problems, "events": events}))
 ')"
-printf '%s' "${verdict}" | grep -q '"problems": \[\]' ||
+grep -q '"problems": \[\]' <<<"${verdict}" ||
 	SC_FAIL "canonical delete-state contract violated (r26: payload suppression, kind/relation matching, capability skip)" \
 		"${verdict}"
 SC_PASS "canonical message.deleted with reason-only payload (body suppressed) + delete relation; no outbound radio/lxmf refs" \

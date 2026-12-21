@@ -152,11 +152,14 @@ if [[ -n ${selected[$irc_flag]-} ]]; then
 		--cidfile "$evidence/ergo.cid" \
 		-p 127.0.0.1::6697 -v "$evidence/ergo:/ircd" "$ergo_id" >/dev/null
 	irc_port="$(docker port "$ergo_container" 6697/tcp | awk -F: 'NR == 1 {print $2}')"
+	ergo_ready() {
+		docker logs "$ergo_container" 2>&1 | awk '/Server running/ { ready = 1 } END { exit !ready }'
+	}
 	for _ in $(seq 1 40); do
-		docker logs "$ergo_container" 2>&1 | grep -q "Server running" && break
+		ergo_ready && break
 		sleep 0.5
 	done
-	docker logs "$ergo_container" 2>&1 | grep -q "Server running" ||
+	ergo_ready ||
 		{
 			echo "the ergo container did not report startup" >&2
 			exit 1

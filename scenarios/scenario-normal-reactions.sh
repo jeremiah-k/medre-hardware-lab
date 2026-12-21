@@ -240,7 +240,7 @@ if '${MARKER}' not in body:
     problems.append(f\"resolved-target reaction does not QUOTE the seed marker (target not resolved to the seed text): {body!r}\")
 print(json.dumps({'problems': problems, 'msgtype': content.get('msgtype'), 'body': body}, ensure_ascii=False))
 ")"
-	if ! printf '%s' "${shape_verdict}" | grep -q '"problems": \[\]'; then
+	if ! grep -q '"problems": \[\]' <<<"${shape_verdict}"; then
 		record_fail "[${label}] medre reaction is not a described m.emote delivery quoting the resolved seed target with the exact key" \
 			"shape: ${shape_verdict}" $'\n'"event: ${react_json}"
 	else
@@ -270,7 +270,7 @@ print(json.dumps({'problems': problems, 'msgtype': content.get('msgtype'), 'body
 	fi
 
 	verdict="$(printf '%s' "${match_line}" | medre_lib_py normal_checks.py reaction-verdict - "${react_body}" "${key}" "${MEDRE_TRUNCATE_BYTES}")"
-	if ! printf '%s' "${verdict}" | grep -q '"ok": true'; then
+	if ! grep -q '"ok": true' <<<"${verdict}"; then
 		record_fail "[${label}] far-mesh peer reaction re-bridge violates the r15 contract" \
 			"verdict: ${verdict}" $'\n'"match: ${match_line}" $'\n'"medre reacted event: ${react_json}"
 	else
@@ -286,7 +286,7 @@ print(json.dumps({'problems': problems, 'msgtype': content.get('msgtype'), 'body
 	# capture above is the authoritative confirmation for both shapes; the
 	# row presence is reported.
 	capture rows lib_py maps.py rows-for-event "${MAP_DB_A}" "${react_id}" --wait "${RADIO_WAIT_SECONDS}"
-	if printf '%s' "${rows}" | grep -q '"meshtastic_id"'; then
+	if grep -q '"meshtastic_id"' <<<"${rows}"; then
 		SC_LOG "[${label}] relay-a map row present (plain-send path): $(printf '%s' "${rows}" | tools_exec python3 -c '
 import json, sys
 rows = json.load(sys.stdin)["rows"]
@@ -341,7 +341,7 @@ else
 
 	capture out medre_state_py events-for-native "${MEDRE_NORMAL_DB}" "${REACT_EVENT_B}" --wait "${RADIO_WAIT_SECONDS}"
 	adoption_verdict="$(printf '%s' "${out}" | medre_lib_py normal_checks.py reaction-adoption - "${KEY_B}")"
-	if ! printf '%s' "${adoption_verdict}" | grep -q '"ok": true'; then
+	if ! grep -q '"ok": true' <<<"${adoption_verdict}"; then
 		record_fail "medre-normal did not adopt the trusted peer reaction" \
 			"verdict: ${adoption_verdict}" $'\n'"medre state output: ${out}" $'\n'"reacted_event=${REACT_EVENT_B}"
 	else
@@ -380,7 +380,7 @@ else
 	# failed: the content renders plain and downstream relays treat the
 	# event as ordinary text.
 	untargeted_summary="$(printf '%s' "${out}" | medre_lib_py normal_checks.py hint-summary -)"
-	if printf '%s' "${untargeted_summary}" | grep -qv '"hints": \[\]'; then
+	if grep -qv '"hints": \[\]' < <(printf '%s' "${untargeted_summary}"); then
 		SC_LOG "DIVERGENCE NOTE: medre preserved the unresolvable wire reply target as an envelope hint (mmrelay's untargeted-emote baseline drops it): ${untargeted_summary}"
 	fi
 	# medre writes relation rows asynchronously after the canonical row lands
@@ -408,12 +408,12 @@ for event in events:
     for relation in event.get("relations", []):
         relations.append(relation)
 print(json.dumps({"events": len(events), "relations": relations}))')"
-		if printf '%s' "${untargeted_state}" | grep -qv '"relations": \[\]'; then
+		if grep -qv '"relations": \[\]' < <(printf '%s' "${untargeted_state}"); then
 			break
 		fi
 		sleep "${SETTLE_SECONDS}"
 	done
-	if printf '%s' "${untargeted_state}" | grep -qv '"relations": \[\]'; then
+	if grep -qv '"relations": \[\]' < <(printf '%s' "${untargeted_state}"); then
 		SC_LOG "DIVERGENCE NOTE: medre stored the unresolvable wire reply target as an event_relations row (first-party claim; mmrelay's baseline stores none): ${untargeted_state}"
 	fi
 	SC_PASS "untargeted emote stays a plain message end to end (content relation-free, corpus-valid; state row presence reported)" \
@@ -461,7 +461,7 @@ if 'to \"\"' in body:
     problems.append('reaction body quotes an EMPTY preview (to \"\")')
 print(json.dumps({'problems': problems, 'body': body}, ensure_ascii=False))
 ")"
-	if ! printf '%s' "${degradation_verdict}" | grep -q '"problems": \[\]'; then
+	if ! grep -q '"problems": \[\]' <<<"${degradation_verdict}"; then
 		record_fail "unobserved-target reaction does not render the honest degradation" \
 			"verdict: ${degradation_verdict}" $'\n'"event: ${out}"
 	else

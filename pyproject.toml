@@ -18,7 +18,7 @@ hardware = [
   "medre-adapter-meshtastic==0.3.4",
   "medre-adapter-lxmf==0.3.4",
 ]
-meshcore = ["medre-adapter-meshcore>=0.3.0,<0.4.0"]
+meshcore = ["medre-adapter-meshcore>=0.3.0"]
 dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "PyYAML"]
 
 [project.scripts]

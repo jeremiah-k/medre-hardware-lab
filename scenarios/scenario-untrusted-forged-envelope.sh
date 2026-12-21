@@ -182,15 +182,15 @@ wait "${SNIFF_A_PID}" 2>/dev/null || true
 wait "${SNIFF_B_PID}" 2>/dev/null || true
 sniff_a="$(cat "${SNIFF_A}")"
 sniff_b="$(cat "${SNIFF_B}")"
-if printf '%s' "${sniff_a}" | grep -q '"match"'; then
+if grep -q '"match"' <<<"${sniff_a}"; then
 	SC_FAIL "relay A transmitted a radio packet carrying the forged body" "${sniff_a}"
 fi
-if printf '%s' "${sniff_b}" | grep -q '"match"'; then
+if grep -q '"match"' <<<"${sniff_b}"; then
 	SC_FAIL "relay B transmitted a radio packet carrying the forged body" "${sniff_b}"
 fi
-printf '%s' "${sniff_a}" | grep -q 'no matching packet on the sniffed stream' ||
+grep -q 'no matching packet on the sniffed stream' <<<"${sniff_a}" ||
 	SC_FAIL "sniffer A window ended without an absence verdict" "${sniff_a}"
-printf '%s' "${sniff_b}" | grep -q 'no matching packet on the sniffed stream' ||
+grep -q 'no matching packet on the sniffed stream' <<<"${sniff_b}" ||
 	SC_FAIL "sniffer B window ended without an absence verdict" "${sniff_b}"
 SC_PASS "peer sniffers covered the whole claim window; no radio packet carried the forged body" \
 	"A_sniff=${sniff_a}" $'\n'"B_sniff=${sniff_b}"
