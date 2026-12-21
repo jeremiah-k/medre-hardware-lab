@@ -176,6 +176,13 @@ def test_scan_generated_material_counts_every_credential_form(tmp_path):
         encoding="utf-8",
     )
     (tmp_path / "leak3.txt").write_text(f"key body {ca_body}\n", encoding="utf-8")
+    # The campaign's own scan-input file is the one intentional holder:
+    # both disposable passwords live there, and the scan must skip it.
+    (tmp_path / ".xmpp-scan-secret").write_text(
+        f"bridge\nbridge-user\n{bridge_password}\n"
+        f"counterpart\ncounterpart-user\n{counterpart_password}\n",
+        encoding="utf-8",
+    )
     result = scan_generated_material(
         tmp_path,
         {
@@ -186,6 +193,8 @@ def test_scan_generated_material_counts_every_credential_form(tmp_path):
     )
     assert result["bridge"]["raw"]["occurrences"] == 1
     assert result["bridge"]["raw"]["files"] == ["leak.txt"]
+    assert ".xmpp-scan-secret" not in result["bridge"]["raw"]["files"]
+    assert ".xmpp-scan-secret" not in result["counterpart"]["raw"]["files"]
     assert result["counterpart"]["base64"]["occurrences"] == 1
     assert result["counterpart"]["base64"]["files"] == ["leak2.txt"]
     assert result["lab_ca_key"]["raw"]["occurrences"] == 1

@@ -103,13 +103,14 @@ def image_reference(image):
 SCAN_INPUT_FILE = ".irc-scan-secret"
 
 
-def scan_credential_forms(evidence_dir, username, password):
+def scan_credential_forms(evidence_dir, username, password, skip_names=()):
     """Count occurrences of the disposable SASL credential in the evidence.
 
-    Scans every regular file (the scan-input file excepted) and every zip
-    entry, for four forms: the raw password, its bare base64, the
-    NUL-prefixed base64, and the base64 SASL PLAIN payload the client
-    sends (`NUL username NUL password`). Returns per-form occurrence and
+    Scans every regular file (the scan-input file and every name in
+    skip_names excepted) and every zip entry, for four forms: the raw
+    password, its bare base64, the NUL-prefixed base64, and the base64
+    SASL PLAIN payload the client sends (`NUL username NUL password`).
+    Returns per-form occurrence and
     file counts, so a campaign report can quote a number instead of a
     claim.
     """
@@ -124,10 +125,11 @@ def scan_credential_forms(evidence_dir, username, password):
             f"\x00{username}\x00{password}".encode("utf-8")
         ),
     }
+    skip = {SCAN_INPUT_FILE, *skip_names}
     occurrences = {name: 0 for name in forms}
     files = {name: [] for name in forms}
     for path in sorted(Path(evidence_dir).rglob("*")):
-        if path.name == SCAN_INPUT_FILE or not path.is_file():
+        if path.name in skip or not path.is_file():
             continue
         if path.suffix == ".zip":
             with zipfile.ZipFile(path) as archive:

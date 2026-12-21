@@ -39,6 +39,12 @@ UPLOAD_SIZE_LIMIT = 10 * 1024 * 1024
 #: ``message.created``/``message.text`` set plus ``message.file``.
 ROUTE_EVENT_TYPES = ["message.created", "message.text", "message.file"]
 
+#: The 0600 file the campaign shell writes with the disposable account
+#: secrets before bring-up. It is the one intentional holder of that
+#: material, so the credential scan skips it by name and every other
+#: file in the campaign directory must stay clean.
+SCAN_INPUT_FILE = ".xmpp-scan-secret"
+
 
 def preallocate_loopback_port() -> int:
     """Pick a loopback port before the container that will serve it exists.
@@ -299,11 +305,15 @@ def scan_generated_material(evidence_dir: Path, credentials: dict) -> dict:
     scanner owns the file walk (and computes the SASL payload forms the
     IRC route needs); XMPP authenticates by SCRAM, so only the raw and
     base64 forms are meaningful here, and the same function covers the
-    generated CA key body as a credential of its own.
+    generated CA key body as a credential of its own. The scan-input file
+    is excluded from the walk: it is the one intentional holder of the
+    disposable secrets, so the counts describe the rest of the evidence.
     """
     result = {}
     for name, (username, secret) in sorted(credentials.items()):
-        forms = scan_credential_forms(evidence_dir, username, secret)
+        forms = scan_credential_forms(
+            evidence_dir, username, secret, skip_names=(SCAN_INPUT_FILE,)
+        )
         result[name] = {form: forms[form] for form in ("raw", "base64")}
     return result
 
