@@ -9,6 +9,7 @@ sys.path insertion the lab's offline tests use, because the hyphenated
 lane directories are not importable packages.
 """
 
+import base64
 import socket
 import sys
 from pathlib import Path
@@ -311,18 +312,58 @@ def scan_generated_material(evidence_dir: Path, credentials: dict) -> dict:
     IRC route needs); XMPP authenticates by SCRAM, so only the raw and
     base64 forms are meaningful here, and the same function covers the
     generated CA key body as a credential of its own, in both its
-    newline-free and its PEM-wrapped representation. The scan-input file
-    and the generated key file are excluded from the walk: they are the
-    intentional holders of the scanned-for material, so the counts
-    describe the rest of the evidence.
+    newline-free and its PEM-wrapped representation. Beside the shared
+    scanner's forms, the SASL PLAIN transcription is scanned twice: the
+    shared ``base64_sasl_plain`` form and an XMPP-shaped form whose RFC
+    4616 message carries the account's bare JID as its authorization
+    identifier — ``NUL authzid NUL authcid NUL password`` — a full
+    transcribed exchange the IRC-shaped form cannot match. The
+    scan-input file and the generated key file are excluded from the
+    walk: they are the intentional holders of the scanned-for material,
+    so the counts describe the rest of the evidence.
     """
     result = {}
     for name, (username, secret) in sorted(credentials.items()):
         forms = scan_credential_forms(
             evidence_dir, username, secret, skip_names=(SCAN_INPUT_FILE, CA_KEY_FILE)
         )
-        result[name] = {form: forms[form] for form in ("raw", "base64")}
+        needle = base64.b64encode(
+            f"\x00{username}@{LAB_DOMAIN}\x00{username}\x00{secret}".encode()
+        )
+        result[name] = {
+            "raw": forms["raw"],
+            "base64": forms["base64"],
+            "base64_sasl_plain": forms["base64_sasl_plain"],
+            "base64_sasl_plain_xmpp_authzid": _count_needle(evidence_dir, needle),
+        }
     return result
+
+
+def _count_needle(evidence_dir: Path, needle: bytes) -> dict:
+    """Count one needle over the same files the shared scanner walks."""
+    import zipfile
+
+    occurrences = 0
+    files = []
+    for path in sorted(Path(evidence_dir).rglob("*")):
+        if path.name in (SCAN_INPUT_FILE, CA_KEY_FILE) or not path.is_file():
+            continue
+        if path.suffix == ".zip":
+            with zipfile.ZipFile(path) as archive:
+                payloads = [archive.read(entry) for entry in archive.namelist()]
+        else:
+            try:
+                payloads = [path.read_bytes()]
+            except OSError:
+                continue
+        for payload in payloads:
+            count = payload.count(needle)
+            if count:
+                occurrences += count
+                relative = str(path.relative_to(evidence_dir))
+                if relative not in files:
+                    files.append(relative)
+    return {"occurrences": occurrences, "files": sorted(files)}
 
 
 def main(argv=None):

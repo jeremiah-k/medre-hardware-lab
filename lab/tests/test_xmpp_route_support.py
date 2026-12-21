@@ -206,6 +206,12 @@ def test_scan_generated_material_counts_every_credential_form(tmp_path):
     assert result["counterpart"]["base64"]["occurrences"] == 1
     assert result["counterpart"]["base64"]["files"] == ["leak2.txt"]
     assert result["lab_ca_key"]["raw"]["occurrences"] == 1
+    # Neither SASL PLAIN transcription exists in this tree.
+    assert result["bridge"]["base64_sasl_plain"] == {"occurrences": 0, "files": []}
+    assert result["bridge"]["base64_sasl_plain_xmpp_authzid"] == {
+        "occurrences": 0,
+        "files": [],
+    }
     # The CA key body is itself base64; the scanner's base64 form of it is
     # a double-encoded needle no written file can carry by accident.
     assert result["lab_ca_key"]["base64"] == {"occurrences": 0, "files": []}
@@ -217,3 +223,41 @@ def test_scan_generated_material_counts_every_credential_form(tmp_path):
     assert "ca.key" not in result["lab_ca_key"]["raw"]["files"]
     # A credential that never leaked reports zero everywhere.
     assert result["bridge"]["base64"] == {"occurrences": 0, "files": []}
+
+
+def test_scan_catches_both_sasl_plain_transcriptions(tmp_path):
+    """The shared and XMPP-shaped SASL needles each catch their exchange."""
+    import base64
+
+    bridge_password = "bridge-pw-value"
+    # Both SASL PLAIN transcriptions are needles: the shared IRC shape and
+    # the XMPP form whose RFC 4616 message names the account's bare JID as
+    # its authorization identifier.
+    (tmp_path / "leak5.txt").write_text(
+        base64.b64encode(
+            f"\x00medre_xmpp_bridge_qual\x00{bridge_password}".encode()
+        ).decode()
+        + "\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "leak6.txt").write_text(
+        base64.b64encode(
+            f"\x00medre_xmpp_bridge_qual@localhost\x00medre_xmpp_bridge_qual\x00{bridge_password}".encode()
+        ).decode()
+        + "\n",
+        encoding="utf-8",
+    )
+    result = scan_generated_material(
+        tmp_path,
+        {"bridge": ("medre_xmpp_bridge_qual", bridge_password)},
+    )
+    # The JID-authzid transcription contains the shorter exchange's tail,
+    # so the shared needle matches both transcriptions.
+    assert result["bridge"]["base64_sasl_plain"] == {
+        "occurrences": 2,
+        "files": ["leak5.txt", "leak6.txt"],
+    }
+    assert result["bridge"]["base64_sasl_plain_xmpp_authzid"] == {
+        "occurrences": 1,
+        "files": ["leak6.txt"],
+    }
