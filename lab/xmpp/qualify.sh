@@ -153,10 +153,10 @@ matrix_port="$(docker port "$synapse_container" 8008/tcp | awk -F: 'NR == 1 {pri
 # ephemeral-port chicken-and-egg.
 http_port="$("$python" -c "
 import sys
-sys.path.insert(0, '$xmpp_support')
+sys.path.insert(0, sys.argv[1])
 from prosody_support import preallocate_loopback_port
 print(preallocate_loopback_port())
-")"
+" "$xmpp_support")"
 external_url="http://127.0.0.1:$http_port/"
 mkdir -p "$evidence/prosody/data" "$evidence/prosody/certs" "$evidence/certs"
 chmod 700 "$evidence/prosody" "$evidence/prosody/data" "$evidence/prosody/certs" "$evidence/certs"

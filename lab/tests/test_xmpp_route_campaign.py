@@ -126,6 +126,13 @@ def test_qualify_shell_teardown_and_scan_run_after_the_runner(shell_source):
     assert "status=1" in finalization
 
 
+def test_qualify_shell_passes_paths_as_data_not_source(shell_source):
+    # A checkout path carrying a quote must survive the port allocator's
+    # interpreter: the path travels as argv data, never as Python source.
+    assert "'$xmpp_support'" not in shell_source
+    assert "sys.argv[1]" in shell_source
+
+
 def test_qualify_shell_writes_the_scan_input_before_any_container(shell_source):
     # A bring-up failure must leave the scan needles on disk for the
     # EXIT scan, so the input file is written right where the disposable
