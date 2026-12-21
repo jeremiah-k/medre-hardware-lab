@@ -1,12 +1,15 @@
-"""Loopback Telegram fixture: exact ``allowed_updates`` subscription contract.
+"""Telegram loopback fixture subscription contract.
 
-The loopback fixture serves only update types the candidate wheel actually
-declared at ``getUpdates``. Two documented subscription sets are accepted,
-order-insensitively: the released 0.3.x line subscribes to exactly
-``{"message"}`` and the 0.4.0 line additionally decodes edits and reactions
-(``{"message", "edited_message", "message_reaction"}``). Any extra or
-missing update type must fail the wire gate instead of silently widening
-what the fixture may deliver.
+The fixture serves only update types the installed selected wheel actually
+declares at ``getUpdates``. Pre-0.4 wheels subscribe to exactly
+``{"message"}``; the 0.4 line additionally decodes edits and reactions
+(``{"message", "edited_message", "message_reaction"}``). The gate binds to
+the installed adapter version, and duplicates, missing or extra types, and
+unknown versions all fail: a collapsed duplicate or a permissive fallback
+would mask a wheel that stopped declaring the types it must decode.
+
+This module stays dependency-free so the contract tests run under the
+locked dev CI without the campaign's optional clients.
 """
 
 import importlib.util
@@ -16,18 +19,16 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("aiohttp", reason="fixture module needs aiohttp")
-
 ROOT = Path(__file__).resolve().parents[1]
 CHAT_SERVICES = ROOT / "lab" / "chat-services"
 
-LEGACY = ["message"]
-MODERN = ["edited_message", "message_reaction", "message"]
+LEGACY_VERSION = "0.3.5"
+MODERN_VERSION = "0.4.0"
 
 
-def load_fixtures():
+def load_contract():
     spec = importlib.util.spec_from_file_location(
-        "chat_wire_boundaries", CHAT_SERVICES / "wire_boundaries.py"
+        "telegram_contract", CHAT_SERVICES / "telegram_contract.py"
     )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -40,82 +41,67 @@ def load_fixtures():
 
 
 @pytest.fixture(scope="module")
-def wb():
-    return load_fixtures()
-
-
-def _needs_bot_runtime():
-    pytest.importorskip("aiogram", reason="boundary needs the aiogram client")
-    pytest.importorskip(
-        "medre.adapters.telegram.session", reason="boundary patches the adapter client"
-    )
-
-
-async def _post_updates(base, allowed_updates):
-    import aiohttp
-
-    async with aiohttp.ClientSession() as http:
-        async with http.post(
-            f"{base}/bot99:loopback-qualification-dummy/getupdates",
-            data={
-                "allowed_updates": json.dumps(allowed_updates),
-                "timeout": "1",
-                "offset": "0",
-            },
-        ) as response:
-            body = await response.read()
-            return response.status, body
+def contract():
+    return load_contract()
 
 
 @pytest.mark.parametrize(
-    "raw",
+    "version,declared",
     [
-        json.dumps(LEGACY),
-        json.dumps(MODERN),
-        '["message", "message_reaction", "edited_message"]',
-        '["message_reaction", "edited_message", "message", "message"]',
+        (LEGACY_VERSION, ["message"]),
+        (MODERN_VERSION, ["message", "edited_message", "message_reaction"]),
+        (MODERN_VERSION, ["edited_message", "message_reaction", "message"]),
+        ("0.4.1", ["message_reaction", "edited_message", "message"]),
+        ("0.4", ["edited_message", "message", "message_reaction"]),
     ],
 )
-def test_accepts_documented_subscriptions(wb, raw):
-    assert wb.telegram_subscription(raw) is not None
+def test_accepts_exact_declared_subscription(contract, version, declared):
+    raw = json.dumps(declared)
+    assert contract.telegram_subscription(raw, version) == tuple(declared)
 
 
 @pytest.mark.parametrize(
-    "raw",
+    "version,declared",
     [
-        "[]",
-        '["message", "edited_message"]',
-        '["edited_message"]',
-        '["message", "channel_post"]',
-        '["message", "edited_message", "message_reaction", "channel_post"]',
-        "message",
-        '["message", 3]',
-        "not json",
+        # A 0.4 wheel that regressed to the legacy subscription: masked gate.
+        (MODERN_VERSION, ["message"]),
+        # A pre-0.4 wheel declaring types it does not decode.
+        (LEGACY_VERSION, ["message", "edited_message", "message_reaction"]),
+        # Missing or extra update types.
+        (MODERN_VERSION, ["message", "edited_message"]),
+        (MODERN_VERSION, ["edited_message"]),
+        (MODERN_VERSION, ["message", "channel_post"]),
+        (
+            MODERN_VERSION,
+            ["message", "edited_message", "message_reaction", "channel_post"],
+        ),
+        # Duplicates must not collapse into an accepted set.
+        (
+            MODERN_VERSION,
+            ["message", "edited_message", "message_reaction", "edited_message"],
+        ),
+        (LEGACY_VERSION, ["message", "message"]),
+        (MODERN_VERSION, []),
+        # Malformed declarations.
+        (MODERN_VERSION, "message"),
+        (MODERN_VERSION, ["message", 3]),
     ],
 )
-def test_rejects_undocumented_subscriptions(wb, raw):
-    assert wb.telegram_subscription(raw) is None
+def test_rejects_contract_violations(contract, version, declared):
+    raw = declared if isinstance(declared, str) else json.dumps(declared)
+    assert contract.telegram_subscription(raw, version) is None
 
 
-async def test_endpoint_accepts_legacy_and_modern(wb):
-    """The served endpoint answers a documented subscription in either train."""
-    _needs_bot_runtime()
-    async with wb.telegram_boundary() as boundary:
-        for allowed in (LEGACY, MODERN, list(reversed(MODERN))):
-            status, body = await _post_updates(boundary.base, allowed)
-            assert status == 200
-            assert json.loads(body) == {"ok": True, "result": []}
-
-
-async def test_endpoint_rejects_extra_subscription_type(wb):
-    _needs_bot_runtime()
-    async with wb.telegram_boundary() as boundary:
-        status, _ = await _post_updates(boundary.base, ["message", "channel_post"])
-        assert status == 500
-
-
-async def test_endpoint_rejects_omitted_subscription_type(wb):
-    _needs_bot_runtime()
-    async with wb.telegram_boundary() as boundary:
-        status, _ = await _post_updates(boundary.base, ["message", "edited_message"])
-        assert status == 500
+@pytest.mark.parametrize(
+    "version,raw",
+    [
+        (MODERN_VERSION, "not json"),
+        ("", '["message"]'),
+        ("abc", '["message"]'),
+        ("0", '["message"]'),
+        ("4", '["message", "edited_message", "message_reaction"]'),
+        (None, '["message"]'),
+    ],
+)
+def test_rejects_unknown_versions(contract, version, raw):
+    assert contract.telegram_subscription(raw, version) is None

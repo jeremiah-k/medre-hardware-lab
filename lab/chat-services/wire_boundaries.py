@@ -14,30 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from aiohttp import web
-
-# Exact getUpdates subscriptions the loopback Telegram fixture serves. The
-# released 0.3.x wheels subscribe to exactly {"message"}; the 0.4.0 line
-# additionally decodes edits and reactions. Anything outside these closed
-# sets — an extra or a missing update type — fails the wire gate: the
-# fixture must never serve update types a wheel did not declare.
-TELEGRAM_SUBSCRIPTIONS = (
-    frozenset({"message"}),
-    frozenset({"message", "edited_message", "message_reaction"}),
-)
-
-
-def telegram_subscription(raw):
-    """The declared subscription set, or None when it is undocumented."""
-    try:
-        declared = json.loads(raw)
-    except (TypeError, json.JSONDecodeError):
-        return None
-    if not isinstance(declared, list) or not all(
-        isinstance(update, str) for update in declared
-    ):
-        return None
-    subscription = frozenset(declared)
-    return subscription if subscription in TELEGRAM_SUBSCRIPTIONS else None
+from telegram_contract import telegram_subscription
 
 
 @asynccontextmanager
@@ -52,7 +29,7 @@ async def serve(app):
 
 
 @asynccontextmanager
-async def telegram_boundary():
+async def telegram_boundary(adapter_version):
     from aiogram import Bot
     from aiogram.client.session.aiohttp import AiohttpSession
     from aiogram.client.telegram import TelegramAPIServer
@@ -121,10 +98,12 @@ async def telegram_boundary():
                 "pending_update_count": 0,
             }
         elif method == "getupdates":
-            subscription = telegram_subscription(form["allowed_updates"])
+            subscription = telegram_subscription(
+                form["allowed_updates"], adapter_version
+            )
             assert subscription is not None, (
-                f"declared subscription {form['allowed_updates']!r} is not one "
-                f"of {sorted(map(sorted, TELEGRAM_SUBSCRIPTIONS))}"
+                f"declared subscription {form['allowed_updates']!r} violates "
+                f"the {adapter_version} wire contract"
             )
             if "offset" in form:
                 acknowledged.extend(
@@ -168,7 +147,6 @@ async def telegram_boundary():
         with patch("medre.adapters.telegram.session.Bot", bot_factory):
             yield SimpleNamespace(
                 token=token,
-                base=base,
                 address=address,
                 outside="-1001234567890/43",
                 send=sent,
