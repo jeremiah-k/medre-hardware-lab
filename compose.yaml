@@ -79,9 +79,8 @@ x-medre-build: &medre-build
 #
 # The openHop profile is OPT-IN and hardware-free: no radios, no /dev
 # mounts, no CAP_SYS_RAWIO, no GPIO/USB groups. It carries its OWN source
-# pins (see sources.lock.json): the default rig's medre 0.1.0 pin cannot
-# satisfy medre-adapter-meshcore 0.2.0 (`medre>=0.2.0,<0.3.0`), so the
-# openHop profile gets a second MEDRE build anchor and separate checkouts.
+# pins (see sources.lock.json) and separate checkouts so that qualifying
+# a different openHop source pair need not change the default rig.
 #
 # x-openhop-repeater-build: the LAB-OWNED openHop image (lab/openhop/
 # Dockerfile). It installs the pinned local openhop_core and then the pinned
