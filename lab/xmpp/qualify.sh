@@ -79,6 +79,28 @@ cleanup() {
 		done
 		printf '\n}\n'
 	} >"$evidence/teardown.json"
+	# The scan runs only after the container logs above are on disk, so
+	# every file the campaign wrote is inside the contract — on the
+	# failure paths too, since this is the EXIT path.
+	if [[ -s $evidence/.xmpp-scan-secret ]]; then
+		local -a scan_args=()
+		local -a scan_lines=()
+		local i
+		mapfile -t scan_lines <"$evidence/.xmpp-scan-secret"
+		for ((i = 0; i < ${#scan_lines[@]} - 2; i += 3)); do
+			scan_args+=("${scan_lines[i]}" "${scan_lines[i + 1]}" "${scan_lines[i + 2]}")
+		done
+		if [[ -s $evidence/certs/ca.key ]]; then
+			ca_key_body="$(awk 'NR > 1 && $0 !~ /^-/ {printf "%s", $0}' "$evidence/certs/ca.key")"
+			scan_args+=("lab_ca_key" "lab-ca" "$ca_key_body")
+		fi
+		"$python" "$xmpp_support/prosody_support.py" scan-credentials \
+			"$evidence" "$evidence/credential-scan.json" "${scan_args[@]}" ||
+			echo "the credential scan failed" >&2
+		if [[ -s $evidence/credential-scan.json ]]; then
+			cat "$evidence/credential-scan.json"
+		fi
+	fi
 	exit "$status"
 }
 trap cleanup EXIT
@@ -135,6 +157,12 @@ chmod 700 "$evidence/prosody" "$evidence/prosody/data" "$evidence/prosody/certs"
 
 bridge_password="$("$python" -c 'import secrets; print(secrets.token_hex(16))')"
 peer_password="$("$python" -c 'import secrets; print(secrets.token_hex(16))')"
+# The scan input lands before any container starts, so a bring-up
+# failure still exits through the teardown scan with its needles on
+# disk; the file is the one intentional holder of these secrets.
+printf 'bridge\nmedre_xmpp_qual\n%s\npeer\nmedre_peer_qual\n%s\n' \
+	"$bridge_password" "$peer_password" >"$evidence/.xmpp-scan-secret"
+chmod 0600 "$evidence/.xmpp-scan-secret"
 openssl req -x509 -newkey rsa:3072 -nodes \
 	-keyout "$evidence/certs/ca.key" -out "$evidence/certs/ca.pem" \
 	-days 3650 -sha256 \
@@ -212,21 +240,6 @@ printf '%s\n' "$secret" | timeout "$qualify_timeout" "$python" "$xmpp_support/qu
 runner_status="${PIPESTATUS[1]}"
 set -e
 
-# After the run — pass or fail — scan EVERY file the campaign wrote for
-# the generated account passwords (raw and base64) and the CA key body.
-# The scan input file itself is skipped, like the IRC campaign's.
-if [[ -s $evidence/.xmpp-scan-secret ]]; then
-	declare -a scan_args=()
-	mapfile -t scan_lines <"$evidence/.xmpp-scan-secret"
-	for ((i = 0; i < ${#scan_lines[@]} - 2; i += 3)); do
-		scan_args+=("${scan_lines[i]}" "${scan_lines[i + 1]}" "${scan_lines[i + 2]}")
-	done
-	ca_key_body="$(awk 'NR > 1 && $0 !~ /^-/ {printf "%s", $0}' "$evidence/certs/ca.key")"
-	scan_args+=("lab_ca_key" "lab-ca" "$ca_key_body")
-	"$python" "$xmpp_support/prosody_support.py" scan-credentials \
-		"$evidence" "$evidence/credential-scan.json" "${scan_args[@]}" || true
-	cat "$evidence/credential-scan.json"
-fi
-# Propagate the runner's status as the script's; the EXIT trap preserves
-# it for teardown.
+# Propagate the runner's status as the script's; the EXIT trap scans the
+# evidence and tears the containers down before the status lands.
 [ "${runner_status:-1}" -eq 0 ]

@@ -85,7 +85,6 @@ CASES = (
     "attachment_outbound",
     "ssrf_refused",
 )
-SCAN_INPUT_FILE = ".xmpp-scan-secret"
 
 
 def installed_selection(xmpp_wheel):
@@ -236,16 +235,6 @@ async def qualify(session, base, secret, evidence, args, document):
     state.mkdir()
     config_path = state / "bridge.yaml"
     config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
-    # The post-run scan needs the disposable values; the file lives in the
-    # 0700 campaign directory like the Synapse registration secret does,
-    # and the scan skips it.
-    scan_input = evidence / SCAN_INPUT_FILE
-    scan_input.write_text(
-        f"bridge\n{BRIDGE_USER}\n{bridge_password}\n"
-        f"peer\n{PEER_USER}\n{peer_password}\n",
-        encoding="utf-8",
-    )
-    scan_input.chmod(0o600)
 
     values = {
         "MEDRE_HOME": str(state),

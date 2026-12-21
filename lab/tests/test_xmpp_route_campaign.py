@@ -88,6 +88,25 @@ def test_qualify_shell_teardown_and_scan_run_after_the_runner(shell_source):
     # The scan runs even when the qualification failed.
     assert "runner_status" in shell_source
     assert "${PIPESTATUS[1]}" in shell_source
+    # The scan is part of EXIT finalization: it runs after the container
+    # logs are collected, so every file the campaign wrote is inside the
+    # scan, on the failure paths too.
+    finalization = shell_source[
+        shell_source.index("cleanup() {") : shell_source.index("trap cleanup EXIT")
+    ]
+    assert "docker logs" in finalization
+    assert "scan-credentials" in finalization
+    assert finalization.index("docker logs") < finalization.index("scan-credentials")
+
+
+def test_qualify_shell_writes_the_scan_input_before_any_container(shell_source):
+    # A bring-up failure must leave the scan needles on disk for the
+    # EXIT scan, so the input file is written right where the disposable
+    # passwords are generated, before the XMPP accounts and containers
+    # that hold them exist.
+    assert shell_source.index('>"$evidence/.xmpp-scan-secret"') < shell_source.index(
+        "prosody_run=("
+    )
 
 
 def test_counterpart_imports_slixmpp_lazily():
