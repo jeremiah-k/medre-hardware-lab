@@ -431,7 +431,7 @@ wheels = [
 
 [[package]]
 name = "medre"
-version = "0.3.10"
+version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "msgspec" },
@@ -439,23 +439,23 @@ dependencies = [
     { name = "pyyaml" },
     { name = "termaid" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/08/a7/f150f4ebfadd88ab14875b4693266f3af29c2361d82450a4308848ca6970/medre-0.3.10.tar.gz", hash = "sha256:d89fccf4b1b47ccae9db72f6224223a06626841748198bac86effc144266da49", size = 3867130, upload-time = "2026-12-16T23:30:31.255Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/93/e4/6bc032bd11ba414ab68409861734f721855851847bee6cab157038b5514a/medre-0.4.0.tar.gz", hash = "sha256:5dfff18363f66abb6ddd7ddec388cfcb842c375e544cafdfd355c817ef4a769c", size = 3901333, upload-time = "2026-12-21T02:13:14.451Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/16/24/9fd98d3e395939f957aab5d96b85eec3be7fb052c853e96746966e95280e/medre-0.3.10-py3-none-any.whl", hash = "sha256:2d0b28537aec21a449e7414068d18d2b5531fca2c06a7880304f6a40a3ad66c0", size = 1362816, upload-time = "2026-12-16T23:30:29.581Z" },
+    { url = "https://files.pythonhosted.org/packages/36/8e/490c564b90296dad323369c1bf80d4b9ad8ad0c130d585de3829752f2890/medre-0.4.0-py3-none-any.whl", hash = "sha256:ffa08111d8cc41db08f52f2dbfadc5be1f56f4dcd9018f1c28036a7b2d8e082b", size = 1374595, upload-time = "2026-12-21T02:13:12.554Z" },
 ]
 
 [[package]]
 name = "medre-adapter-lxmf"
-version = "0.3.4"
+version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "lxmf" },
     { name = "medre" },
     { name = "rns" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f5/30/a18d80beb8b83a9eabb3be435f5a9d70be993e0173bfe77b45e812deb04e/medre_adapter_lxmf-0.3.4.tar.gz", hash = "sha256:43b13287b21b20dfc56905b543ad2af428f341d351025dcde17682519db0425d", size = 253276, upload-time = "2026-12-16T23:20:17.314Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d6/d6/132cccbfb2e1110f96d1d52bc96657b9de1e1b2cfdc28ca4f95f1417ac0d/medre_adapter_lxmf-0.4.0.tar.gz", hash = "sha256:a18bda0f0b9117520eee940f93d18039dec371815f1d0280a3d71dbee1b911a5", size = 257608, upload-time = "2026-12-21T02:17:09.051Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a5/55/5d3e34fd8e5d9b0ac87a89bc2347d2eaf718fd57df60b4c77de9bb863842/medre_adapter_lxmf-0.3.4-py3-none-any.whl", hash = "sha256:c7bd57effa27a29ccf9fd4ce61f6e2f4c0b1ffd8af260d926ef4c91e8cd9ba9b", size = 102144, upload-time = "2026-12-16T23:20:16.102Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/b3/a18b9469316599891d812ed5d8e550af68cb03e8de9b216b5b0bfaed3166/medre_adapter_lxmf-0.4.0-py3-none-any.whl", hash = "sha256:9a54d2b5432e3df4ad094d3100303cf232cbbf0201623bf63d36b839fd41a3aa", size = 102260, upload-time = "2026-12-21T02:17:07.726Z" },
 ]
 
 [[package]]
@@ -473,16 +473,16 @@ wheels = [
 
 [[package]]
 name = "medre-adapter-meshtastic"
-version = "0.3.4"
+version = "0.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "medre" },
     { name = "mtjk" },
     { name = "pypubsub" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fc/ee/778cbea7639b2eee2331d068b7b6b67474bd5b2978f48777c4003a66b46b/medre_adapter_meshtastic-0.3.4.tar.gz", hash = "sha256:304ec5805b1b5ecf544465e578c168ca0ef4c04caed54ee6843b7957e7e5a81e", size = 359171, upload-time = "2026-12-14T21:00:24.512Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7b/dc/82004abc4475deec5e5ec4cff7e6d07ae5fd3ce80d81458b4ca2cd537e4b/medre_adapter_meshtastic-0.4.0.tar.gz", hash = "sha256:de5eb6eb0620831781ca83cb517c1438e74bec86e4363fe28930c5a7e55a0f73", size = 360992, upload-time = "2026-12-21T02:17:25.208Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/48/96/bac18cbb789bcc71cb19ec1bcdeae60b6ffe1fcf20ef9f6e8b91e07329a6/medre_adapter_meshtastic-0.3.4-py3-none-any.whl", hash = "sha256:47c9775415cd7e4df3e997a5af9c27f8ef2705cb5d05e46c5625b1a4ef79a4cd", size = 121803, upload-time = "2026-12-14T21:00:23.16Z" },
+    { url = "https://files.pythonhosted.org/packages/30/40/42bc30be208fb07eb8960f4489984242c8fc699695ceae7037269504f7a2/medre_adapter_meshtastic-0.4.0-py3-none-any.whl", hash = "sha256:d2e7d6a96b3b71badcab43a68c7385c63f93cd6861f62f54f4c0b75ab0e034ae", size = 121527, upload-time = "2026-12-21T02:17:23.405Z" },
 ]
 
 [[package]]
@@ -507,10 +507,10 @@ meshcore = [
 
 [package.metadata]
 requires-dist = [
-    { name = "medre", marker = "extra == 'hardware'", specifier = "==0.3.10" },
-    { name = "medre-adapter-lxmf", marker = "extra == 'hardware'", specifier = "==0.3.4" },
+    { name = "medre", marker = "extra == 'hardware'", specifier = "==0.4.0" },
+    { name = "medre-adapter-lxmf", marker = "extra == 'hardware'", specifier = "==0.4.0" },
     { name = "medre-adapter-meshcore", marker = "extra == 'meshcore'", specifier = ">=0.3.0" },
-    { name = "medre-adapter-meshtastic", marker = "extra == 'hardware'", specifier = "==0.3.4" },
+    { name = "medre-adapter-meshtastic", marker = "extra == 'hardware'", specifier = "==0.4.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8,<10" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1,<2" },
     { name = "pyyaml", marker = "extra == 'dev'" },
