@@ -88,6 +88,8 @@ def test_qualify_shell_teardown_and_scan_run_after_the_runner(shell_source):
     # The scan runs even when the qualification failed.
     assert "runner_status" in shell_source
     assert "${PIPESTATUS[1]}" in shell_source
+    # Both CA key representations are scan needles.
+    assert "lab_ca_key_pem" in shell_source
     # The scan is part of EXIT finalization: it runs after the container
     # logs are collected, so every file the campaign wrote is inside the
     # scan, on the failure paths too.

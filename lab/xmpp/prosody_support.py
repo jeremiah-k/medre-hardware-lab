@@ -45,6 +45,11 @@ ROUTE_EVENT_TYPES = ["message.created", "message.text", "message.file"]
 #: file in the campaign directory must stay clean.
 SCAN_INPUT_FILE = ".xmpp-scan-secret"
 
+#: The generated CA private key file is the other intentional holder of
+#: scanned-for material; the scan skips it by name so the source key
+#: never reads as a leak of itself.
+CA_KEY_FILE = "ca.key"
+
 
 def preallocate_loopback_port() -> int:
     """Pick a loopback port before the container that will serve it exists.
@@ -305,14 +310,16 @@ def scan_generated_material(evidence_dir: Path, credentials: dict) -> dict:
     scanner owns the file walk (and computes the SASL payload forms the
     IRC route needs); XMPP authenticates by SCRAM, so only the raw and
     base64 forms are meaningful here, and the same function covers the
-    generated CA key body as a credential of its own. The scan-input file
-    is excluded from the walk: it is the one intentional holder of the
-    disposable secrets, so the counts describe the rest of the evidence.
+    generated CA key body as a credential of its own, in both its
+    newline-free and its PEM-wrapped representation. The scan-input file
+    and the generated key file are excluded from the walk: they are the
+    intentional holders of the scanned-for material, so the counts
+    describe the rest of the evidence.
     """
     result = {}
     for name, (username, secret) in sorted(credentials.items()):
         forms = scan_credential_forms(
-            evidence_dir, username, secret, skip_names=(SCAN_INPUT_FILE,)
+            evidence_dir, username, secret, skip_names=(SCAN_INPUT_FILE, CA_KEY_FILE)
         )
         result[name] = {form: forms[form] for form in ("raw", "base64")}
     return result

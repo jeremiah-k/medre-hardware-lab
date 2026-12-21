@@ -91,8 +91,13 @@ cleanup() {
 			scan_args+=("${scan_lines[i]}" "${scan_lines[i + 1]}" "${scan_lines[i + 2]}")
 		done
 		if [[ -s $evidence/certs/ca.key ]]; then
+			# Both key representations are needles: the newline-free body
+			# matches single-line copies, the wrapped body matches a PEM
+			# transcription with its original line breaks.
 			ca_key_body="$(awk 'NR > 1 && $0 !~ /^-/ {printf "%s", $0}' "$evidence/certs/ca.key")"
+			ca_key_pem_body="$(awk 'NR > 1 && $0 !~ /^-/ {printf "%s\n", $0}' "$evidence/certs/ca.key")"
 			scan_args+=("lab_ca_key" "lab-ca" "$ca_key_body")
+			scan_args+=("lab_ca_key_pem" "lab-ca-pem" "$ca_key_pem_body")
 		fi
 		"$python" "$xmpp_support/prosody_support.py" scan-credentials \
 			"$evidence" "$evidence/credential-scan.json" "${scan_args[@]}" ||

@@ -169,6 +169,7 @@ def test_scan_generated_material_counts_every_credential_form(tmp_path):
     bridge_password = "bridge-pw-value"
     counterpart_password = "counterpart-pw-value"
     ca_body = "MIIC Key-Body+abc123=="
+    wrapped_body = "MIICFirstWrappedLine\nMIICSecondWrappedLine\n"
     (tmp_path / "qualification.log").write_text("clean run\n", encoding="utf-8")
     (tmp_path / "leak.txt").write_text(f"oops {bridge_password}\n", encoding="utf-8")
     (tmp_path / "leak2.txt").write_text(
@@ -176,6 +177,12 @@ def test_scan_generated_material_counts_every_credential_form(tmp_path):
         encoding="utf-8",
     )
     (tmp_path / "leak3.txt").write_text(f"key body {ca_body}\n", encoding="utf-8")
+    # A PEM transcription keeps the body's line breaks, so the wrapped
+    # representation is its own needle; the generated key file itself is
+    # the intentional holder and never reads as a leak of itself.
+    pem_copy = f"-----BEGIN PRIVATE KEY-----\n{wrapped_body}-----END PRIVATE KEY-----\n"
+    (tmp_path / "leak4.txt").write_text(pem_copy, encoding="utf-8")
+    (tmp_path / "ca.key").write_text(pem_copy, encoding="utf-8")
     # The campaign's own scan-input file is the one intentional holder:
     # both disposable passwords live there, and the scan must skip it.
     (tmp_path / ".xmpp-scan-secret").write_text(
@@ -189,6 +196,7 @@ def test_scan_generated_material_counts_every_credential_form(tmp_path):
             "bridge": ("medre_xmpp_bridge_qual", bridge_password),
             "counterpart": ("medre_counterpart_qual", counterpart_password),
             "lab_ca_key": ("lab-ca", ca_body),
+            "lab_ca_key_pem": ("lab-ca-pem", wrapped_body),
         },
     )
     assert result["bridge"]["raw"]["occurrences"] == 1
@@ -201,5 +209,11 @@ def test_scan_generated_material_counts_every_credential_form(tmp_path):
     # The CA key body is itself base64; the scanner's base64 form of it is
     # a double-encoded needle no written file can carry by accident.
     assert result["lab_ca_key"]["base64"] == {"occurrences": 0, "files": []}
+    assert result["lab_ca_key_pem"]["raw"] == {
+        "occurrences": 1,
+        "files": ["leak4.txt"],
+    }
+    assert "ca.key" not in result["lab_ca_key_pem"]["raw"]["files"]
+    assert "ca.key" not in result["lab_ca_key"]["raw"]["files"]
     # A credential that never leaked reports zero everywhere.
     assert result["bridge"]["base64"] == {"occurrences": 0, "files": []}
