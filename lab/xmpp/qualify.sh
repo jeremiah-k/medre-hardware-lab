@@ -101,7 +101,10 @@ cleanup() {
 		fi
 		"$python" "$xmpp_support/prosody_support.py" scan-credentials \
 			"$evidence" "$evidence/credential-scan.json" "${scan_args[@]}" ||
-			echo "the credential scan failed" >&2
+			{
+				echo "the credential scan failed" >&2
+				status=1
+			}
 		if [[ -s $evidence/credential-scan.json ]]; then
 			cat "$evidence/credential-scan.json"
 		fi

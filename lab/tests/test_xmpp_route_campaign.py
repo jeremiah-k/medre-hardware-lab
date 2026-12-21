@@ -107,6 +107,9 @@ def test_qualify_shell_teardown_and_scan_run_after_the_runner(shell_source):
     assert "docker logs" in finalization
     assert "scan-credentials" in finalization
     assert finalization.index("docker logs") < finalization.index("scan-credentials")
+    # A failed scan cannot masquerade as a passing campaign: the EXIT
+    # handler flips the preserved status it exits with.
+    assert "status=1" in finalization
 
 
 def test_qualify_shell_writes_the_scan_input_before_any_container(shell_source):
