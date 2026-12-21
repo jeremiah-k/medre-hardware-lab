@@ -79,6 +79,20 @@ def test_qualify_shell_provisions_accounts_and_trusts_the_chain(shell_source):
     assert "DNS:conference.localhost" in shell_source
 
 
+def test_negative_case_controls_the_refused_source(runner_source):
+    # A plain client without the guard must download the rewritten URL
+    # byte-identically, so the recorded fetch_exhausted can only be the
+    # guard's decision, not a dead or mismatched source.
+    assert "fetch_bytes(lookalike)" in runner_source
+    # The room timeline is re-read after a settle window, so a late
+    # downstream write cannot escape the exactly-one assertion; the
+    # recheck compares event identity, never whole events, because the
+    # timeline carries per-request delivery metadata.
+    assert "MEDIA_SETTLE_SECONDS" in runner_source
+    assert "for event in recheck" in runner_source
+    assert '["event_id"] for event in events' in runner_source
+
+
 def test_runner_downloads_media_authenticated_only(runner_source):
     # The pinned Synapse serves the authenticated download endpoint only,
     # and reading the case bytes through the legacy unauthenticated route

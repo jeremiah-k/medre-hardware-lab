@@ -85,6 +85,11 @@ CASES = (
     "attachment_outbound",
     "ssrf_refused",
 )
+#: The negative case's settle window: the stored refusal is terminal
+#: (the adapter admits the unavailable descriptor in one awaited write
+#: with no retry budget), so the re-read below only closes the gap a
+#: late downstream write would otherwise escape through.
+MEDIA_SETTLE_SECONDS = 3.0
 
 
 def installed_selection(xmpp_wheel):
@@ -590,6 +595,13 @@ async def qualify(session, base, secret, evidence, args, document):
                 # exactly the inbound case's file event and nothing more.
                 events = await media_events(room_ids["muc"])
                 assert len(events) == 1, events
+                await asyncio.sleep(MEDIA_SETTLE_SECONDS)
+                # Identity, not dict equality: the timeline re-read carries
+                # per-request delivery metadata that changes between reads.
+                recheck = await media_events(room_ids["muc"])
+                assert [event["event_id"] for event in recheck] == [
+                    event["event_id"] for event in events
+                ], (recheck, events)
                 with sqlite3.connect(
                     f"{paths.database_path.as_uri()}?mode=ro", uri=True
                 ) as connection:
@@ -598,6 +610,14 @@ async def qualify(session, base, secret, evidence, args, document):
                         (event_id,),
                     ).fetchone()
                 assert associated is None
+                # Control: a plain client without the guard downloads the
+                # same rewritten URL byte-identically, so the recorded
+                # fetch_exhausted can only be the guard's decision, not a
+                # dead or mismatched source. The adapter's transfer layer
+                # records no host-specific refusal code — every refusal is
+                # fetch_exhausted — so downloadability is the case's
+                # discriminator.
+                assert await peer.fetch_bytes(lookalike) == data
                 cases["ssrf_refused"].update({"url_host": "localhost"})
 
             await run_case("ssrf_refused", ssrf_refused)
