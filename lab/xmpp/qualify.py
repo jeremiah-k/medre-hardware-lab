@@ -521,6 +521,8 @@ async def qualify(session, base, secret, evidence, args, document):
                     "muc", OUTBOUND_FILENAME, payload["outbound_muc"], 3
                 )
                 rows = xmpp_receipt_rows(paths.database_path)
+                assert rows[2][:3] == ("sent", "attempt", "local_transport"), rows[2]
+                assert rows[2][4] == 1, rows[2]
                 if stanza_id_advertised:
                     assert rows[2][3] == entry_muc["stanza_ids"][0], (
                         rows[2],

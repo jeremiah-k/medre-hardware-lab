@@ -165,6 +165,10 @@ def test_runner_checks_the_store_not_just_the_wire(runner_source):
     assert "unavailable_reason" in runner_source
     assert "attachment_blobs" in runner_source
     assert "delivery_receipts" in runner_source
+    # Every receipt row is validated in full: the fixed columns and the
+    # attempt number on the attachment legs too, not only the native id.
+    assert "rows[2][:3]" in runner_source
+    assert "rows[2][4]" in runner_source
     assert "trusted_rooms" in runner_source or "urn:xmpp:sid:0" in runner_source
 
 
