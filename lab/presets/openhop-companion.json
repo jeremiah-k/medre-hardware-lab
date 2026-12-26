@@ -13,7 +13,7 @@
     },
     "medre-adapter-meshtastic": {
       "url": "https://github.com/jeremiah-k/medre-adapter-meshtastic.git",
-      "ref": "2c8963815c4d0f3553f4cc19902025d56d506d4b"
+      "ref": "3b5b8d6c0acf1ad2c19efddfc32c1fcdda62b535"
     },
     "medre-adapter-lxmf": {
       "url": "https://github.com/jeremiah-k/medre-adapter-lxmf.git",
@@ -33,7 +33,7 @@
     },
     "medre-adapter-meshtastic-openhop": {
       "url": "https://github.com/jeremiah-k/medre-adapter-meshtastic.git",
-      "ref": "2c8963815c4d0f3553f4cc19902025d56d506d4b"
+      "ref": "3b5b8d6c0acf1ad2c19efddfc32c1fcdda62b535"
     },
     "openhop-core": {
       "url": "https://github.com/jeremiah-k/openhop_core.git",
