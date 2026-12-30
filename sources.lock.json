@@ -5,7 +5,7 @@
   },
   "medre-adapter-matrix": {
     "url": "https://github.com/jeremiah-k/medre-adapter-matrix.git",
-    "ref": "81921e1a5aef6f88bd0d170431defbe7a8860000"
+    "ref": "cdeca0bf8702372fb9fb0b446c8a069be9223c72"
   },
   "medre-adapter-meshtastic": {
     "url": "https://github.com/jeremiah-k/medre-adapter-meshtastic.git",
