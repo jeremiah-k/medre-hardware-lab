@@ -21,7 +21,7 @@
     },
     "mmrelay": {
       "url": "https://github.com/jeremiah-k/meshtastic-matrix-relay.git",
-      "ref": "cde8f5227c1d471ef4b815c3ceef9017d21251a2"
+      "ref": "b15f4992d4d37671231e9b6d1696e72886289070"
     },
     "medre-openhop": {
       "url": "https://github.com/jeremiah-k/medre.git",
