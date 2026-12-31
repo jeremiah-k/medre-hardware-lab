@@ -70,3 +70,5 @@ database:
 logging:
   level: debug
   log_to_file: true
+  debug:
+    matrix_nio: true
