@@ -21,6 +21,8 @@ FROM python:3.15-slim-bookworm@sha256:d774b04182cb28e408cc2857045ca7de23fcd4e813
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential=12.9 \
     git=1:2.39.5-0+deb12u2 \
+    libcairo2-dev=1.16.0-7 \
+    pkg-config=1.8.1-1 \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -31,9 +33,12 @@ RUN pip install --no-cache-dir --upgrade pip==26.2.1 setuptools==80.9.0 wheel==0
 COPY --from=mmrelay-src pyproject.toml MANIFEST.in setup.py README.md LICENSE ./
 COPY --from=mmrelay-src src/ ./src/
 
+# Install dependencies, application package with E2EE support, and the Cairo
+# Python bindings (built against the libcairo2 headers installed above) so the
+# map plugin can render with Cairo.
 # hadolint ignore=DL3013
 RUN python -m pip install --no-cache-dir --timeout=300 --retries=3 \
-    --prefix=/install ".[e2e]"
+    --prefix=/install ".[e2e]" pycairo==1.29.2
 
 # -----------------------------------------------------------------------------
 # medre core override for the MMRelay rig. The selected bake core is separate
@@ -95,8 +100,12 @@ FROM python:3.15-slim-bookworm@sha256:d774b04182cb28e408cc2857045ca7de23fcd4e813
 RUN groupadd --gid 1000 mmrelay && \
     useradd --uid 1000 --gid mmrelay --shell /bin/bash --create-home mmrelay
 
+# libcairo2 runs the Cairo map renderer and fonts-dejavu-core provides the
+# label font; without a font, Cairo renders label balloons without text.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    fonts-dejavu-core=2.37-6 \
     git=1:2.39.5-0+deb12u2 \
+    libcairo2=1.16.0-7 \
     procps=2:4.0.2-3 \
     && (apt-get install -y --no-install-recommends bluez=5.66-1+deb12u2 || echo "Warning: bluez package not found for this architecture. BLE support will be unavailable.") \
     && rm -rf /var/lib/apt/lists/*
