@@ -473,16 +473,16 @@ wheels = [
 
 [[package]]
 name = "medre-adapter-meshtastic"
-version = "0.4.0"
+version = "0.4.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "medre" },
     { name = "mtjk" },
     { name = "pypubsub" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7b/dc/82004abc4475deec5e5ec4cff7e6d07ae5fd3ce80d81458b4ca2cd537e4b/medre_adapter_meshtastic-0.4.0.tar.gz", hash = "sha256:de5eb6eb0620831781ca83cb517c1438e74bec86e4363fe28930c5a7e55a0f73", size = 360992, upload-time = "2026-12-21T02:17:25.208Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7e/b0/0ae08233c45b67a2323d2ffa2efff2c1247c0516386db66f96efab3f0d6a/medre_adapter_meshtastic-0.4.1.tar.gz", hash = "sha256:b26905d42c4a92ce791b4a941bd31a1a2d3d39e858fb209df014137762d31f14", size = 381713, upload-time = "2026-12-31T02:08:19.114Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/30/40/42bc30be208fb07eb8960f4489984242c8fc699695ceae7037269504f7a2/medre_adapter_meshtastic-0.4.0-py3-none-any.whl", hash = "sha256:d2e7d6a96b3b71badcab43a68c7385c63f93cd6861f62f54f4c0b75ab0e034ae", size = 121527, upload-time = "2026-12-21T02:17:23.405Z" },
+    { url = "https://files.pythonhosted.org/packages/19/94/fe74ca65d45294b40ad8e2ae1b131d7719caad7b22923bf47839d1153b8c/medre_adapter_meshtastic-0.4.1-py3-none-any.whl", hash = "sha256:274bd43acc6c7429b51faee0145fb4f25fdfc7842bba159ab2b58aaf2dc3cc5f", size = 128295, upload-time = "2026-12-31T02:08:17.947Z" },
 ]
 
 [[package]]
@@ -510,7 +510,7 @@ requires-dist = [
     { name = "medre", marker = "extra == 'hardware'", specifier = "==0.4.1" },
     { name = "medre-adapter-lxmf", marker = "extra == 'hardware'", specifier = "==0.4.0" },
     { name = "medre-adapter-meshcore", marker = "extra == 'meshcore'", specifier = ">=0.3.0" },
-    { name = "medre-adapter-meshtastic", marker = "extra == 'hardware'", specifier = "==0.4.0" },
+    { name = "medre-adapter-meshtastic", marker = "extra == 'hardware'", specifier = "==0.4.1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8,<10" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1,<2" },
     { name = "pyyaml", marker = "extra == 'dev'" },
@@ -604,7 +604,7 @@ wheels = [
 
 [[package]]
 name = "mtjk"
-version = "2.7.11.post17"
+version = "2.7.11.post18"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "argcomplete" },
@@ -624,9 +624,9 @@ dependencies = [
     { name = "wcwidth" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/61/e1/8c5584e8b9e9f23a99dd1aab93588696a571a1f5e855012528b349d8c7c8/mtjk-2.7.11.post17.tar.gz", hash = "sha256:9fe1ccb6041384d9526671210310a973a415024ca1dbe8934addef53549534ba", size = 1845507, upload-time = "2026-12-14T19:47:42.015Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/91/2f/57c3a2172cfba5f0c84745bd557876ec27042c2ec6b6dbf89e19fc7b0663/mtjk-2.7.11.post18.tar.gz", hash = "sha256:8b5b54d9079020351960e6e6f6a9c666dc3311c9a73417dd36267360eab61479", size = 1876472, upload-time = "2026-12-24T21:37:50.94Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/69/58/c76411998cd6758705e3908c9d5b47423396aa3d1482562cec266a96bbda/mtjk-2.7.11.post17-py3-none-any.whl", hash = "sha256:1a4f238a5783f27689711859bbda8ce188e694ccccacddf6a1e39c59b5b9591c", size = 1091872, upload-time = "2026-12-14T19:47:39.43Z" },
+    { url = "https://files.pythonhosted.org/packages/87/6b/645fcff37a19182ef3b1b6031094bb281985719defad1d0f60f2f8a7c22e/mtjk-2.7.11.post18-py3-none-any.whl", hash = "sha256:f0896f24fb1d8294fb0182f9b4b4e649210b51b21a4e7510e631436a36415f9a", size = 1104249, upload-time = "2026-12-24T21:37:49.015Z" },
 ]
 
 [[package]]
